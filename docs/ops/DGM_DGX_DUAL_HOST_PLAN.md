@@ -118,6 +118,35 @@
 
 DGX 當備援時（DGM 停機），在 DGX 上就直接本機啟動二級，不經 ssh。
 
+## 0.4 第三輪盤點結果與決定（2026-11-30）
+
+- **dgx profile**：`ref_dir=/datalake_Intermediate/pipeline/reference/hg38`、`sif_dir=/datalake_Intermediate/pipeline/nextflow_containers`，容器 bind `/datalake_Intermediate,/datalake_Raw,/raid`，Pangolin 用 GPU 並以 `gpu_lock.sh` 搶卡。確認第 0.2.2 節：容器看不到 `/home/datalake_*`，NGS-UI 在 DGX 要補 bind。
+- **reference 不一致（新的阻擋項目）**：DGM 的 `tertiary/` 有 100 個檔，DGX 只有 37 個。DGX 缺 **dbNSFP 4.9c**（非 Research-only 的預設版本）與 **gnomAD v4.1 genome sites VCF**（每條染色體一個，數十 GB）；diff 只看了前 40 行，還有未列出的差異。若 pipeline 預設模式會用到這些檔案，DGX 跑三級會失敗或缺欄位。要先看完整差異與兩份 config 實際引用哪些檔，再決定補齊（從 DGM 複製，數百 GB）或 DGX 只跑 Research-only（`--academic_dbnsfp true`）。
+- **vep_cache**：兩台都是 `115_GRCh38`。
+- **擁有者 1003 的檔案**：全部是 DGX 二級輸出（`nextflow_output/*` 各批次）與 `nextflow_launch`。`n159488_backup` 自 2024-12 起沒有登入紀錄，可以視為這些檔都是 DGX n102968 寫的。
+- **8765**：使用者電腦連得到 DGX 的 8765。
+- **二級**：決定改成 **DGM 透過 ssh 直接在 DGX 啟動**（第 0.3.1 節做法 B）。
+
+### 0.4.1 DGX 改 UID 的完整步驟（使用者執行，尚未執行）
+
+**限制**：`usermod` 不能改正在使用中的帳號。用 n102968 自己 ssh 登入再 `sudo usermod` 會失敗（自己的登入程序也算）。需要另一個有 sudo 的帳號登入 DGX 執行，或由管理者執行。
+
+1. 確認 DGX 上沒有 n102968 的二級工作：`ps -u n102968`、`tmux ls`。
+2. **仍是 1003 時**，由 n102968 自己把 datalake 上自己的檔案改成群組可寫（擁有者才能改權限；datalake 會把 root 降權，之後就沒人能改了）。範圍：`nextflow_output` 中自己的批次、`nextflow_launch`、`nextflow_samplesheet_staging` 中自己的檔。目錄加 `g+rwxs`、檔案加 `g+rw`。BAM 等大檔只改權限、不改內容，但檔案數多，NFS 上會跑一段時間。
+3. 登出 n102968 的所有連線，用另一個管理帳號執行 `sudo usermod -u 1006 n102968`。這會一併改 DGX 本機 `/home/n102968` 裡的擁有者（含 `~/bin` 的 bcftools）。
+4. 本機其他地方擁有者還是 1003 的檔：`sudo find / /raid -xdev -uid 1003`，逐一確認後 `chown -h 1006`（`/raid/DGM/work`、`/tmp/nxf_gpu_locks`、crontab 等）。`-xdev` 確保不會進到 datalake。
+5. 驗證：DGX 上 `id n102968` 顯示 1006；在 datalake 建一個測試檔，DGM 上 `ls -ln` 顯示 1006；DGX 能讀 DGM 寫的 0600 檔（例如 `session_secret`，只用 `wc -c` 確認讀得到，不要印內容）。
+
+改完後 datalake 上舊的 1003 檔案擁有者不變，靠群組權限讀寫與刪除；只有「改權限、改時間」這類擁有者限定的動作做不了。之後若要清乾淨，請 datalake 管理者在儲存端把 1003 改成 1006。
+
+### 0.4.2 二級透過 ssh 啟動的需求
+
+- DGM 服務帳號（n102968）建一把**只給這個用途**的 ssh 金鑰（無密碼），公鑰放 DGX `~/.ssh/authorized_keys`，加 `from="192.168.84.91"` 限制來源。
+- NGS-UI 按「啟動」時執行 `ssh dgx2 'tmux new -d -s ngs2_<batch> ...'`，tmux 內跑的仍是現在 `_launch_command()` 產生的那段 shell；QC 腳本與 guard 直接用 datalake 上 repo 的版本（DGX 路徑），不再複製到 `/tmp` 或 `${PIPELINE_CODE}`。
+- 進度：NGS-UI 讀 `${OUT_DIR}/nextflow.log`、`pipeline_info/`，或 ssh 執行 `tmux has-session` 判斷是否還在跑。
+- 「DGX2 清理」同樣透過 ssh 執行既有 guarded script。
+- DGX 當備援（DGM 停機）時，同一功能改為本機直接執行，不經 ssh。
+
 ---
 
 ## 1. 現況盤點（從 repo 與說明文件找到的路徑）
@@ -443,6 +472,27 @@ echo "== NGS_UI size (DGM only)"; du -sh /home/n102968/NGS_UI/* 2>/dev/null | so
 ```
 
 （`/home/n102968/NGS_UI/nf_work` 是 bind mount，`du` 會把 NVMe 上的大小也算進去，屬正常。）
+
+### 11.3 第四輪盤點（唯讀）：reference 差異與 config 引用
+
+DGM 上執行（會用到第 11.2 節留下的 `/tmp/ref_dgm.txt`、`/tmp/ref_dgx.txt`，如果已被清掉就重跑 11.2）：
+
+```bash
+bash <<'EOF'
+echo "== only in DGM (by top dir)"
+diff /tmp/ref_dgm.txt /tmp/ref_dgx.txt | grep '^<' | awk '{print $2}' | cut -d/ -f2 | sort | uniq -c
+echo "== only in DGX (by top dir)"
+diff /tmp/ref_dgm.txt /tmp/ref_dgx.txt | grep '^>' | awk '{print $2}' | cut -d/ -f2 | sort | uniq -c
+echo "== same name, different size"
+join <(awk '{print $1, $2}' /tmp/ref_dgm.txt) <(awk '{print $1, $2}' /tmp/ref_dgx.txt) | awk '$2 != $3'
+echo "== non-gnomad differences (full)"
+diff /tmp/ref_dgm.txt /tmp/ref_dgx.txt | grep -v '/gnomad/' | grep '^[<>]'
+echo "== what configs reference (DGM copy)"
+grep -nE "gnomad|dbNSFP|dbnsfp|clinvar|spliceai" /home/pipeline/tertiary_code/nextflow_tertiary.config | head -40
+echo "== modules using gnomad genome vcf"
+grep -rnlE "gnomad\.genomes|gnomad_genome|gnomad_dir" /home/pipeline/tertiary_code/modules /home/pipeline/tertiary_code/main_tertiary.nf 2>/dev/null | head
+EOF
+```
 
 ### 11.2 第三輪盤點（唯讀，2026-11-30 第二輪結果之後）
 
