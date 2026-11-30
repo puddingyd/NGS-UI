@@ -2,7 +2,7 @@
 
 `scripts/acmg_engine/show_clinvar_record.py VARIATION_ID`：唯讀查某個 ClinVar 紀錄的每筆提交是否被算進 PS4（受影響個案）與原因。
 
-v10.86：候選診斷清單的顯性列，若同基因也有隱性疾病，同基因其他異合子變異也列在下方（例：CAPN3）。
+v10.86：候選診斷清單的顯性列，若同基因也有隱性疾病，同基因其他異合子變異也列在下方（例：CAPN3）；「同基因另一個變異」只列 VUS 以上，B／LB 不列。
 
 v10.85：In-house ACMG 規則 v1.15，PS4 的 ClinVar 來源也採計未註明是否有症狀或引用文獻（排除通用文獻）的 P/LP 提交，最多 Supporting；需重建 ClinVar 病例表（`build_clinvar_cases.py`）再 `build_engine_results.py --all --force`。
 

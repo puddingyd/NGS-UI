@@ -213,17 +213,22 @@ def test_gene_candidates_one_row_per_gene_and_pairs_once():
 
 def test_gene_candidates_list_other_hets_of_recessive_gene():
     # WDR73 example: LP + VUS now form the row (≈ 6.0 − 0.3 = 5.7 > single 4.7)
-    lp, vus, lb, ref = PR.Var("lp", 8, "het"), PR.Var("vus", 3.2, "het"), PR.Var("lb", -4, "het"), PR.Var("r", 9, "ref")
+    lp, vus, ref = PR.Var("lp", 8, "het"), PR.Var("vus", 3.2, "het"), PR.Var("r", 9, "ref")
+    lb, vus_low = PR.Var("lb", -4, "het", benign=True), PR.Var("v0", -1, "het")
     ar = [PR.Disease(id="OMIM:1", name="AR disease", P=-0.3, moi={"ar"})]
-    cand = PR.gene_candidates([lp, vus, lb, ref], ar, sex="XX", test_type="WES")
+    cand = PR.gene_candidates([lp, vus, lb, vus_low, ref], ar, sex="XX", test_type="WES")
     assert cand["mode"] == "pair" and cand["variants"] == ["lp", "vus"]          # stronger first
     # whichever variant was enumerated first, the stronger one leads
     assert PR.gene_candidates([vus, lp], ar, sex="XX", test_type="WES")["variants"] == ["lp", "vus"]
     assert cand["total"] == pytest.approx(5.7, abs=0.05)
-    assert cand["same_gene"] == ["lb"]                   # the third het still shows, ref never
-    # LP + benign only: the single het stays the row and the benign one is listed
+    assert cand["same_gene"] == ["v0"]       # a third VUS shows (even with low points); B/LB and ref never
+    # LP + benign only: the single het stays the row and the B/LB call is not listed
     single = PR.gene_candidates([lp, lb, ref], ar, sex="XX", test_type="WES")
-    assert single["mode"] == "single" and single["variants"] == ["lp"] and single["same_gene"] == ["lb"]
+    assert single["mode"] == "single" and single["variants"] == ["lp"] and single["same_gene"] == []
+    assert PR.is_benign_call({"effective_acmg_class": "Likely benign"})
+    assert not PR.is_benign_call({"effective_acmg_class": "Uncertain significance", "genebe_acmg_class": "Benign"})
+    assert PR.is_benign_call({"ACMG_classification": "", "genebe_acmg_class": "Benign"})
+    assert not PR.is_benign_call({})
     # dominant and homozygous rows do not list other variants
     ad = [PR.Disease(id="OMIM:2", name="AD disease", P=1, moi={"dominant"})]
     assert PR.gene_candidates([lp, vus], ad, sex="XX", test_type="WES")["same_gene"] == []
