@@ -151,6 +151,8 @@ DGX 當備援時（DGM 停機），在 DGX 上就直接本機啟動二級，不�
 
 **0-3b 結果（2026-11-30）**：以 n101569（兩台皆 uid 1002）預覽 DGX 版三級程式改動，只有預期兩處（`nextflow_tertiary.config` 加 `pangolin_cache_db = "/raid/DGM/pangolin_cache/pangolin_scores.sqlite"`；`modules/snv_annotation.nf` 的 PANGOLIN_SCORE 換成快取版，含移除 `params.containsKey`）。DGM 快取（148,767 筆）以 SQLite 備份快照到 `reference/hg38/tertiary/pangolin/cache_seed_from_dgm.sqlite`。Somatic reference 7 檔（3.2G）已複製到 `/datalake_Intermediate/pipeline/reference/hg38/tertiary/somatic/`。兩台 `gencode.v47.annotation.db`（446,103,552）與 `Homo_sapiens_assembly38.fasta`（3,249,912,778）大小相同，DGM 快取的分區在 DGX 可直接沿用（另需 dgx profile 的 `pangolin_sif` 與 DGM 相同）。gnomAD genome VCF 確認未被三級使用，DGX 不需要。
 
+**0-3c 結果（2026-11-30）：完成。** 以 n101569 身分安裝到 `/datalake_Intermediate/pipeline/tertiary_code`（備份 `modules/snv_annotation.nf.bak-20261130-102736`、`nextflow_tertiary.config.bak-20261130-102736`，還原方式為以 `cp -p` 複製回原檔）。DGX 版 `snv_annotation.nf` 與 DGM 版完全相同；兩份 config 只差 `pangolin_cache_db`（DGX 為 `/raid/DGM/pangolin_cache/pangolin_scores.sqlite`）；dgx profile 容器為 `pangolin_cu121_1.0.0.sif`，與 DGM 相同。DGX `/raid/DGM/pangolin_cache`（n101569:dgm_nckuh、2775）內的快取 integrity ok、148,767 筆，分區與 DGM 相同，`-wal`／`-shm` 沿用 664。datalake 上的暫存起點檔已刪除。**0-3 完成。**
+
 ### 0.4.2 二級透過 ssh 啟動的需求
 
 - DGM 服務帳號（n102968）建一把**只給這個用途**的 ssh 金鑰（無密碼），公鑰放 DGX `~/.ssh/authorized_keys`，加 `from="192.168.84.91"` 限制來源。
