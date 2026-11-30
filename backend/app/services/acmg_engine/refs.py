@@ -73,7 +73,11 @@ class References:
 
     def clinvar_affected(self, variation_id: str) -> dict | None:
         """ClinVar affected-case evidence for a Variation ID (PS4 B):
-        {"submitters": n, "individuals": m}; ``{}`` when ClinVar has none."""
+        {"submitters": n, "individuals": m, "detail": [{"kind", "n", "scv", "pmids"}]};
+        ``submitters`` counts affected submissions only, ``detail`` (case table
+        schema 5) lists every candidate submitter, kind "affected" / "unknown"
+        (P/LP, affected status not stated) / "cited" (P/LP citing papers);
+        ``{}`` when ClinVar has none."""
         return None
 
     def clinvar_biallelic(self, variation_id: str) -> dict | None:

@@ -653,19 +653,61 @@ def _ps4(row: dict, key: str, ctx: Context, rb: dict, pm2_met: bool) -> tuple[Ev
         parts.append("院內沒有其他病人判為致病")
     if clinvar is None:
         parts.append("ClinVar 病例資料未載入")
-    elif clinvar.get("submitters", 0) >= cfg["clinvar_min_submitters"]:
-        n, m = clinvar.get("submitters", 0), clinvar.get("individuals") or 0
-        extra = f"、至少 {m} 位個案" if m else ""
-        parts.append(f"ClinVar {n} 個提交者在受影響個案中報告{extra}（最多 {STRENGTH_LABEL[cfg['clinvar_strength']]}）")
-        options.append(cfg["clinvar_strength"])
     else:
-        parts.append("ClinVar 沒有受影響個案的提交")
+        text, counted = _ps4_clinvar_text(clinvar, cfg)
+        parts.append(text)
+        if counted >= cfg["clinvar_min_submitters"]:
+            options.append(cfg["clinvar_strength"])
     reason = "；".join(parts)
     if options:
         return _met("PS4", max(options, key=lambda x: rank[x]), reason, rb), inhouse
     if inhouse is None and clinvar is None:
         return Evidence("PS4", "not_evaluated", reason=reason), None
     return Evidence("PS4", "not_met", reason=reason), inhouse
+
+
+def _ps4_clinvar_text(clinvar: dict, cfg: dict) -> tuple[str, int]:
+    """Reason text and the number of ClinVar submitters counted for PS4 B.
+
+    Affected submissions always count; from case table schema 5 (rule v1.15)
+    also P/LP submissions not stating the affected status
+    (``clinvar_count_unknown``) and P/LP submissions citing a paper that is
+    not a general one (``clinvar_count_cited``, ``general_pmids``)."""
+    general = set(cfg.get("general_pmids") or {})
+    detail = clinvar.get("detail")
+    if detail is None:          # schema ≤4: affected submissions only
+        affected, unknown, cited, pmids = clinvar.get("submitters", 0), 0, 0, []
+    else:
+        affected = unknown = cited = 0
+        pmids: list[str] = []
+        for d in detail:
+            own = [p for p in d.get("pmids") or [] if p not in general]
+            kind = d.get("kind")
+            if kind == "affected":
+                affected += 1
+            elif kind == "unknown" and (cfg.get("clinvar_count_unknown") or own):
+                unknown += 1
+            elif kind in ("unknown", "cited") and cfg.get("clinvar_count_cited") and own:
+                cited += 1
+            else:
+                continue
+            pmids += [p for p in own if p not in pmids]
+    counted = affected + unknown + cited
+    if not counted:
+        return "ClinVar 沒有受影響個案、未註明有無症狀或引用文獻的 P/LP 提交", 0
+    pieces = []
+    if affected:
+        m = clinvar.get("individuals") or 0
+        pieces.append(f"{affected} 個在受影響個案中報告" + (f"（至少 {m} 位個案）" if m else ""))
+    if unknown:
+        pieces.append(f"{unknown} 個 P/LP 提交未註明是否有症狀")
+    if cited:
+        pieces.append(f"{cited} 個 P/LP 提交引用文獻")
+    text = f"ClinVar {counted} 個提交者：" + "、".join(pieces)
+    if pmids:
+        more = f" 等 {len(pmids)} 篇" if len(pmids) > 5 else ""
+        text += f"；引用 PMID {', '.join(pmids[:5])}{more}"
+    return text + f"（最多 {STRENGTH_LABEL[cfg['clinvar_strength']]}）", counted
 
 
 def _variation_id(row: dict) -> str:
