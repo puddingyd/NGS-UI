@@ -61,6 +61,36 @@
 4. **搬移量約 700G**，以 NFS 寫入速度估計要數小時，可以先在服務照常運作時 rsync 一輪，停機後再 rsync 一次差異。
 5. **三級程式**：可以考慮只留一份放在 datalake，兩台共用，profile 分 `dgm`／`dgx`。前提是兩個 profile 裡的 reference 路徑各自正確（DGM 指本機 `/home/pipeline/reference`，DGX 指 datalake 那份）。合併前先在 DGM 上比對兩份完整目錄。
 
+## 0.2 第二輪盤點結果（2026-11-30）
+
+| 項目 | 結果 | 影響／決定 |
+|---|---|---|
+| DGM 服務 | `User=n102968`，venv 在 **repo 裡** `NGS-UI/.venv`（Python 3.12），unit 直接寫 `NGS_UI_HOME=/home/n102968/NGS_UI`、EMR client id，drop-in 有 `nf_work` 掛載檢查 | venv 不搬（路徑寫死在 venv 內），兩台各建新的 venv；EMR client id 改放主機設定檔或 `secrets.env`，不要留在 unit 裡 |
+| UID 1003 | DGM 上是**另一個帳號** `n159488_backup`；DGX 上是 n102968；**1006 在 DGX 沒人用** | 統一 UID 只能把 DGX 的 n102968 改成 1006（DGM 的 1003 已被占用） |
+| DGX sudo | 需要密碼（在 sudo 群組） | 有密碼就能做 bind mount、改 UID、裝 systemd 服務 |
+| 權限現況 | `data/` 裡 `session_secret`、`categories.json`、`prs_config.json`、`sample_file_index.sqlite` 是 0600，其餘 0644；SQLite 有 `-shm`／`-wal`（WAL 模式） | 證實第 0.1 節第 1 點：不先處理 UID／權限，DGX 讀不到也寫不了 |
+| 跨主機擁有者 | DGX 寫的二級輸出（如 `WES_rerun_*`）在 DGM 顯示擁有者 1003、多為 755；DGM 寫的三級輸出在 DGX 顯示 1006、755 | 目前兩邊都只是「讀對方的檔」所以沒出問題；一旦要互相寫就會卡住 |
+| 三級程式差異 | 兩份只差 Pangolin 快取（DGM 11/21 部署）：`modules/snv_annotation.nf`、config 的 `pangolin_cache_db` 一行、`scripts/pangolin_cache.py`；其餘只有 log 與 `__pycache__` | DGX 版補裝 Pangolin 快取後兩份即一致。DGX 的 `tertiary_code` 擁有者是 n101569、權限 755，**n102968 不能直接改**，要找 pipeline 維護者（n101569）或請他開群組寫入 |
+| dgm profile | `ref_dir=/home/pipeline/reference/hg38`、`sif_dir=/home/pipeline/nextflow_containers`、容器 `--bind /home` | DGM 容器本來就看得到整個 `/home`（含 `/home/datalake_*`） |
+| DGX reference | `/datalake_Intermediate/pipeline/reference/hg38/tertiary/` 有 annotsv_annotations、clingen、clinvar、dbnsfp、gnomad_mito、loftee、mitomap、omim、pangolin、pharmcat、strchive、vep_cache | 三級需要的子目錄都在；**版本是否與 DGM 那份相同仍要比對**（尤其 ClinVar 2026-07-20 與 dbNSFP 5.3a） |
+| DGX 工具 | 環境腳本提供 nextflow（`/opt/nextflow`）與 java 17；pigz、redis 仍缺 | pigz 在平台內都有 gzip 替代，可不裝；Exomiser 14／LIRICAL 2.2 需要 Java 17，可用；Redis 需另裝（或 DGX 先不開 Exomiser／LIRICAL） |
+| DGX `/home` | 本機 879G、剩 304G，root 擁有 | 可以建 `/home/datalake_Intermediate`、`/home/datalake_Raw` 當 bind mount 掛載點 |
+| biotools 細項 | genebe 117G、gpn_star 110G、hg38_gnomad41_genome.txt 96G、spliceai 92G、exomiser 81G、inhouse_af 62G、dbnsfp 47G、gpn_msa 35G、AnnotSV 32G，其餘 < 10G | `hg38_gnomad41_genome.txt`（只有舊轉檔腳本用）與 `biotools/dbnsfp`（只有已退役的 `annotate_extra_vep.py` 用）**不必搬**；實際要搬約 **550G** |
+
+### 0.2.1 UID 統一的建議做法（尚未執行）
+
+1. 先在 DGX 列出 datalake 上擁有者為 1003 的檔案（大概就是 DGX 二級輸出、launch、staging），並確認 DGM 的 `n159488_backup` 沒有在 datalake 寫過東西（兩台看到的是同一個數字，分不出是誰寫的）。
+2. **改 UID 之前**，用 DGX 的 n102968（仍是 1003、仍是擁有者）把自己在 datalake 上的檔案改成群組可寫：`chmod -R g+rwX`，目錄加 setgid。Isilon 通常會把 root 降權，所以這一步用擁有者自己做，不靠 root。
+3. 停掉 DGX 上 n102968 的所有程序（含二級的 tmux），`sudo usermod -u 1006 n102968`（會順便改 DGX 本機 home 裡的檔案），再處理 `/raid/DGM/work` 等本機目錄中擁有者為 1003 的檔案。
+4. 兩台的服務都設 `UMask=0002`；datalake 上的 NGS_UI 目錄設群組 `dgm_nckuh` 並加 setgid。之後兩台寫的檔都是 1006／1002，兩邊都能改。
+
+不改 UID 的替代做法：只做第 2、4 步，並把平台內所有寫成 0600 的檔案改成 0640／0660。可行但要逐一改程式，日後新增功能也要記得。
+
+### 0.2.2 三級在 DGX 的兩個細節
+
+- **容器看不到 `/home/datalake_*`**：DGX 用 bind mount 補出 `/home/datalake_*` 後，平台內部路徑都是 `/home/...`，但 `dgx` profile 的容器只 bind `/datalake_*`。NGS-UI 在 DGX 產生的 Nextflow 工作設定（`tertiary_workspace.nextflow_config()` 已經會追加 bind）要多加 `--bind /home/datalake_Intermediate --bind /home/datalake_Raw`，或 samplesheet／`--out_dir` 改寫成 `/datalake_*`。前者改動小，建議採用。
+- **Pangolin 快取**：快取是 WAL 模式的 SQLite。DGX 版若照 config 預設放在 `${ref_dir}/tertiary/pangolin/cache/`，就會落在 NFS 上，最多 6 個 GPU task 同時寫，有損壞風險。建議 DGX 的快取放本機 `/raid`，由 NGS-UI 啟動 DGX 三級時以 `--pangolin_cache_db` 指定，第一次可複製 DGM 的快取檔當起點。兩台 GPU 不同，浮點結果可能有極小差異（8/3 以前的輸出就曾有這種衝突），之後用 `pangolin_cache.py compare` 抽查。
+
 ---
 
 ## 1. 現況盤點（從 repo 與說明文件找到的路徑）
@@ -306,7 +336,7 @@ Nextflow pipeline 本身（不在 NGS-UI repo）要先確認：
 
 1. 先完成程式修改的「搬家必需」部分（第 10 節 P0）。
 2. 確認沒有執行中的三級／二級／PRS／Somatic／LitVar2 工作，停 `ngs-ui.service` 與所有 timer。
-3. `rsync -aHAX --info=progress2 /home/n102968/NGS_UI/ /home/datalake_Intermediate/pipeline/NGS_UI/`（**不含** `nf_work/`、`nf_work.hdd-backup-*`、`tertiary_output_backup/`、`nf_stage/`、`nf_tmp/`、`apptainer_cache/`、repo 內的 venv；`nf_work` 是 bind mount，另外以 env 指向 `/scratch/n102968/nf_work`）。約 700G，可先在服務運作中 rsync 一輪，停機後再補差異。SQLite 一定要在服務停止時複製。
+3. `rsync -aHAX --info=progress2 /home/n102968/NGS_UI/ /home/datalake_Intermediate/pipeline/NGS_UI/`（**不含** `nf_work/`、`nf_work.hdd-backup-*`、`tertiary_output_backup/`、`nf_stage/`、`nf_tmp/`、`apptainer_cache/`、repo 內的 `.venv`、`biotools/hg38_gnomad41_genome.txt`、`biotools/dbnsfp/`；`nf_work` 是 bind mount，另外以 env 指向 `/scratch/n102968/nf_work`）。約 550G，可先在服務運作中 rsync 一輪，停機後再補差異。SQLite 一定要在服務停止時複製。
 4. 比對檔案數與總大小；SQLite 跑 `PRAGMA integrity_check`。
 5. 修改 DGM 的 systemd unit 與 5 個 timer（`deploy/systemd/*.service` 目前寫死 `/home/n102968/NGS_UI`）改指新路徑，`EnvironmentFile=hosts/dgm.env`，啟動。
 6. **舊目錄保留不動、不再寫入**，當作回退點（回退＝把 unit 改回舊路徑；之後在新位置做的判讀不會出現在舊目錄，回退前要評估）。
@@ -386,6 +416,17 @@ echo "== NGS_UI size (DGM only)"; du -sh /home/n102968/NGS_UI/* 2>/dev/null | so
 ```
 
 （`/home/n102968/NGS_UI/nf_work` 是 bind mount，`du` 會把 NVMe 上的大小也算進去，屬正常。）
+
+### 11.2 第三輪盤點（唯讀，2026-11-30 第二輪結果之後）
+
+DGM（DGM 看得到兩份 reference 與兩份 tertiary_code）：
+
+```bash
+echo "== dgx profile"; sed -n '/^\s*dgx\s*{/,/^    }/p' /home/pipeline/tertiary_code/nextflow_tertiary.config | grep -nE "dir|path|ref|bind|runOptions|gpu" | head -30
+echo "== reference tertiary diff (name+size)"; diff <(cd /home/pipeline/reference/hg38/tertiary && find . -type f -printf '%p %s\n' | sort) <(cd /home/datalake_Intermediate/pipeline/reference/hg38/tertiary && find . -type f -printf '%p %s\n' | sort) | head -40
+echo "== uid 1003 files on datalake pipeline (top levels)"; find /home/datalake_Intermediate/pipeline -maxdepth 2 -uid 1003 -printf '%u %p\n' 2>/dev/null | head -30
+echo "== n159488_backup"; id n159488_backup; last -n 3 n159488_backup 2>/dev/null | head -3
+```
 
 ### 11.1 第二輪盤點（唯讀）
 
