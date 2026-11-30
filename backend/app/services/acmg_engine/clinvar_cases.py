@@ -412,6 +412,59 @@ def iter_records(stream, methods=DEFAULT_METHODS):
                 root.clear()
 
 
+def explain_record(stream, variation_id, methods=DEFAULT_METHODS) -> dict | None:
+    """Why each submission of one VariationArchive did or did not count for PS4.
+
+    Read-only diagnostic: stops at the end of the matching record; None when
+    the Variation ID is not in the file."""
+    methods = {m.lower() for m in methods}
+    target = str(variation_id)
+    inside, root = False, None
+    record = None
+    for event, elem in ET.iterparse(stream, events=("start", "end")):
+        name = _local(elem.tag)
+        if event == "start":
+            if root is None:
+                root = elem
+            if name == "VariationArchive":
+                inside = (elem.get("VariationID") or "") == target
+                if inside:
+                    record = {"variation_id": target, "accession": elem.get("Accession", ""),
+                              "name": elem.get("VariationName", ""), "submissions": []}
+            continue
+        if name == "ClinicalAssertion" and inside:
+            acc = _children(elem, "ClinVarAccession")
+            status = ""
+            for c in _children(elem, "RecordStatus"):
+                status = (c.text or "").strip()
+            samples = []
+            for observed in _descendants(elem, "ObservedIn"):
+                found = _children(observed, "Sample")
+                sample = found[0] if found else None
+                samples.append({
+                    "affected": _text(sample, "AffectedStatus") if sample is not None else "",
+                    "origin": _text(sample, "Origin") if sample is not None else "",
+                    "individuals": _text(sample, "NumberOfIndividuals") if sample is not None else "",
+                    "methods": sorted({(_text(m, "MethodType") or "") for m in _descendants(observed, "Method")}),
+                })
+            record["submissions"].append({
+                "scv": acc[0].get("Accession", "") if acc else "",
+                "submitter": (acc[0].get("SubmitterName") or acc[0].get("OrgID") or "") if acc else "",
+                "status": status, "classification": _classification(elem),
+                "usable": _usable(elem), "counted_individuals": _assertion_cases(elem, methods),
+                "observed_in": samples,
+            })
+        if name == "VariationArchive":
+            if inside:
+                return record
+            elem.clear()
+            if root is not None:
+                root.clear()
+        elif name == "ClinicalAssertion" and not inside:
+            elem.clear()
+    return None
+
+
 def iter_cases(stream, methods=DEFAULT_METHODS):
     """Yield (variation_id, {submitter: individuals}) per VariationArchive with affected cases."""
     for variation, found, _, _ in iter_records(stream, methods):

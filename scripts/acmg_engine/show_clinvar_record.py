@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Show why a ClinVar record's submissions do or do not count for PS4 (read-only).
+
+Streams the ClinVar VCV XML used by build_clinvar_cases.py until the given
+Variation ID and prints, per submission (SCV): record status, the
+submitter's classification, each ObservedIn sample (affected status,
+origin, number of individuals, method type) and whether the submission
+counted as affected cases.  Stops after the record; scanning to a record
+near the end of the file can take as long as a full build (30–60 minutes).
+
+    .venv/bin/python scripts/acmg_engine/show_clinvar_record.py 3363407
+    .venv/bin/python scripts/acmg_engine/show_clinvar_record.py 3363407 --xml /path/ClinVarVCVRelease_00-latest.xml.gz
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "backend"))
+
+from app import config  # noqa: E402
+from app.services.acmg_engine import clinvar_cases as CC  # noqa: E402
+
+
+def describe(record: dict | None, variation_id: str, methods) -> str:
+    if record is None:
+        return f"VariationID {variation_id}：這個 XML 裡沒有這筆紀錄（可能是 XML 之後才新增）"
+    lines = [f"VariationID {record['variation_id']} {record['accession']} {record['name']}".rstrip(),
+             f"採計的研究方法：{', '.join(methods)}；樣本須 AffectedStatus=yes、非 somatic；提交須 current、非 B/LB"]
+    for sub in record["submissions"]:
+        counted = sub["counted_individuals"]
+        verdict = f"採計（{counted} 人）" if counted and sub["usable"] else "不採計"
+        lines.append(f"  {sub['scv']}  {sub['submitter']}  分類 {sub['classification'] or '—'}  "
+                     f"狀態 {sub['status'] or '—'}  → {verdict}")
+        if not sub["usable"]:
+            lines.append("    原因：提交不是 current 或分類為 B/LB")
+        if not sub["observed_in"]:
+            lines.append("    沒有 ObservedIn 樣本資料")
+        for s in sub["observed_in"]:
+            lines.append(f"    樣本：affected={s['affected'] or '—'}  origin={s['origin'] or '—'}  "
+                         f"人數={s['individuals'] or '—'}  method={', '.join(m for m in s['methods'] if m) or '—'}")
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("variation_id")
+    ap.add_argument("--xml", type=Path, default=Path(config.ACMG_REFS_DIR) / "raw" / CC.XML_NAME)
+    args = ap.parse_args(argv)
+    if not args.xml.exists():
+        print(f"找不到 {args.xml}", file=sys.stderr)
+        return 1
+    stream, proc = CC.open_xml(args.xml)
+    try:
+        record = CC.explain_record(stream, args.variation_id)
+    finally:
+        if proc is not None:
+            proc.kill()
+            proc.wait()
+    print(describe(record, args.variation_id, CC.DEFAULT_METHODS))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

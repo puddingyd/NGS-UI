@@ -290,3 +290,26 @@ def test_rank_points_use_pknn_llr():
     adopted = evaluate_variant(clinvar_p, Context(refs=refs()), adopt)
     assert adopted["points"] >= 10 and adopted["rank_points"] >= 10
     assert runner.summary(pp3)["rank_points"] == pp3["rank_points"]
+
+
+def test_explain_record_shows_why_submissions_count():
+    import io
+    import importlib.util
+    from pathlib import Path
+    from app.services.acmg_engine import clinvar_cases as CC
+    rec = CC.explain_record(io.BytesIO(XML.encode()), "9")
+    assert [s["scv"] for s in rec["submissions"]] == ["SCV4", "SCV5"]
+    benign, somatic = rec["submissions"]
+    assert benign["usable"] is False                      # B/LB submission
+    assert somatic["usable"] and somatic["counted_individuals"] is None
+    assert [s["origin"] for s in somatic["observed_in"]] == ["somatic", "germline"]
+    first = CC.explain_record(io.BytesIO(XML.encode()), "225368")
+    assert [s["counted_individuals"] for s in first["submissions"]] == [12, None, 1]
+    assert CC.explain_record(io.BytesIO(XML.encode()), "404") is None
+    spec = importlib.util.spec_from_file_location(
+        "show_clinvar_record", Path(__file__).resolve().parents[1] / "scripts/acmg_engine/show_clinvar_record.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    text = tool.describe(first, "225368", CC.DEFAULT_METHODS)
+    assert "SCV1" in text and "採計（12 人）" in text and "method=literature only" in text
+    assert "XML 裡沒有" in tool.describe(None, "404", CC.DEFAULT_METHODS)
