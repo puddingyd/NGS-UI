@@ -460,6 +460,8 @@ Nextflow pipeline 本身（不在 NGS-UI repo）要先確認：
 **P0：搬到 datalake 就需要（只在 DGM 跑也需要）**
 
 > **v10.87（2026-11-30）已完成**：SQLite 依檔案系統自動選 DELETE／WAL（`services/storage.py`）、candidate BED 跟著 `BIOTOOLS_DIR`、`NGS_UI_HOST`＋`/api/host`、刪除確認路徑由後端提供、`deploy/hosts/*.env.example`＋`deploy/systemd/ngs-ui.service.in`＋`scripts/install_ngs_ui_service.py`。主機設定檔已含 `NGS_UI_TERTIARY_NF_WORK_ROOT`。**尚未**：timer units 去除寫死路徑（搬家時處理）。
+>
+> **DGM 已改用新 unit（2026-11-30 14:55）**：`install_ngs_ui_service.py --host dgm --install` 安裝 `ngs-ui.service`（原檔備份 `/etc/systemd/system/ngs-ui.service.bak-20261130-145555`），建立 `/home/n102968/NGS_UI/hosts/dgm.env`（0640，EMR client id 由原 `emr.conf` 帶入）；移除重複的 drop-in `emr.conf`、`override.conf`（備份在 `~/ngs-ui-dropins-backup-20261130-145555/`），保留 `50-ngs-scratch.conf`（nf_work 掛載檢查）。重啟後確認：`KillMode=process`、`UMask=0002`、`EnvironmentFiles=…/hosts/dgm.env`、執行中程序有 `NGS_UI_HOST=dgm`、`NGS_UI_TERTIARY_NF_WORK_ROOT=/home/n102968/NGS_UI/nf_work`、EMR id，啟動 log 沒有 host check 警告或錯誤。回退：還原 unit 備份與兩個 drop-in 後 `daemon-reload`、restart。
 
 - `snv_review.DEFAULT_CANDIDATE_BED` 改由 `BIOTOOLS_DIR` 推導。
 - `deploy/systemd/*.service` 改用 `EnvironmentFile`，不寫死 `/home/n102968/NGS_UI`；安裝腳本跟著改。
