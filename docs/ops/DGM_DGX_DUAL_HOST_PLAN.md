@@ -139,6 +139,8 @@ DGX 當備援時（DGM 停機），在 DGX 上就直接本機啟動二級，不�
 
 改完後 datalake 上舊的 1003 檔案擁有者不變，靠群組權限讀寫與刪除；只有「改權限、改時間」這類擁有者限定的動作做不了。之後若要清乾淨，請 datalake 管理者在儲存端把 1003 改成 1006。
 
+**0-1a 檢查結果（2026-11-30）**：1006 在 DGX 沒人用；沒有 crontab；有一個 11/13 的 tmux `ngs2_WES_25WE_re`（二級已結束、只剩互動 shell）與長駐的 `systemd --user`（84 天），改 UID 前都要結束（由管理者 `loginctl terminate-user n102968`）。擁有者 1003 的地方除了 `pipeline/nextflow_output`（78,489 筆，掃一次 96 秒）與 `pipeline/nextflow_launch`（878 筆），還有 **`/datalake_Intermediate/n102968`**（DRAGEN 資料，也是三級 VCF 搜尋根目錄之一），0-1b 要一併處理。執行 `usermod` 的人不必是使用者本人，請 DGX 上另一位 sudo 帳號持有人代為執行即可。
+
 ### 0.4.2 二級透過 ssh 啟動的需求
 
 - DGM 服務帳號（n102968）建一把**只給這個用途**的 ssh 金鑰（無密碼），公鑰放 DGX `~/.ssh/authorized_keys`，加 `from="192.168.84.91"` 限制來源。
