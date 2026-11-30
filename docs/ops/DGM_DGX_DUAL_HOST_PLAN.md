@@ -161,6 +161,10 @@ DGX 當備援時（DGM 停機），在 DGX 上就直接本機啟動二級，不�
 
 **0-6a 檢查（2026-11-30）**：DGM `/etc/fstab` 第 18 行 `vers=3,rsize=131072,wsize=524288,hard,proto=tcp,timeo=600,retrans=2`（Raw 為 `defaults`，已協商成 4.2）；systemd 掛載單元 `home-datalake_Intermediate.mount`，沒有 autofs、沒有子掛載或以它為來源的 bind mount；當下沒有程序在用（`fuser` 只有 kernel），沒有 Nextflow／三級工作。試以 v4.2 唯讀另外掛到 `/mnt/v4test` 成功：擁有者顯示數字（1002、1003、1006）、`pipeline` inode 8179832272 相同，試掛已卸載。
 
+**0-6b 結果（2026-11-30）：完成。** DGM `/etc/fstab` 備份為 `/etc/fstab.bak-20261130-143932`，第 18 行改為 `vers=4.2,hard,proto=tcp,timeo=600,retrans=2`（rsize／wsize 協商為 1 MB）；停 NGS-UI → 卸載 → 重新掛載 → 開回，`pipeline` inode 不變、擁有者正確。`findmnt --verify` 的兩個警告（`/swap.img`、daemon-reload 前的提示）與本次無關。**跨主機鎖測試通過**：DGM 持有鎖時 DGX 的 `fcntl.lockf`（SQLite 使用）與 `fcntl.flock`（平台鎖檔使用）都被擋住，釋放後可取得。兩台現在都以 NFS v4.2 掛載同一份 datalake。
+
+**階段 0 主機準備全部完成（2026-11-30）**：0-1 UID 統一、0-2 DGX bind mount、0-3 DGX Pangolin 快取與 Somatic reference、0-4 DGX Python 3.12 環境（`NGS_UI/python3.12`、`NGS_UI/venv`）、0-5 DGM→DGX ssh 金鑰、0-6 DGM 改 NFS v4.2。未做：DGM 端反向補 `/datalake_*` 路徑（第 0.1 節第 2 點，選做，目前不需要）；`NGS_UI/_setup/`（安裝檔與測試用程式快照）待階段 1 結束後清除。
+
 ### 0.4.2 二級透過 ssh 啟動的需求
 
 - DGM 服務帳號（n102968）建一把**只給這個用途**的 ssh 金鑰（無密碼），公鑰放 DGX `~/.ssh/authorized_keys`，加 `from="192.168.84.91"` 限制來源。
