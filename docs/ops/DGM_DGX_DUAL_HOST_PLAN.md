@@ -32,6 +32,134 @@
 
 ---
 
+## 0.1 盤點結果（2026-11-30，兩台實際執行第 11 節指令）
+
+| 項目 | DGM（`server`，192.168.84.91） | DGX（`dgx2`） | 影響 |
+|---|---|---|---|
+| Intermediate 掛載 | `hlake:/ifs/Genomics/Intermediate` → `/home/datalake_Intermediate`，**NFS v3**、伺服器 10.11.34.30 | 同一個 export → `/datalake_Intermediate`，NFS v4.2、伺服器 10.11.34.43 | `pipeline` 目錄 inode 相同（8179832272），確認是同一份資料。`/ifs` 是 Dell PowerScale（Isilon）叢集，兩台連到不同節點、用不同 NFS 版本 |
+| Raw 掛載 | `/ifs/Genomics/Raw/datalake_Raw` → `/home/datalake_Raw`（v4.2） | `/ifs/Genomics/Raw` → `/datalake_Raw` | 確認 DGM `/home/datalake_Raw` ＝ DGX `/datalake_Raw/datalake_Raw`。**DGM 沒有掛 Raw 的根目錄，看不到 `/datalake_Raw/Other/Reanalysis`**，`config.SECONDARY_WES_FASTQ_ROOTS` 裡這個 root 在 DGM 上一直是空的；DGX 看得到 |
+| n102968 | **uid 1006**、gid 1002（dgm_nckuh）、sudo | **uid 1003**、gid 1002、sudo | **UID 不同**（見下方第 1 點）。兩台都有 sudo，方案 A 可行 |
+| umask | 0022 | 0022 | 檔案預設只有擁有者可寫 |
+| `/home/pipeline` | 本機：reference、tertiary_code（11/21 修改）、nextflow_containers、pipeline_code | 不存在；對應在 `/datalake_Intermediate/pipeline/`（tertiary_code 9/24） | DGM 也看得到 DGX 那份（`/home/datalake_Intermediate/pipeline/tertiary_code`） |
+| 三級程式 | `main_tertiary.nf` md5 `395bdf…`，config `f8ec90…` | `main_tertiary.nf` 相同，config `f51bfc…` | 主程式相同、config 不同；兩份 config 都有 `dgm`、`dgx` profile。DGM 11/21 部署過 Pangolin 快取（也改了 `modules/`），要比對整個目錄 |
+| 工具 | 都在 `/usr/bin`；java `/opt/java/21.0.7-tem`；nextflow `/usr/local/bin` | nextflow、java 不在 PATH（應由 `NGS2ndAnalysis_env.sh` 提供）；pigz、redis-server 缺；bcftools／tabix／bgzip 在 `~/bin`（DGX 本機 home） | DGX 服務要用絕對路徑或環境腳本 |
+| Python | 3.12.3（系統 python 沒有 polars → 服務用的是某個 venv） | 3.10.6 | 已在 Python 3.10 跑過測試：1501 項通過，只有 1 項是測試環境造成的失敗，程式本身可用 3.10 |
+| 本機工作空間 | `/` 936G，剩 474G；`nf_work` 1.1T（bind 自 `/scratch`） | `/raid` 28T，剩 4.4T（84%） | DGX 三級 work 放 `/raid` 可以，但與二級 `/raid/DGM/work` 共用空間 |
+| datalake Intermediate | 85T，剩 12T（87%） | 同 | biotools 691G 放得下，但空間偏緊 |
+| `~/NGS_UI` 大小 | biotools 691G、nf_work 1.1T、tertiary_output_backup 518G、nf_work.hdd-backup 35G、其餘都 < 1G | — | 實際要搬的約 **700G**（biotools＋約 2G 的資料）；`nf_work`、兩個 backup、`nf_stage`、`nf_tmp`、`apptainer_cache` 不搬 |
+
+### 盤點後新增或改變的結論
+
+1. **UID 不同（1006 vs 1003）是新的關鍵問題。** NFS `sec=sys` 以數字 UID 判斷權限：DGM 服務寫的檔（擁有者 1006、權限 644）在 DGX 的 n102968（1003）眼中是「別人的檔」，只能靠群組權限。再加上 umask 0022，DGX **無法修改 DGM 寫的任何檔**，包括 SQLite、判讀資料、鎖檔（NFS 上的 `flock` 會轉成需要寫入權限的 POSIX 鎖，鎖檔不可寫就拿不到鎖）。`session_secret`、`secrets.env` 是 0600，DGX 連讀都不行，服務會啟動失敗。
+   - **建議：請管理者把兩台的 n102968 改成同一個 UID**（例如 DGX 改成 1006，要先確認 1006 在 DGX 沒人用，再 chown DGX 上 n102968 的檔案）。這是最乾淨的做法。
+   - 無法統一時：兩台服務都設 `UMask=0002`、搬移後 `chmod -R g+w`、目錄加 setgid，0600 的檔改 0640 或由 env 提供，所有建立檔案的地方都不能用 0600。比較容易漏。
+2. **方案 A 可行（兩台都有 sudo）**，建議做成**雙向**：
+   - DGX：`/home/datalake_Intermediate` ← bind `/datalake_Intermediate`；`/home/datalake_Raw` ← bind `/datalake_Raw/datalake_Raw`。
+   - DGM（選做）：`/datalake_Intermediate` ← bind `/home/datalake_Intermediate`；另外掛 `/ifs/Genomics/Raw` 到 `/datalake_Raw`。DGX 二級產生的檔案裡寫的是 `/datalake_*` 路徑，DGM 也能直接讀，DGM 也就看得到 Reanalysis。
+   - 平台內部一律使用 `/home/datalake_*`（既有資料都是這種寫法）。在 DGX 上送給 Nextflow／容器的路徑（samplesheet、`--out_dir`）要換成 `/datalake_*`，或在容器 bind 加上 `/home/datalake_*`，因為 `dgx` profile 只 bind `/datalake_*`。
+3. **建議 DGM 的 Intermediate 改用 NFS v4.2 掛載**（DGM 的 Raw 已經是 v4.2，表示伺服器支援）。兩台用同一種協定，鎖的行為比較一致；改掛載要停服務，屬於管理操作。之後仍要用兩台同時鎖同一個檔的測試確認。
+4. **搬移量約 700G**，以 NFS 寫入速度估計要數小時，可以先在服務照常運作時 rsync 一輪，停機後再 rsync 一次差異。
+5. **三級程式**：可以考慮只留一份放在 datalake，兩台共用，profile 分 `dgm`／`dgx`。前提是兩個 profile 裡的 reference 路徑各自正確（DGM 指本機 `/home/pipeline/reference`，DGX 指 datalake 那份）。合併前先在 DGM 上比對兩份完整目錄。
+
+## 0.2 第二輪盤點結果（2026-11-30）
+
+| 項目 | 結果 | 影響／決定 |
+|---|---|---|
+| DGM 服務 | `User=n102968`，venv 在 **repo 裡** `NGS-UI/.venv`（Python 3.12），unit 直接寫 `NGS_UI_HOME=/home/n102968/NGS_UI`、EMR client id，drop-in 有 `nf_work` 掛載檢查 | venv 不搬（路徑寫死在 venv 內），兩台各建新的 venv；EMR client id 改放主機設定檔或 `secrets.env`，不要留在 unit 裡 |
+| UID 1003 | DGM 上是**另一個帳號** `n159488_backup`；DGX 上是 n102968；**1006 在 DGX 沒人用** | 統一 UID 只能把 DGX 的 n102968 改成 1006（DGM 的 1003 已被占用） |
+| DGX sudo | 需要密碼（在 sudo 群組） | 有密碼就能做 bind mount、改 UID、裝 systemd 服務 |
+| 權限現況 | `data/` 裡 `session_secret`、`categories.json`、`prs_config.json`、`sample_file_index.sqlite` 是 0600，其餘 0644；SQLite 有 `-shm`／`-wal`（WAL 模式） | 證實第 0.1 節第 1 點：不先處理 UID／權限，DGX 讀不到也寫不了 |
+| 跨主機擁有者 | DGX 寫的二級輸出（如 `WES_rerun_*`）在 DGM 顯示擁有者 1003、多為 755；DGM 寫的三級輸出在 DGX 顯示 1006、755 | 目前兩邊都只是「讀對方的檔」所以沒出問題；一旦要互相寫就會卡住 |
+| 三級程式差異 | 兩份只差 Pangolin 快取（DGM 11/21 部署）：`modules/snv_annotation.nf`、config 的 `pangolin_cache_db` 一行、`scripts/pangolin_cache.py`；其餘只有 log 與 `__pycache__` | DGX 版補裝 Pangolin 快取後兩份即一致。DGX 的 `tertiary_code` 擁有者是 n101569、權限 755，**n102968 不能直接改**，要找 pipeline 維護者（n101569）或請他開群組寫入 |
+| dgm profile | `ref_dir=/home/pipeline/reference/hg38`、`sif_dir=/home/pipeline/nextflow_containers`、容器 `--bind /home` | DGM 容器本來就看得到整個 `/home`（含 `/home/datalake_*`） |
+| DGX reference | `/datalake_Intermediate/pipeline/reference/hg38/tertiary/` 有 annotsv_annotations、clingen、clinvar、dbnsfp、gnomad_mito、loftee、mitomap、omim、pangolin、pharmcat、strchive、vep_cache | 三級需要的子目錄都在；**版本是否與 DGM 那份相同仍要比對**（尤其 ClinVar 2026-07-20 與 dbNSFP 5.3a） |
+| DGX 工具 | 環境腳本提供 nextflow（`/opt/nextflow`）與 java 17；pigz、redis 仍缺 | pigz 在平台內都有 gzip 替代，可不裝；Exomiser 14／LIRICAL 2.2 需要 Java 17，可用；Redis 需另裝（或 DGX 先不開 Exomiser／LIRICAL） |
+| DGX `/home` | 本機 879G、剩 304G，root 擁有 | 可以建 `/home/datalake_Intermediate`、`/home/datalake_Raw` 當 bind mount 掛載點 |
+| biotools 細項 | genebe 117G、gpn_star 110G、hg38_gnomad41_genome.txt 96G、spliceai 92G、exomiser 81G、inhouse_af 62G、dbnsfp 47G、gpn_msa 35G、AnnotSV 32G，其餘 < 10G | `hg38_gnomad41_genome.txt`（只有舊轉檔腳本用）與 `biotools/dbnsfp`（只有已退役的 `annotate_extra_vep.py` 用）**不必搬**；實際要搬約 **550G** |
+
+### 0.2.1 UID 統一的建議做法（尚未執行）
+
+1. 先在 DGX 列出 datalake 上擁有者為 1003 的檔案（大概就是 DGX 二級輸出、launch、staging），並確認 DGM 的 `n159488_backup` 沒有在 datalake 寫過東西（兩台看到的是同一個數字，分不出是誰寫的）。
+2. **改 UID 之前**，用 DGX 的 n102968（仍是 1003、仍是擁有者）把自己在 datalake 上的檔案改成群組可寫：`chmod -R g+rwX`，目錄加 setgid。Isilon 通常會把 root 降權，所以這一步用擁有者自己做，不靠 root。
+3. 停掉 DGX 上 n102968 的所有程序（含二級的 tmux），`sudo usermod -u 1006 n102968`（會順便改 DGX 本機 home 裡的檔案），再處理 `/raid/DGM/work` 等本機目錄中擁有者為 1003 的檔案。
+4. 兩台的服務都設 `UMask=0002`；datalake 上的 NGS_UI 目錄設群組 `dgm_nckuh` 並加 setgid。之後兩台寫的檔都是 1006／1002，兩邊都能改。
+
+不改 UID 的替代做法：只做第 2、4 步，並把平台內所有寫成 0600 的檔案改成 0640／0660。可行但要逐一改程式，日後新增功能也要記得。
+
+### 0.2.2 三級在 DGX 的兩個細節
+
+- **容器看不到 `/home/datalake_*`**：DGX 用 bind mount 補出 `/home/datalake_*` 後，平台內部路徑都是 `/home/...`，但 `dgx` profile 的容器只 bind `/datalake_*`。NGS-UI 在 DGX 產生的 Nextflow 工作設定（`tertiary_workspace.nextflow_config()` 已經會追加 bind）要多加 `--bind /home/datalake_Intermediate --bind /home/datalake_Raw`，或 samplesheet／`--out_dir` 改寫成 `/datalake_*`。前者改動小，建議採用。
+- **Pangolin 快取**：快取是 WAL 模式的 SQLite。DGX 版若照 config 預設放在 `${ref_dir}/tertiary/pangolin/cache/`，就會落在 NFS 上，最多 6 個 GPU task 同時寫，有損壞風險。建議 DGX 的快取放本機 `/raid`，由 NGS-UI 啟動 DGX 三級時以 `--pangolin_cache_db` 指定，第一次可複製 DGM 的快取檔當起點。兩台 GPU 不同，浮點結果可能有極小差異（8/3 以前的輸出就曾有這種衝突），之後用 `pangolin_cache.py compare` 抽查。
+
+## 0.3 使用者決定（2026-11-30）
+
+| 項目 | 決定 |
+|---|---|
+| DGX n102968 UID | 可以改成 1006（依第 0.2.1 節順序） |
+| DGX 版三級程式 | 使用者有 sudo，自行補裝 Pangolin 快取。注意：datalake 若把 root 降權，`sudo` 直接寫 n101569 的檔案會被拒；可改用 `sudo -u n101569` 以擁有者身分執行 `apply_to_pipeline.py --install`（會留 `.bak-時間` 備份），並先告知 pipeline 維護者 |
+| HIS／EMR | DGX 連不到 → DGX 的 `NGS_UI_EMR_CLIENT_ID` 留空，EMR／GC 紀錄按鈕停用 |
+| 角色 | **判讀與三級：DGM 為主、DGX 備援。二級：DGX 為主。** |
+
+### 0.3.1 依此調整的架構
+
+**同一時間只有一台跑完整 NGS-UI（主／備援）**。這樣第 5 節大部分「兩台同時跑」的問題（另一台誤判 job 失敗、跨主機取消、跨主機鎖）就不必先處理。仍要做的保護：
+
+- **防止兩台同時啟動**：共用的 `data/active_host.json` 記錄目前主機、啟動時間與每分鐘更新的 heartbeat。另一台啟動時若看到 heartbeat 仍新，就拒絕啟動（或只開唯讀），除非明確指定接手（DGM 當機時切到 DGX）。
+- **job 記錄主機名稱**：接手時，另一台主機上未完成的 job 標成「在 DGM／DGX 上中斷」，不用 PID 判斷，也不送終止訊號。
+- **SQLite 改 DELETE 模式**、**UID 統一** 仍是必要（資料放在 NFS 上，與幾台同時跑無關）。
+
+**二級「DGX 為主」但判讀服務在 DGM**：二級要在 DGX 執行，DGX 的 NGS-UI 平常卻不開。三種做法：
+
+| 做法 | 說明 | 評估 |
+|---|---|---|
+| A. 維持現狀 | DGM 產生指令，複製貼到 DGX 的 tmux | 不用改，但要手動操作 |
+| B. DGM 透過 ssh 啟動（建議） | DGM 服務帳號設好免密碼 ssh 金鑰到 DGX，按「啟動」後 DGM 執行 `ssh dgx2 tmux new -d ...`，跑的仍是現在產生的同一段 shell；清理也同樣透過 ssh 執行。程式碼已在 datalake，DGX 直接用 repo 裡的 QC 腳本與 guard，不必再複製 | 只有一台服務，不需處理同時運作；需要 ssh 金鑰，DGX 只開放 ssh |
+| C. DGX 另開「只有二級」的小服務 | DGX 跑一個只開二級頁面的 NGS-UI | 兩個服務同時寫 `data/`（二級索引、job），又回到同時運作的問題，不建議 |
+
+DGX 當備援時（DGM 停機），在 DGX 上就直接本機啟動二級，不經 ssh。
+
+## 0.4 第三輪盤點結果與決定（2026-11-30）
+
+- **dgx profile**：`ref_dir=/datalake_Intermediate/pipeline/reference/hg38`、`sif_dir=/datalake_Intermediate/pipeline/nextflow_containers`，容器 bind `/datalake_Intermediate,/datalake_Raw,/raid`，Pangolin 用 GPU 並以 `gpu_lock.sh` 搶卡。確認第 0.2.2 節：容器看不到 `/home/datalake_*`，NGS-UI 在 DGX 要補 bind。
+- **reference 不一致（新的阻擋項目）**：DGM 的 `tertiary/` 有 100 個檔，DGX 只有 37 個。DGX 缺 **dbNSFP 4.9c**（非 Research-only 的預設版本）與 **gnomAD v4.1 genome sites VCF**（每條染色體一個，數十 GB）；diff 只看了前 40 行，還有未列出的差異。若 pipeline 預設模式會用到這些檔案，DGX 跑三級會失敗或缺欄位。要先看完整差異與兩份 config 實際引用哪些檔，再決定補齊（從 DGM 複製，數百 GB）或 DGX 只跑 Research-only（`--academic_dbnsfp true`）。
+- **vep_cache**：兩台都是 `115_GRCh38`。
+- **擁有者 1003 的檔案**：全部是 DGX 二級輸出（`nextflow_output/*` 各批次）與 `nextflow_launch`。`n159488_backup` 自 2024-12 起沒有登入紀錄，可以視為這些檔都是 DGX n102968 寫的。
+- **8765**：使用者電腦連得到 DGX 的 8765。
+- **二級**：決定改成 **DGM 透過 ssh 直接在 DGX 啟動**（第 0.3.1 節做法 B）。
+
+### 0.4.1 DGX 改 UID 的完整步驟（使用者執行，尚未執行）
+
+**限制**：`usermod` 不能改正在使用中的帳號。用 n102968 自己 ssh 登入再 `sudo usermod` 會失敗（自己的登入程序也算）。需要另一個有 sudo 的帳號登入 DGX 執行，或由管理者執行。
+
+1. 確認 DGX 上沒有 n102968 的二級工作：`ps -u n102968`、`tmux ls`。
+2. **仍是 1003 時**，由 n102968 自己把 datalake 上自己的檔案改成群組可寫（擁有者才能改權限；datalake 會把 root 降權，之後就沒人能改了）。範圍：`nextflow_output` 中自己的批次、`nextflow_launch`、`nextflow_samplesheet_staging` 中自己的檔。目錄加 `g+rwxs`、檔案加 `g+rw`。BAM 等大檔只改權限、不改內容，但檔案數多，NFS 上會跑一段時間。
+3. 登出 n102968 的所有連線，用另一個管理帳號執行 `sudo usermod -u 1006 n102968`。這會一併改 DGX 本機 `/home/n102968` 裡的擁有者（含 `~/bin` 的 bcftools）。
+4. 本機其他地方擁有者還是 1003 的檔：`sudo find / /raid -xdev -uid 1003`，逐一確認後 `chown -h 1006`（`/raid/DGM/work`、`/tmp/nxf_gpu_locks`、crontab 等）。`-xdev` 確保不會進到 datalake。
+5. 驗證：DGX 上 `id n102968` 顯示 1006；在 datalake 建一個測試檔，DGM 上 `ls -ln` 顯示 1006；DGX 能讀 DGM 寫的 0600 檔（例如 `session_secret`，只用 `wc -c` 確認讀得到，不要印內容）。
+
+改完後 datalake 上舊的 1003 檔案擁有者不變，靠群組權限讀寫與刪除；只有「改權限、改時間」這類擁有者限定的動作做不了。之後若要清乾淨，請 datalake 管理者在儲存端把 1003 改成 1006。
+
+### 0.4.2 二級透過 ssh 啟動的需求
+
+- DGM 服務帳號（n102968）建一把**只給這個用途**的 ssh 金鑰（無密碼），公鑰放 DGX `~/.ssh/authorized_keys`，加 `from="192.168.84.91"` 限制來源。
+- NGS-UI 按「啟動」時執行 `ssh dgx2 'tmux new -d -s ngs2_<batch> ...'`，tmux 內跑的仍是現在 `_launch_command()` 產生的那段 shell；QC 腳本與 guard 直接用 datalake 上 repo 的版本（DGX 路徑），不再複製到 `/tmp` 或 `${PIPELINE_CODE}`。
+- 進度：NGS-UI 讀 `${OUT_DIR}/nextflow.log`、`pipeline_info/`，或 ssh 執行 `tmux has-session` 判斷是否還在跑。
+- 「DGX2 清理」同樣透過 ssh 執行既有 guarded script。
+- DGX 當備援（DGM 停機）時，同一功能改為本機直接執行，不經 ssh。
+
+## 0.5 第四輪盤點結果（2026-11-30）
+
+- **同名檔案大小全部相同**（ClinVar 20260720、兩版 dbNSFP *_with_pknn、VEP cache、LOFTEE、AnnotSV 註解等），DGX 的三級 reference 與 DGM 一致。第 0.4 節「reference 不一致」的阻擋大致解除。
+- **只在 DGM 的檔案**：
+  - `dbnsfp/` 6 個：原始 `dbNSFP4.9c_grch38.gz`、gene 表、說明檔。config 用的是 `dbNSFP4.9c_with_pknn_grch38.gz`／`dbNSFP5.3a_with_pknn_grch38.gz`，兩台都有，所以這 6 個不影響三級。
+  - `gnomad/` 48 個（gnomAD v4.1 genome sites VCF）：config 有 `gnomad_dir` 參數，但 `modules/` 與 `main_tertiary.nf` 都沒有引用；還要確認其他目錄（如 `subworkflows/`）是否用到。
+  - `pangolin/cache/pangolin_scores.sqlite`：預期中（只部署在 DGM）。
+  - `somatic/` 7 個（約 3.3G，PON、af-only-gnomad、gene regions BED）：Somatic 分析用。DGX 備援要跑 Somatic 就要複製過去。
+  - `strchive/strchive_thresholds.json`：0 bytes 的空檔，可忽略。
+- DGX 有另一個 sudo 帳號，可以執行 `usermod`。
+
+---
+
 ## 1. 現況盤點（從 repo 與說明文件找到的路徑）
 
 ### 1.1 兩台主機的路徑對照
@@ -40,14 +168,14 @@
 |---|---|---|---|
 | datalake Intermediate | `/home/datalake_Intermediate` | `/datalake_Intermediate` | `secondary_analysis.py:302-308` |
 | datalake Raw | `/home/datalake_Raw` | `/datalake_Raw/datalake_Raw` | `config.SECONDARY_DGX_RAW_ROOT` |
-| Reanalysis FASTQ | `/datalake_Raw/Other/Reanalysis`（DGM 也有此路徑？需確認） | 同 | `config.SECONDARY_WES_FASTQ_ROOTS` |
+| Reanalysis FASTQ | 看不到（DGM 沒掛 Raw 根目錄） | `/datalake_Raw/Other/Reanalysis` | `config.SECONDARY_WES_FASTQ_ROOTS` |
 | 三級輸出（個案） | `/home/datalake_Intermediate/pipeline/tertiary_output` | `/datalake_Intermediate/pipeline/tertiary_output` | `config.PIPELINE_OUT_ROOT` |
 | 二級輸出 | `/home/datalake_Intermediate/pipeline/nextflow_output` | `/datalake_Intermediate/pipeline/nextflow_output` | `config.SECONDARY_*` |
 | 容器 SIF | `/home/datalake_Intermediate/pipeline/nextflow_containers`（優先）、`/home/pipeline/nextflow_containers`（fallback） | `/datalake_Intermediate/pipeline/nextflow_containers` | `dragen_cnv_rescue.py`、`pgx_reannotation.py`、`run_automap_roh.sh` |
 | 三級 Nextflow 程式 | `/home/pipeline/tertiary_code`（本機磁碟） | `/datalake_Intermediate/pipeline/tertiary_code` | `DGM_DGX_tertiary_pipeline_guide_v3_6.md` 第 54–57 行 |
 | 三級 profile | `dgm` | `dgx`（含 GPU lock，與二級搶卡） | 同上 |
 | 二級／三級環境腳本 | `/home/pipeline/pipeline_code/NGS2ndAnalysis_env.sh`（三級 worker 預設） | `/datalake_Intermediate/pipeline/pipeline_code/NGS2ndAnalysis_env.sh` | `dragen_run.py:1972`、`config.SECONDARY_DGX_ENV_SCRIPT` |
-| hg38 reference | `/home/pipeline/reference/hg38`（本機磁碟） | **未知**（說明文件只寫「與二級共用 reference」） | `igv.py:53`、`mitomap_mito.py:43`、`annotate_spliceai.py:27` |
+| hg38 reference | `/home/pipeline/reference/hg38`（本機磁碟） | `/datalake_Intermediate/pipeline/reference`（內容待第 11.1 節確認） | `igv.py:53`、`mitomap_mito.py:43`、`annotate_spliceai.py:27` |
 | Pangolin 快取 | `/home/pipeline/reference/hg38/tertiary/pangolin/cache/pangolin_scores.sqlite` | 未部署 | AGENTS.md §7 |
 | Nextflow work（三級） | `~/NGS_UI/nf_work` ← bind mount 自 `/scratch/n102968/nf_work`（NVMe） | 無；二級用 `/raid/DGM/work` | `TERTIARY_SCRATCH_MIGRATION.md` |
 | NGS_UI_HOME | `/home/n102968/NGS_UI`（本機） | 無 | `config.py` |
@@ -275,7 +403,7 @@ Nextflow pipeline 本身（不在 NGS-UI repo）要先確認：
 
 1. 先完成程式修改的「搬家必需」部分（第 10 節 P0）。
 2. 確認沒有執行中的三級／二級／PRS／Somatic／LitVar2 工作，停 `ngs-ui.service` 與所有 timer。
-3. `rsync -aHAX --info=progress2 /home/n102968/NGS_UI/ /home/datalake_Intermediate/pipeline/NGS_UI/`（**不含** `nf_work/`；`nf_work` 是 bind mount，另外以 env 指向 `/scratch/n102968/nf_work`）。SQLite 一定要在服務停止時複製。
+3. `rsync -aHAX --info=progress2 /home/n102968/NGS_UI/ /home/datalake_Intermediate/pipeline/NGS_UI/`（**不含** `nf_work/`、`nf_work.hdd-backup-*`、`tertiary_output_backup/`、`nf_stage/`、`nf_tmp/`、`apptainer_cache/`、repo 內的 `.venv`、`biotools/hg38_gnomad41_genome.txt`、`biotools/dbnsfp/`；`nf_work` 是 bind mount，另外以 env 指向 `/scratch/n102968/nf_work`）。約 550G，可先在服務運作中 rsync 一輪，停機後再補差異。SQLite 一定要在服務停止時複製。
 4. 比對檔案數與總大小；SQLite 跑 `PRAGMA integrity_check`。
 5. 修改 DGM 的 systemd unit 與 5 個 timer（`deploy/systemd/*.service` 目前寫死 `/home/n102968/NGS_UI`）改指新路徑，`EnvironmentFile=hosts/dgm.env`，啟動。
 6. **舊目錄保留不動、不再寫入**，當作回退點（回退＝把 unit 改回舊路徑；之後在新位置做的判讀不會出現在舊目錄，回退前要評估）。
@@ -334,7 +462,7 @@ Nextflow pipeline 本身（不在 NGS-UI repo）要先確認：
 
 請使用者確認：
 
-1. DGX 能否取得 root（決定方案 A／B、能否用 systemd）。
+1. ~~DGX 能否取得 root~~：兩台都在 sudo 群組，方案 A 可行。**新增：兩台 n102968 UID 不同（1006／1003），能否請管理者統一。**
 2. 兩台要不要同時跑 NGS-UI，還是一台備援即可。
 3. 使用者電腦能否連 DGX 的 8765 port；DGX 能否連 HIS／EMR。
 4. DGX 的 hg38 reference、VEP cache、dbNSFP、SpliceAI score VCF 位置；DGX 版 `tertiary_code` 是否與 DGM 同版。
@@ -355,3 +483,73 @@ echo "== NGS_UI size (DGM only)"; du -sh /home/n102968/NGS_UI/* 2>/dev/null | so
 ```
 
 （`/home/n102968/NGS_UI/nf_work` 是 bind mount，`du` 會把 NVMe 上的大小也算進去，屬正常。）
+
+### 11.3 第四輪盤點（唯讀）：reference 差異與 config 引用
+
+DGM 上執行（會用到第 11.2 節留下的 `/tmp/ref_dgm.txt`、`/tmp/ref_dgx.txt`，如果已被清掉就重跑 11.2）：
+
+```bash
+bash <<'EOF'
+echo "== only in DGM (by top dir)"
+diff /tmp/ref_dgm.txt /tmp/ref_dgx.txt | grep '^<' | awk '{print $2}' | cut -d/ -f2 | sort | uniq -c
+echo "== only in DGX (by top dir)"
+diff /tmp/ref_dgm.txt /tmp/ref_dgx.txt | grep '^>' | awk '{print $2}' | cut -d/ -f2 | sort | uniq -c
+echo "== same name, different size"
+join <(awk '{print $1, $2}' /tmp/ref_dgm.txt) <(awk '{print $1, $2}' /tmp/ref_dgx.txt) | awk '$2 != $3'
+echo "== non-gnomad differences (full)"
+diff /tmp/ref_dgm.txt /tmp/ref_dgx.txt | grep -v '/gnomad/' | grep '^[<>]'
+echo "== what configs reference (DGM copy)"
+grep -nE "gnomad|dbNSFP|dbnsfp|clinvar|spliceai" /home/pipeline/tertiary_code/nextflow_tertiary.config | head -40
+echo "== modules using gnomad genome vcf"
+grep -rnlE "gnomad\.genomes|gnomad_genome|gnomad_dir" /home/pipeline/tertiary_code/modules /home/pipeline/tertiary_code/main_tertiary.nf 2>/dev/null | head
+EOF
+```
+
+### 11.2 第三輪盤點（唯讀，2026-11-30 第二輪結果之後）
+
+DGM（DGM 看得到兩份 reference 與兩份 tertiary_code）。整段包在 `bash <<'EOF'` 裡，複製時少貼一行就整段不執行，不會卡在等鍵盤輸入；`vep_cache` 底下檔案很多，只比到第 3 層：
+
+```bash
+bash <<'EOF'
+echo "== dgx profile"
+sed -n '/^\s*dgx\s*{/,/^    }/p' /home/pipeline/tertiary_code/nextflow_tertiary.config | grep -nE "dir|path|ref|bind|runOptions|gpu" | head -30
+echo "== reference tertiary diff (name+size, depth<=3)"
+( cd /home/pipeline/reference/hg38/tertiary && timeout 300 find . -maxdepth 3 -type f -printf '%p %s\n' | sort ) > /tmp/ref_dgm.txt
+( cd /home/datalake_Intermediate/pipeline/reference/hg38/tertiary && timeout 300 find . -maxdepth 3 -type f -printf '%p %s\n' | sort ) > /tmp/ref_dgx.txt
+wc -l /tmp/ref_dgm.txt /tmp/ref_dgx.txt
+diff /tmp/ref_dgm.txt /tmp/ref_dgx.txt | head -40
+echo "== vep_cache versions"
+ls /home/pipeline/reference/hg38/tertiary/vep_cache/* /home/datalake_Intermediate/pipeline/reference/hg38/tertiary/vep_cache/* 2>&1 | head
+echo "== uid 1003 files on datalake pipeline (depth<=2)"
+timeout 300 find /home/datalake_Intermediate/pipeline -maxdepth 2 -uid 1003 -printf '%p\n' 2>/dev/null | head -30
+echo "== n159488_backup"
+id n159488_backup; last -n 3 n159488_backup 2>/dev/null | head -3
+EOF
+```
+
+### 11.1 第二輪盤點（唯讀）
+
+DGM：
+
+```bash
+echo "== service"; systemctl cat ngs-ui 2>/dev/null | grep -E "ExecStart|Environment|WorkingDirectory|User|UMask"
+echo "== uid owners"; getent passwd 1003 1006
+echo "== tertiary_code diff"; diff -rq -x .nextflow -x 'work' -x '*.bak-*' /home/pipeline/tertiary_code /home/datalake_Intermediate/pipeline/tertiary_code
+echo "== config diff"; diff /home/pipeline/tertiary_code/nextflow_tertiary.config /home/datalake_Intermediate/pipeline/tertiary_code/nextflow_tertiary.config
+echo "== profiles"; sed -n '/^\s*dgm\s*{/,/^\s*dgx\s*{/p' /home/pipeline/tertiary_code/nextflow_tertiary.config | grep -nE "dir|path|ref|bind|runOptions" | head -40
+echo "== reference"; ls /home/datalake_Intermediate/pipeline/reference /home/datalake_Intermediate/pipeline/reference/* | head -30
+echo "== biotools"; du -sh /home/n102968/NGS_UI/biotools/* 2>/dev/null | sort -h | tail -15
+echo "== perms"; ls -ln /home/n102968/NGS_UI/data | head -20
+echo "== owner of DGX-written files"; ls -ln /home/datalake_Intermediate/pipeline/nextflow_output | tail -5
+```
+
+DGX：
+
+```bash
+echo "== uid owners"; getent passwd 1003 1006
+echo "== sudo"; sudo -n true 2>&1 && echo "sudo ok (no password)" || echo "sudo needs password or not allowed"
+echo "== env script"; ( source /datalake_Intermediate/pipeline/pipeline_code/NGS2ndAnalysis_env.sh >/dev/null 2>&1; for t in nextflow java pigz; do printf '%-10s %s\n' "$t" "$(command -v $t || echo MISSING)"; done )
+echo "== reference"; ls /datalake_Intermediate/pipeline/reference/* | head -30; ls /datalake_Intermediate/pipeline/reference/hg38/tertiary 2>&1 | head -30
+echo "== owner of DGM-written files"; ls -ln /datalake_Intermediate/pipeline/tertiary_output | tail -5
+echo "== /home"; ls -ld /home; df -h /home
+```
