@@ -152,7 +152,7 @@ DGX 當備援時（DGM 停機），在 DGX 上就直接本機啟動二級，不�
 - **同名檔案大小全部相同**（ClinVar 20260720、兩版 dbNSFP *_with_pknn、VEP cache、LOFTEE、AnnotSV 註解等），DGX 的三級 reference 與 DGM 一致。第 0.4 節「reference 不一致」的阻擋大致解除。
 - **只在 DGM 的檔案**：
   - `dbnsfp/` 6 個：原始 `dbNSFP4.9c_grch38.gz`、gene 表、說明檔。config 用的是 `dbNSFP4.9c_with_pknn_grch38.gz`／`dbNSFP5.3a_with_pknn_grch38.gz`，兩台都有，所以這 6 個不影響三級。
-  - `gnomad/` 48 個（gnomAD v4.1 genome sites VCF）：config 有 `gnomad_dir` 參數，但 `modules/` 與 `main_tertiary.nf` 都沒有引用；還要確認其他目錄（如 `subworkflows/`）是否用到。
+  - `gnomad/` 48 個（gnomAD v4.1 genome sites VCF）：config 有 `gnomad_dir` 參數，但整個 `tertiary_code`（.nf／.config／.py／.sh）都沒有引用（2026-11-30 確認），**DGX 不需要**。
   - `pangolin/cache/pangolin_scores.sqlite`：預期中（只部署在 DGM）。
   - `somatic/` 7 個（約 3.3G，PON、af-only-gnomad、gene regions BED）：Somatic 分析用。DGX 備援要跑 Somatic 就要複製過去。
   - `strchive/strchive_thresholds.json`：0 bytes 的空檔，可忽略。
