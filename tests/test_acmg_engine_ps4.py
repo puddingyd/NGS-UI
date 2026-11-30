@@ -313,3 +313,22 @@ def test_explain_record_shows_why_submissions_count():
     text = tool.describe(first, "225368", CC.DEFAULT_METHODS)
     assert "SCV1" in text and "採計（12 人）" in text and "method=literature only" in text
     assert "XML 裡沒有" in tool.describe(None, "404", CC.DEFAULT_METHODS)
+
+
+def test_show_clinvar_record_fast_path_on_gz(tmp_path, capsys):
+    import importlib.util
+    from pathlib import Path
+    xml = tmp_path / "cv.xml.gz"
+    with gzip.open(xml, "wt") as fh:
+        fh.write(XML)
+    assert CC.extract_record(xml, "404") is None
+    assert b'VariationID="9"' in CC.extract_record(xml, "9")
+    spec = importlib.util.spec_from_file_location(
+        "show_clinvar_record2", Path(__file__).resolve().parents[1] / "scripts/acmg_engine/show_clinvar_record.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    assert tool.main(["225368", "--xml", str(xml)]) == 0
+    out = capsys.readouterr().out
+    assert "SCV1" in out and "採計（12 人）" in out and "SCV3" in out
+    assert tool.main(["404", "--xml", str(xml)]) == 0
+    assert "XML 裡沒有" in capsys.readouterr().out

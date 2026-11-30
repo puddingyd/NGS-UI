@@ -5,8 +5,9 @@ Streams the ClinVar VCV XML used by build_clinvar_cases.py until the given
 Variation ID and prints, per submission (SCV): record status, the
 submitter's classification, each ObservedIn sample (affected status,
 origin, number of individuals, method type) and whether the submission
-counted as affected cases.  Stops after the record; scanning to a record
-near the end of the file can take as long as a full build (30–60 minutes).
+counted as affected cases.  The record is cut out with awk first (only
+decompression speed, usually a few minutes); without awk it falls back to
+parsing the whole file in Python, which can take 30–60 minutes.
 
     .venv/bin/python scripts/acmg_engine/show_clinvar_record.py 3363407
     .venv/bin/python scripts/acmg_engine/show_clinvar_record.py 3363407 --xml /path/ClinVarVCVRelease_00-latest.xml.gz
@@ -14,7 +15,9 @@ near the end of the file can take as long as a full build (30–60 minutes).
 from __future__ import annotations
 
 import argparse
+import io
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -52,13 +55,21 @@ def main(argv=None) -> int:
     if not args.xml.exists():
         print(f"找不到 {args.xml}", file=sys.stderr)
         return 1
-    stream, proc = CC.open_xml(args.xml)
     try:
-        record = CC.explain_record(stream, args.variation_id)
-    finally:
-        if proc is not None:
-            proc.kill()
-            proc.wait()
+        # fast path: cut the record out with awk (a few minutes), then parse only that
+        block = CC.extract_record(args.xml, args.variation_id)
+        record = None if block is None else CC.explain_record(
+            io.BytesIO(b"<ClinVarVariationRelease>\n" + block + b"\n</ClinVarVariationRelease>\n"),
+            args.variation_id)
+    except (FileNotFoundError, ET.ParseError) as exc:
+        print(f"（改用逐筆解析：{exc}）", file=sys.stderr)
+        stream, proc = CC.open_xml(args.xml)
+        try:
+            record = CC.explain_record(stream, args.variation_id)
+        finally:
+            if proc is not None:
+                proc.kill()
+                proc.wait()
     print(describe(record, args.variation_id, CC.DEFAULT_METHODS))
     return 0
 

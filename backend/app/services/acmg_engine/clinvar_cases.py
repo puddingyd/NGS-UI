@@ -465,6 +465,29 @@ def explain_record(stream, variation_id, methods=DEFAULT_METHODS) -> dict | None
     return None
 
 
+def extract_record(path: Path, variation_id) -> bytes | None:
+    """Raw XML of one VariationArchive, cut out with an external awk (much faster than
+    parsing the whole file in Python); None when not found, raises when the tools are missing."""
+    vid = str(variation_id)
+    if not vid.isdigit():
+        raise ValueError("Variation ID must be digits")
+    awk = shutil.which("awk")
+    if not awk:
+        raise FileNotFoundError("awk")
+    program = ('index($0, "<VariationArchive ") && index($0, "VariationID=\\"' + vid + '\\"") { p = 1 } '
+               'p { print } p && index($0, "</VariationArchive>") { exit }')
+    stream, proc = open_xml(path)
+    try:
+        cut = subprocess.run([awk, program], stdin=stream, stdout=subprocess.PIPE,
+                             env={**os.environ, "LC_ALL": "C"}, check=False)
+    finally:
+        if proc is not None:
+            proc.kill()
+            proc.wait()
+    block = cut.stdout
+    return block if b"<VariationArchive" in block else None
+
+
 def iter_cases(stream, methods=DEFAULT_METHODS):
     """Yield (variation_id, {submitter: individuals}) per VariationArchive with affected cases."""
     for variation, found, _, _ in iter_records(stream, methods):
