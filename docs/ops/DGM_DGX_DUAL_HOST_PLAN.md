@@ -157,6 +157,8 @@ DGX 當備援時（DGM 停機），在 DGX 上就直接本機啟動二級，不�
 
 **0-4b 結果（2026-11-30）**：在 DGM 下載到 `/home/datalake_Intermediate/pipeline/NGS_UI/_setup/`：`cpython-3.12.16+20261124-x86_64-unknown-linux-gnu-install_only.tar.gz`（SHA256 已核對）、依 DGM `pip freeze` 版本下載的 38 個 wheel（120M，numpy 2.5.5、polars 1.42.1 等，含測試用 pytest／httpx）、`constraints-dgm.txt`、`requirements.txt`。
 
+**0-4c 結果（2026-11-30）：完成。** DGX 上以 `/home/datalake_Intermediate/pipeline/NGS_UI/python3.12`（Python 3.12.16、SQLite 3.54.1）建立 `NGS_UI/venv`，離線安裝 38 個套件，30 個平台套件版本與 DGM 完全相同（其餘 8 個為測試工具）。後端測試 1500 通過、18 略過、12 失敗：10 個是 `test_disease_picks` 需要 `node`（DGX 沒有 node；平台執行時不需要 node，只有這個測試用到），另 2 個（`test_prepare_wes_prefix_reruns`、`test_secondary_findings_scope`）在其他環境同樣失敗，與主機無關。**0-4 完成。**
+
 ### 0.4.2 二級透過 ssh 啟動的需求
 
 - DGM 服務帳號（n102968）建一把**只給這個用途**的 ssh 金鑰（無密碼），公鑰放 DGX `~/.ssh/authorized_keys`，加 `from="192.168.84.91"` 限制來源。
