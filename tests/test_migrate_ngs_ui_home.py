@@ -152,3 +152,20 @@ def test_check_only_writes_nothing(tool, homes, monkeypatch, capsys):
     assert sorted(p.relative_to(dst) for p in dst.rglob("*")) == before
     assert "CHECK ONLY" in out and "data/prs_config.json" in out
     assert "hosts/dgm.env" not in out.split("still name the old location")[1].split("==")[0]
+
+
+def test_records_and_excluded_symlinks_are_not_reported_as_work(tool, homes, monkeypatch, capsys):
+    src, dst, conn = homes
+    write(src / "biotools" / "genebe" / "api_pending" / "a.json", f'{{"path": "{src}/biotools/genebe/x.tsv.gz"}}')
+    write(src / "nf_work.hdd-backup-1" / "x", "old work")
+    (src / "nf_work.hdd-backup-1" / "link").symlink_to(src / "nf_work.hdd-backup-1" / "x")
+    (src / "data" / "link").symlink_to(src / "data" / "state.json")
+    write(src / ".nf_work.ngs-ui-locks" / "admission.lock", "")
+    assert run(tool, monkeypatch, src, dst) == 0
+    out = capsys.readouterr().out
+    settings = out.split("still name the old location")[1].split("== symlinks")[0]
+    assert "data/prs_config.json" in settings and "records only" in settings
+    assert "biotools/genebe/api_pending/ (1)" in settings
+    assert "symlinks pointing into the old location: 1" in out
+    assert f"{src}/data/link" in out and "hdd-backup-1/link" not in out
+    assert "skip  .nf_work.ngs-ui-locks/" in out

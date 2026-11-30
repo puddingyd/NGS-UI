@@ -46,7 +46,10 @@ MARKER = ".ngs_ui_migration.json"
 EXCLUDES = (
     "/nf_work/",
     "/nf_work.hdd-backup-*/",
+    "/.nf_work.ngs-ui-locks/",
     "/prs_validation_work/",
+    "/.prs_storage_tool/",
+    "/apptainer_tmp/",
     "/tertiary_output_backup/",
     "/nf_stage/",
     "/nf_tmp/",
@@ -60,7 +63,17 @@ EXCLUDES = (
 # Present only in the target (shared Python built in stage 0); never deleted.
 PROTECT = ("/python3.12/", "/venv/", "/_setup/")
 # Stay at their old path on the local disk; hosts/<host>.env points at them.
-KEEP_LOCAL = ("nf_work", "prs_validation_work")
+KEEP_LOCAL = ("nf_work", ".nf_work.ngs-ui-locks", "prs_validation_work", ".prs_storage_tool")
+# Files whose old paths are only a record (what was used when they were
+# written); the code opens the configured locations, so they need no edit.
+RECORD_FILES = (
+    "biotools/genebe/api_pending/*.json",
+    "biotools/clinvar_latest/*manifest*.json",
+    "biotools/litvar2/*.json",
+    "phenotype_data/gene_disease/source_manifest.json",
+    "data/unregistered_samples.json",
+    "data/jobs/*",
+)
 # Read-only reference data replaced atomically by its updaters: size and mtime
 # are enough. Everything else (case state, reviews, documents) is checksummed.
 REFERENCE_DIRS = ("biotools", "phenotype_data", "NGS-UI")
@@ -309,6 +322,25 @@ def old_path_references(target_or_source: Path, old: Path) -> list[str]:
     return hits
 
 
+def is_record(line: str) -> bool:
+    rel = line.split(":", 1)[0]
+    return any(fnmatch.fnmatch(rel, pattern) for pattern in RECORD_FILES)
+
+
+def show_references(refs: list[str]) -> None:
+    settings = [r for r in refs if not is_record(r)]
+    records = [r for r in refs if is_record(r)]
+    for line in settings or ["(none)"]:
+        say("   " + line)
+    if records:
+        groups: dict[str, int] = {}
+        for line in records:
+            folder = os.path.dirname(line.split(":", 1)[0]) or "."
+            groups[folder] = groups.get(folder, 0) + 1
+        say("   records only (old paths kept as history; the code does not read them): "
+            + ", ".join(f"{folder}/ ({n})" for folder, n in sorted(groups.items())))
+
+
 def _moved_reference(line: str, old: Path) -> bool:
     """A reference to the old home that moves (nf_work and the PRS study stay)."""
     prefix = str(old).rstrip("/")
@@ -323,11 +355,14 @@ def absolute_symlinks(source: Path) -> list[str]:
     args = ["find", str(source), "-xdev"]
     for exclude in EXCLUDES:
         name = exclude.strip("/")
-        if exclude.startswith("/") and "*" not in name:
+        if exclude.startswith("/"):
             args += ["(", "-path", str(source / name), "-prune", ")", "-o"]
+        else:
+            args += ["(", "-name", name, "-prune", ")", "-o"]
     args += ["-type", "l", "-lname", str(source).rstrip("/") + "/*", "-print"]
     out = subprocess.run(args, text=True, capture_output=True, check=False).stdout
-    return out.splitlines()
+    root = str(source).rstrip("/") + "/"
+    return [line for line in out.splitlines() if not excluded(line[len(root):])]
 
 
 def venv_report(target: Path, source: Path) -> list[str]:
@@ -502,10 +537,9 @@ def check(source: Path, target: Path) -> dict:
     if not jobs and not states:
         say("   no jobs")
 
-    say("== files that still name the old location (fix after the copy)")
+    say("== settings that still name the old location (fix after the copy)")
     refs = old_path_references(source, source)
-    for line in refs or ["(none)"]:
-        say("   " + line)
+    show_references(refs)
     links = absolute_symlinks(source)
     say(f"== symlinks pointing into the old location: {len(links)}")
     for line in links[:20]:
@@ -590,16 +624,15 @@ def main() -> int:
     say(f"   adjusted {fixed}; could not set {len(failed)}" + (": " + ", ".join(failed[:10]) if failed else ""))
     report = verify(source, target)
     refs = old_path_references(target, source)
-    say("== files in the target that still name the old location (fix before starting)")
-    for line in refs or ["(none)"]:
-        say("   " + line)
+    say("== settings in the target that still name the old location (fix before starting)")
+    show_references(refs)
     ok = not report["differences"] and not report["sqlite_problems"]
     if ok:
         (target / MARKER).write_text(json.dumps({
             "source": str(source), "target": str(target),
             "final_completed_at": datetime.datetime.now().isoformat(timespec="seconds"),
             "minutes": round((time.time() - started) / 60, 1), "mtime_not_settable": failed,
-            "old_path_references": refs,
+            "old_path_references": [r for r in refs if not is_record(r)],
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     say(f"\nFinal copy {'VERIFIED' if ok else 'HAS DIFFERENCES (see above); service not ready to move'}"
         f" in {(time.time() - started) / 60:.0f} min. The source was not changed and is the rollback.")
