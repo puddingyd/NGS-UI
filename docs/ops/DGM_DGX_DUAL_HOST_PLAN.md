@@ -91,6 +91,33 @@
 - **容器看不到 `/home/datalake_*`**：DGX 用 bind mount 補出 `/home/datalake_*` 後，平台內部路徑都是 `/home/...`，但 `dgx` profile 的容器只 bind `/datalake_*`。NGS-UI 在 DGX 產生的 Nextflow 工作設定（`tertiary_workspace.nextflow_config()` 已經會追加 bind）要多加 `--bind /home/datalake_Intermediate --bind /home/datalake_Raw`，或 samplesheet／`--out_dir` 改寫成 `/datalake_*`。前者改動小，建議採用。
 - **Pangolin 快取**：快取是 WAL 模式的 SQLite。DGX 版若照 config 預設放在 `${ref_dir}/tertiary/pangolin/cache/`，就會落在 NFS 上，最多 6 個 GPU task 同時寫，有損壞風險。建議 DGX 的快取放本機 `/raid`，由 NGS-UI 啟動 DGX 三級時以 `--pangolin_cache_db` 指定，第一次可複製 DGM 的快取檔當起點。兩台 GPU 不同，浮點結果可能有極小差異（8/3 以前的輸出就曾有這種衝突），之後用 `pangolin_cache.py compare` 抽查。
 
+## 0.3 使用者決定（2026-11-30）
+
+| 項目 | 決定 |
+|---|---|
+| DGX n102968 UID | 可以改成 1006（依第 0.2.1 節順序） |
+| DGX 版三級程式 | 使用者有 sudo，自行補裝 Pangolin 快取。注意：datalake 若把 root 降權，`sudo` 直接寫 n101569 的檔案會被拒；可改用 `sudo -u n101569` 以擁有者身分執行 `apply_to_pipeline.py --install`（會留 `.bak-時間` 備份），並先告知 pipeline 維護者 |
+| HIS／EMR | DGX 連不到 → DGX 的 `NGS_UI_EMR_CLIENT_ID` 留空，EMR／GC 紀錄按鈕停用 |
+| 角色 | **判讀與三級：DGM 為主、DGX 備援。二級：DGX 為主。** |
+
+### 0.3.1 依此調整的架構
+
+**同一時間只有一台跑完整 NGS-UI（主／備援）**。這樣第 5 節大部分「兩台同時跑」的問題（另一台誤判 job 失敗、跨主機取消、跨主機鎖）就不必先處理。仍要做的保護：
+
+- **防止兩台同時啟動**：共用的 `data/active_host.json` 記錄目前主機、啟動時間與每分鐘更新的 heartbeat。另一台啟動時若看到 heartbeat 仍新，就拒絕啟動（或只開唯讀），除非明確指定接手（DGM 當機時切到 DGX）。
+- **job 記錄主機名稱**：接手時，另一台主機上未完成的 job 標成「在 DGM／DGX 上中斷」，不用 PID 判斷，也不送終止訊號。
+- **SQLite 改 DELETE 模式**、**UID 統一** 仍是必要（資料放在 NFS 上，與幾台同時跑無關）。
+
+**二級「DGX 為主」但判讀服務在 DGM**：二級要在 DGX 執行，DGX 的 NGS-UI 平常卻不開。三種做法：
+
+| 做法 | 說明 | 評估 |
+|---|---|---|
+| A. 維持現狀 | DGM 產生指令，複製貼到 DGX 的 tmux | 不用改，但要手動操作 |
+| B. DGM 透過 ssh 啟動（建議） | DGM 服務帳號設好免密碼 ssh 金鑰到 DGX，按「啟動」後 DGM 執行 `ssh dgx2 tmux new -d ...`，跑的仍是現在產生的同一段 shell；清理也同樣透過 ssh 執行。程式碼已在 datalake，DGX 直接用 repo 裡的 QC 腳本與 guard，不必再複製 | 只有一台服務，不需處理同時運作；需要 ssh 金鑰，DGX 只開放 ssh |
+| C. DGX 另開「只有二級」的小服務 | DGX 跑一個只開二級頁面的 NGS-UI | 兩個服務同時寫 `data/`（二級索引、job），又回到同時運作的問題，不建議 |
+
+DGX 當備援時（DGM 停機），在 DGX 上就直接本機啟動二級，不經 ssh。
+
 ---
 
 ## 1. 現況盤點（從 repo 與說明文件找到的路徑）
@@ -419,13 +446,24 @@ echo "== NGS_UI size (DGM only)"; du -sh /home/n102968/NGS_UI/* 2>/dev/null | so
 
 ### 11.2 第三輪盤點（唯讀，2026-11-30 第二輪結果之後）
 
-DGM（DGM 看得到兩份 reference 與兩份 tertiary_code）：
+DGM（DGM 看得到兩份 reference 與兩份 tertiary_code）。整段包在 `bash <<'EOF'` 裡，複製時少貼一行就整段不執行，不會卡在等鍵盤輸入；`vep_cache` 底下檔案很多，只比到第 3 層：
 
 ```bash
-echo "== dgx profile"; sed -n '/^\s*dgx\s*{/,/^    }/p' /home/pipeline/tertiary_code/nextflow_tertiary.config | grep -nE "dir|path|ref|bind|runOptions|gpu" | head -30
-echo "== reference tertiary diff (name+size)"; diff <(cd /home/pipeline/reference/hg38/tertiary && find . -type f -printf '%p %s\n' | sort) <(cd /home/datalake_Intermediate/pipeline/reference/hg38/tertiary && find . -type f -printf '%p %s\n' | sort) | head -40
-echo "== uid 1003 files on datalake pipeline (top levels)"; find /home/datalake_Intermediate/pipeline -maxdepth 2 -uid 1003 -printf '%u %p\n' 2>/dev/null | head -30
-echo "== n159488_backup"; id n159488_backup; last -n 3 n159488_backup 2>/dev/null | head -3
+bash <<'EOF'
+echo "== dgx profile"
+sed -n '/^\s*dgx\s*{/,/^    }/p' /home/pipeline/tertiary_code/nextflow_tertiary.config | grep -nE "dir|path|ref|bind|runOptions|gpu" | head -30
+echo "== reference tertiary diff (name+size, depth<=3)"
+( cd /home/pipeline/reference/hg38/tertiary && timeout 300 find . -maxdepth 3 -type f -printf '%p %s\n' | sort ) > /tmp/ref_dgm.txt
+( cd /home/datalake_Intermediate/pipeline/reference/hg38/tertiary && timeout 300 find . -maxdepth 3 -type f -printf '%p %s\n' | sort ) > /tmp/ref_dgx.txt
+wc -l /tmp/ref_dgm.txt /tmp/ref_dgx.txt
+diff /tmp/ref_dgm.txt /tmp/ref_dgx.txt | head -40
+echo "== vep_cache versions"
+ls /home/pipeline/reference/hg38/tertiary/vep_cache/* /home/datalake_Intermediate/pipeline/reference/hg38/tertiary/vep_cache/* 2>&1 | head
+echo "== uid 1003 files on datalake pipeline (depth<=2)"
+timeout 300 find /home/datalake_Intermediate/pipeline -maxdepth 2 -uid 1003 -printf '%p\n' 2>/dev/null | head -30
+echo "== n159488_backup"
+id n159488_backup; last -n 3 n159488_backup 2>/dev/null | head -3
+EOF
 ```
 
 ### 11.1 第二輪盤點（唯讀）
