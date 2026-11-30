@@ -153,6 +153,8 @@ DGX 當備援時（DGM 停機），在 DGX 上就直接本機啟動二級，不�
 
 **0-3c 結果（2026-11-30）：完成。** 以 n101569 身分安裝到 `/datalake_Intermediate/pipeline/tertiary_code`（備份 `modules/snv_annotation.nf.bak-20261130-102736`、`nextflow_tertiary.config.bak-20261130-102736`，還原方式為以 `cp -p` 複製回原檔）。DGX 版 `snv_annotation.nf` 與 DGM 版完全相同；兩份 config 只差 `pangolin_cache_db`（DGX 為 `/raid/DGM/pangolin_cache/pangolin_scores.sqlite`）；dgx profile 容器為 `pangolin_cu121_1.0.0.sif`，與 DGM 相同。DGX `/raid/DGM/pangolin_cache`（n101569:dgm_nckuh、2775）內的快取 integrity ok、148,767 筆，分區與 DGM 相同，`-wal`／`-shm` 沿用 664。datalake 上的暫存起點檔已刪除。**0-3 完成。**
 
+**0-4a 檢查（2026-11-30）**：DGX 系統 Python 3.10.6 沒有 `ensurepip`（不能直接 `python3 -m venv`），系統 pip 22.0.2，glibc 2.35；DGM venv 為 Python 3.12.3、numpy 2.5.5、polars 1.42.1（numpy 2.3 起已不支援 Python 3.10）。**決定**：不用 DGX 系統 Python，改用 python-build-standalone 的 Python 3.12（只需 glibc 2.17，自帶 venv／ensurepip），放在 datalake `/home/datalake_Intermediate/pipeline/NGS_UI/python3.12`，venv 放 `/home/datalake_Intermediate/pipeline/NGS_UI/venv`，套件版本完全照 DGM（pip freeze 當 constraints），只下載 manylinux ≤ 2.35 的 wheel。因為兩台看到同一個絕對路徑，這套環境 DGM 之後也能直接用（階段 1 再決定 DGM 用它或保留本機 venv；放 NFS 上啟動會稍慢）。
+
 ### 0.4.2 二級透過 ssh 啟動的需求
 
 - DGM 服務帳號（n102968）建一把**只給這個用途**的 ssh 金鑰（無密碼），公鑰放 DGX `~/.ssh/authorized_keys`，加 `from="192.168.84.91"` 限制來源。
