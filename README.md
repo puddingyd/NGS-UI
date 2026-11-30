@@ -331,6 +331,8 @@ PYTHONPATH=backend NGS_UI_HOME=/path/to/NGS_UI python3 -m app.workers.run   # �
 | 變數 | 預設 | 用途 |
 |---|---|---|
 | `NGS_UI_HOME` | repo 的上層（找不到則 repo 自己） | 整棵資料樹的根 |
+| `NGS_UI_HOST` | `dgm`（未設定時暫用，`/api/host` 與啟動 log 會提醒） | 這個服務跑在哪台主機（`dgm`／`dgx`）；由 systemd 讀 `$NGS_UI_HOME/hosts/<host>.env`（範本 `deploy/hosts/*.env.example`，安裝 `scripts/install_ngs_ui_service.py`） |
+| `NGS_UI_SQLITE_JOURNAL_MODE` | `auto` | 平台 SQLite（manual ACMG、Documents、WES 出現次數表、GeneBe API cache）的 journal：`auto`＝在 NFS 等網路檔案系統上用 DELETE、本機磁碟維持 WAL；`wal`／`delete` 強制 |
 | `NGS_UI_TERTIARY_ROOT` | `/home/datalake_Intermediate/pipeline/tertiary_output` | 新三級分析統一 root（Nextflow 00-07 + UI `08_postprocessing`） |
 | `NGS_UI_AUTOMAP_SIF` | `/home/datalake_Intermediate/pipeline/nextflow_containers/automap_1.3.sif` | in-house 缺 AutoMap 且勾 Research-only 時，三級補跑 AutoMap 使用的 Apptainer image；未設定且主路徑不存在時嘗試舊 `/home/pipeline/nextflow_containers/automap_1.3.sif` |
 | `NGS_UI_PIPELINE_OUT_ROOT` | 同上 | `NGS_UI_TERTIARY_ROOT` 的相容 alias |

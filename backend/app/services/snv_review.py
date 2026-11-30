@@ -25,7 +25,7 @@ from .snv_rows import is_reportable_raw_row
 REVIEW_TSV_NAME = "snv_indel.review.tsv"
 MAX_GNOMAD_G_AF = 0.01
 WES_DP_HARD_FLOOR = 20
-DEFAULT_CANDIDATE_BED = Path.home() / "NGS_UI" / "biotools" / "cds_combined.bed"
+CANDIDATE_BED_NAME = "cds_combined.bed"
 BedIndex = dict[str, tuple[list[int], list[tuple[int, int]]]]
 
 _PATHOGENIC_RE = re.compile(r"(?:^|[/|,; ])(?:likely[_ ]?)?pathogenic(?:$|[/|,; ])", re.I)
@@ -119,7 +119,13 @@ def _row_depth(row: dict[str, str]) -> int:
 
 
 def _candidate_bed_path() -> Path:
-    return Path(os.environ.get("NGS_UI_CDS_CANDIDATE_BED") or DEFAULT_CANDIDATE_BED)
+    env = os.environ.get("NGS_UI_CDS_CANDIDATE_BED")
+    if env:
+        return Path(env)
+    # Follow the platform biotools tree (NGS_UI_BIOTOOLS_DIR / NGS_UI_HOME), not
+    # the service account's home directory, so a moved NGS_UI_HOME still finds it.
+    from ..config import BIOTOOLS_DIR  # noqa: PLC0415 — config creates runtime dirs on import
+    return BIOTOOLS_DIR / CANDIDATE_BED_NAME
 
 
 def _norm_chrom(chrom: str) -> str:

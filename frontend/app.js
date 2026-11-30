@@ -141,6 +141,28 @@ async function apiFetch(path, init = {}) {
   return await resp.json();
 }
 
+// Server paths shown in the delete confirmation come from /api/host, so the
+// text matches the host (DGM / DGX) and storage layout the server runs with.
+let _hostInfoPromise = null;
+function hostInfo() {
+  if (!_hostInfoPromise) {
+    _hostInfoPromise = apiFetch("/host").catch(() => { _hostInfoPromise = null; return null; });
+  }
+  return _hostInfoPromise;
+}
+
+async function _pipelineDeleteConfirmText(sid, pipelineSid) {
+  const info = await hostInfo();
+  const root = (info?.tertiary_root || "/home/datalake_Intermediate/pipeline/tertiary_output").replace(/\/+$/, "");
+  let text = `確定刪除三級分析原始檔案、NGS-UI 個案資料與 job log？\n\n${root}/${sid}/`;
+  const legacy = Array.isArray(info?.legacy_roots) ? info.legacy_roots : [];
+  if (legacy.length) {
+    const lines = legacy.map((r) => `${String(r.path || "").replace(/\/+$/, "")}/${r.kind === "pipeline" ? pipelineSid : sid}/`);
+    text += `\n\n若為舊個案，也會清除：\n${lines.join("\n")}`;
+  }
+  return `${text}\n\n此操作無法復原。`;
+}
+
 async function apiPut(path, body) {
   const resp = await fetch(`${API_BASE}${path}`, {
     method: "PUT",
@@ -14760,7 +14782,7 @@ function setupPipelineList() {
       return;
     }
     const pipelineSid = delBtn.dataset.pipelineSampleId || sid;
-    if (!confirm(`確定刪除三級分析原始檔案、NGS-UI 個案資料與 job log？\n\n/home/datalake_Intermediate/pipeline/tertiary_output/${sid}/\n\n若為舊個案，也會清除：\n/home/pipeline/tertiary_output/${pipelineSid}/\nNGS_UI/tertiary_output/${sid}/\n\n此操作無法復原。`)) return;
+    if (!confirm(await _pipelineDeleteConfirmText(sid, pipelineSid))) return;
     delBtn.disabled = true;
     if (status) status.textContent = `刪除 ${sid} 中…`;
     try {

@@ -1,0 +1,25 @@
+# Rendered by scripts/install_ngs_ui_service.py; edit the template, not the
+# installed copy. Host-specific values live in @ENV_FILE@.
+[Unit]
+Description=NGS-UI web service (@HOST@)
+Wants=network-online.target
+After=network-online.target remote-fs.target
+RequiresMountsFor=@NGS_UI_HOME@
+
+[Service]
+Type=simple
+User=@USER@
+# Shared datalake files must stay group-writable for both hosts (dgm_nckuh).
+UMask=0002
+WorkingDirectory=@REPO@
+Environment=PYTHONPATH=@REPO@/backend
+Environment=NGS_UI_HOME=@NGS_UI_HOME@
+EnvironmentFile=@ENV_FILE@
+ExecStart=@PYTHON@ -m uvicorn app.main:app --host 0.0.0.0 --port @PORT@
+Restart=on-failure
+# Detached tertiary/PRS workers must survive a web-service restart.
+KillMode=process
+MemoryMax=16G
+
+[Install]
+WantedBy=multi-user.target

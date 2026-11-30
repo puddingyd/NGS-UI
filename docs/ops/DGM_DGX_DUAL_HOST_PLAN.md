@@ -459,6 +459,8 @@ Nextflow pipeline 本身（不在 NGS-UI repo）要先確認：
 
 **P0：搬到 datalake 就需要（只在 DGM 跑也需要）**
 
+> **v10.87（2026-11-30）已完成**：SQLite 依檔案系統自動選 DELETE／WAL（`services/storage.py`）、candidate BED 跟著 `BIOTOOLS_DIR`、`NGS_UI_HOST`＋`/api/host`、刪除確認路徑由後端提供、`deploy/hosts/*.env.example`＋`deploy/systemd/ngs-ui.service.in`＋`scripts/install_ngs_ui_service.py`。主機設定檔已含 `NGS_UI_TERTIARY_NF_WORK_ROOT`。**尚未**：timer units 去除寫死路徑（搬家時處理）。
+
 - `snv_review.DEFAULT_CANDIDATE_BED` 改由 `BIOTOOLS_DIR` 推導。
 - `deploy/systemd/*.service` 改用 `EnvironmentFile`，不寫死 `/home/n102968/NGS_UI`；安裝腳本跟著改。
 - WAL 模式的 SQLite（`manual_acmg.py:406`、`patient_documents.py:180`、`acmg_engine/recurrence.py:77`）在共用儲存上改 `DELETE`。

@@ -25,6 +25,7 @@ from typing import Iterator, Protocol
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+from . import storage
 from ..config import (
     PATIENT_DOCUMENTS_DIR,
     PATIENT_DOCUMENTS_MIN_FREE_GB,
@@ -177,7 +178,7 @@ def _conn() -> sqlite3.Connection:
     conn = sqlite3.connect(_db_path(), timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA journal_mode=WAL")
+    storage.apply_sqlite_journal_mode(conn, _db_path())
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS documents (

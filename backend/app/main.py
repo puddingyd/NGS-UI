@@ -8,9 +8,10 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
 from .config import FRONTEND_DIR, PHENO_DATA_DIR
-from .routers import acmg, analyses, auth, documents, dragen, emr, files, igv, jobs, omim_capture, phenotype, phenotype_tool, pheno_engine, prs, references, samples, secondary, somatic
+from .routers import acmg, analyses, auth, documents, dragen, emr, files, host, igv, jobs, omim_capture, phenotype, phenotype_tool, pheno_engine, prs, references, samples, secondary, somatic
 from .services import (
     clinvar_mito,
+    host_info,
     hpo_ontology,
     hpo_update,
     inhouse_af_mito,
@@ -107,6 +108,17 @@ def _start_cache_warm() -> None:
     )
     thread.start()
     logger.info("started background cache warm-up")
+    try:
+        info = host_info.summary()
+        logger.info(
+            "NGS-UI host=%s (explicit=%s) data_root=%s fstype=%s sqlite_journal=%s",
+            info["host"], info["explicit"], info["storage"]["data_root"]["path"],
+            info["storage"]["data_root"]["fstype"], info["storage"]["sqlite_journal"],
+        )
+        for warning in info["warnings"]:
+            logger.warning("host check: %s", warning)
+    except Exception:  # noqa: BLE001 — diagnostics must never block startup
+        logger.exception("host check failed")
 
 
 @app.get("/api/healthz")
@@ -127,6 +139,7 @@ app.include_router(emr.router)
 app.include_router(dragen.router)
 app.include_router(secondary.router)
 app.include_router(files.router)
+app.include_router(host.router)
 app.include_router(igv.router)
 app.include_router(somatic.router)
 app.include_router(prs.router)

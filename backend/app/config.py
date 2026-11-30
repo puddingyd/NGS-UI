@@ -41,6 +41,20 @@ elif REPO_ROOT.name == "NGS-UI" and REPO_ROOT.parent.name == "NGS_UI":
 else:
     NGS_UI_HOME = REPO_ROOT
 
+# Which server this process runs on.  DGM is the primary host (review, tertiary
+# analysis); DGX is the standby host and runs secondary analysis.  Features that
+# need internet access or a host-specific pipeline copy branch on this value.
+# The systemd unit should always set it explicitly (deploy/hosts/*.env); an
+# unset value keeps the historical single-host behaviour (dgm) and is reported
+# by /api/host and the startup log.
+HOST_ROLES = ("dgm", "dgx")
+HOST_ROLE_EXPLICIT = bool((os.environ.get("NGS_UI_HOST") or "").strip())
+HOST_ROLE = (os.environ.get("NGS_UI_HOST") or "dgm").strip().lower()
+if HOST_ROLE not in HOST_ROLES:
+    raise RuntimeError(
+        f"NGS_UI_HOST must be one of {', '.join(HOST_ROLES)}; got {HOST_ROLE!r}"
+    )
+
 # Legacy UI-owned per-sample directory.  New samples keep both pipeline output
 # and UI state below PIPELINE_OUT_ROOT; this root remains readable while old
 # cases are migrated.  Keep the historical TERTIARY_OUTPUT_ROOT name as a

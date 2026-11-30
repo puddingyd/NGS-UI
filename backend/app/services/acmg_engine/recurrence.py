@@ -19,6 +19,7 @@ import sqlite3
 import time
 from pathlib import Path
 
+from .. import storage
 from . import parse as P
 
 _CALLER_SUFFIX = re.compile(r"-(nckuh|dragen|inhouse)$", re.IGNORECASE)
@@ -74,7 +75,7 @@ class WesRecurrence:
         else:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.conn = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
-            self.conn.execute("PRAGMA journal_mode=WAL")
+            storage.apply_sqlite_journal_mode(self.conn, self.path)
             self.conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS samples (

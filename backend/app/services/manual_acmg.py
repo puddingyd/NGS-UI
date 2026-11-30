@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from ..config import MANUAL_ACMG_DB
+from . import storage
 
 
 ACMG_2015_URL = "https://pubmed.ncbi.nlm.nih.gov/25741868/"
@@ -403,7 +404,7 @@ def _connect(path: Path | None = None) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path, timeout=5.0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+    storage.apply_sqlite_journal_mode(conn, db_path)
     conn.execute("PRAGMA busy_timeout=5000")
     conn.execute("PRAGMA foreign_keys=ON")
     _ensure_schema(conn)

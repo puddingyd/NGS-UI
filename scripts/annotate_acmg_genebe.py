@@ -649,11 +649,23 @@ def default_api_pending_dir(db: Path) -> Path:
     return db.parent / "api_pending"
 
 
+def _journal_mode(path: Path) -> str:
+    """WAL on local disk; DELETE when the cache sits on the shared datalake."""
+    backend = str(Path(__file__).resolve().parents[1] / "backend")
+    if backend not in sys.path:
+        sys.path.insert(0, backend)
+    try:
+        from app.services import storage  # noqa: PLC0415
+        return storage.sqlite_journal_mode(path)
+    except Exception:  # noqa: BLE001 — keep the historical default
+        return "WAL"
+
+
 def _api_cache_connection(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=30)
     conn.execute("PRAGMA busy_timeout=30000")
-    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute(f"PRAGMA journal_mode={_journal_mode(path)}")
     conn.execute(
         "CREATE TABLE IF NOT EXISTS meta ("
         "key TEXT PRIMARY KEY, value TEXT NOT NULL)"

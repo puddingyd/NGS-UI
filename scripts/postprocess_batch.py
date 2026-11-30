@@ -101,6 +101,7 @@ def _load_script(name: str):
 
 def parse_args(argv=None) -> argparse.Namespace:
     home = Path(os.environ.get("NGS_UI_HOME") or Path.home() / "NGS_UI")
+    biotools = Path(os.environ.get("NGS_UI_BIOTOOLS_DIR") or home / "biotools")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--manifest", type=Path, help="batch JSON (see module docstring)")
     ap.add_argument("--tsv", "--work-tsv", dest="work_tsv", type=Path)
@@ -115,36 +116,36 @@ def parse_args(argv=None) -> argparse.Namespace:
                          "(env NGS_UI_POSTPROC_WORKERS; default min(8, CPUs))")
     ap.add_argument("--raw-log", type=Path, help="append verbose per-sample tool output here")
     ap.add_argument("--candidate-bed", type=Path,
-                    default=Path(os.environ.get("NGS_UI_CDS_CANDIDATE_BED") or home / "biotools/cds_combined.bed"))
+                    default=Path(os.environ.get("NGS_UI_CDS_CANDIDATE_BED") or biotools / "cds_combined.bed"))
     ap.add_argument("--skip-candidate-bed", action="store_true")
     ap.add_argument("--clinvar-latest-db", type=Path,
                     default=Path(os.environ.get("NGS_UI_CLINVAR_LATEST_DB")
-                                 or home / "biotools/clinvar_latest/clinvar_latest.sqlite"))
+                                 or biotools / "clinvar_latest/clinvar_latest.sqlite"))
     ap.add_argument("--skip-clinvar-latest", action="store_true")
     ap.add_argument("--genebe-db", type=Path,
-                    default=Path(os.environ.get("NGS_UI_GENEBE_DB") or home / "biotools/genebe/genebe_hg38.tsv.gz"))
+                    default=Path(os.environ.get("NGS_UI_GENEBE_DB") or biotools / "genebe/genebe_hg38.tsv.gz"))
     ap.add_argument("--skip-genebe", action="store_true")
     # Keep the established production SpliceAI paths (not env-driven).
-    ap.add_argument("--spliceai-snv", type=Path, default=home / "biotools/spliceai/spliceai_scores.raw.snv.hg38.vcf.gz")
-    ap.add_argument("--spliceai-indel", type=Path, default=home / "biotools/spliceai/spliceai_scores.raw.indel.hg38.vcf.gz")
+    ap.add_argument("--spliceai-snv", type=Path, default=biotools / "spliceai/spliceai_scores.raw.snv.hg38.vcf.gz")
+    ap.add_argument("--spliceai-indel", type=Path, default=biotools / "spliceai/spliceai_scores.raw.indel.hg38.vcf.gz")
     ap.add_argument("--skip-spliceai", "--skip-extra-vep", dest="skip_spliceai", action="store_true")
     ap.add_argument("--giab-strat-dir", type=Path, default=None)
     ap.add_argument("--skip-giab", action="store_true")
     ap.add_argument("--inhouse-af-db", type=Path,
-                    default=Path(os.environ.get("NGS_UI_INHOUSE_AF_DB") or home / "biotools/inhouse_af/inhouse_af.hg38.vcf.gz"))
+                    default=Path(os.environ.get("NGS_UI_INHOUSE_AF_DB") or biotools / "inhouse_af/inhouse_af.hg38.vcf.gz"))
     ap.add_argument("--skip-inhouse-af", action="store_true")
     ap.add_argument("--mane-summary", type=Path,
-                    default=Path(os.environ.get("NGS_UI_MANE_SUMMARY") or home / "biotools/MANE.GRCh38.v1.5.summary.txt.gz"))
+                    default=Path(os.environ.get("NGS_UI_MANE_SUMMARY") or biotools / "MANE.GRCh38.v1.5.summary.txt.gz"))
     ap.add_argument("--skip-mane-refseq", action="store_true")
     ap.add_argument("--litvar2-db", type=Path,
-                    default=Path(os.environ.get("NGS_UI_LITVAR2_DB") or home / "biotools/litvar2/litvar2.sqlite"))
+                    default=Path(os.environ.get("NGS_UI_LITVAR2_DB") or biotools / "litvar2/litvar2.sqlite"))
     ap.add_argument("--skip-litvar2", action="store_true")
     ap.add_argument("--skip-acmg-engine", action="store_true",
                     help="do not run the ACMG rule engine (plan §5.2)")
     ap.add_argument("--gpn-msa-db", type=Path,
-                    default=Path(os.environ.get("NGS_UI_GPN_MSA_DB") or home / "biotools/gpn_msa/scores.tsv.bgz"))
+                    default=Path(os.environ.get("NGS_UI_GPN_MSA_DB") or biotools / "gpn_msa/scores.tsv.bgz"))
     ap.add_argument("--gpn-star-dir", type=Path,
-                    default=Path(os.environ.get("NGS_UI_GPN_STAR_DIR") or home / "biotools/gpn_star"))
+                    default=Path(os.environ.get("NGS_UI_GPN_STAR_DIR") or biotools / "gpn_star"))
     args = ap.parse_args(argv)
     if args.giab_strat_dir is None and os.environ.get("NGS_UI_GIAB_STRAT_DIR"):
         args.giab_strat_dir = Path(os.environ["NGS_UI_GIAB_STRAT_DIR"])
