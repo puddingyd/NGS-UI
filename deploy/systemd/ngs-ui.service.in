@@ -3,7 +3,7 @@
 [Unit]
 Description=NGS-UI web service (@HOST@)
 Wants=network-online.target
-After=network-online.target remote-fs.target
+After=network-online.target remote-fs.target redis.service
 RequiresMountsFor=@NGS_UI_HOME@
 
 [Service]
@@ -19,7 +19,6 @@ ExecStart=@PYTHON@ -m uvicorn app.main:app --host 0.0.0.0 --port @PORT@
 Restart=on-failure
 # Detached tertiary/PRS workers must survive a web-service restart.
 KillMode=process
-MemoryMax=16G
 
 [Install]
 WantedBy=multi-user.target

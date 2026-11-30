@@ -140,14 +140,14 @@ def main() -> int:
             print("   " + path)
             try:
                 for line in Path(path).read_text(encoding="utf-8").splitlines():
-                    key = line.split("=", 1)[0].strip()
-                    if key in ("ExecStart", "Environment", "EnvironmentFile", "User", "WorkingDirectory"):
-                        shown = re.sub(r"(NGS_UI_EMR_CLIENT_ID=)\S+", r"\1<hidden>", line)
-                        print("      overrides: " + shown)
+                    if not line.strip() or line.lstrip().startswith(("#", ";")):
+                        continue
+                    shown = re.sub(r"(NGS_UI_EMR_CLIENT_ID=)\S+", r"\1<hidden>", line)
+                    print("      " + shown)
             except OSError as exc:
                 print(f"      (cannot read: {exc})")
-        print("   If a drop-in still sets ExecStart/Environment for the old layout,")
-        print("   remove those lines after installing so the unit above is what runs.")
+        print("   Lines in a drop-in win over the unit above (EnvironmentFile wins over")
+        print("   Environment=). Remove drop-in lines that only repeat the old layout.")
         print()
 
     emr = current_emr_client_id()
