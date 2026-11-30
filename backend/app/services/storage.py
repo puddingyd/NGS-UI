@@ -110,3 +110,18 @@ def apply_sqlite_journal_mode(conn: sqlite3.Connection, db_path: str | os.PathLi
     if actual != wanted:
         log.warning("sqlite %s: wanted journal_mode=%s, still %s", db_path, wanted, actual)
     return actual
+
+
+def without_paths(value):
+    """*value* with every ``"path"`` key removed, recursively.
+
+    File signatures record path, size and mtime.  Comparing them without the
+    path lets a copy that keeps size and mtime (rsync -a to the datalake, or
+    the same file seen through another mount) count as unchanged, so moving
+    NGS_UI_HOME does not rebuild every case.
+    """
+    if isinstance(value, dict):
+        return {key: without_paths(item) for key, item in value.items() if key != "path"}
+    if isinstance(value, list):
+        return [without_paths(item) for item in value]
+    return value

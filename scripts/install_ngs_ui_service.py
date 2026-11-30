@@ -1,21 +1,32 @@
 #!/usr/bin/env python3
-"""Render and (optionally) install the ngs-ui systemd unit for DGM or DGX.
+"""Render and (optionally) install the ngs-ui systemd units for DGM or DGX.
 
-Default mode only PREVIEWS: it renders deploy/systemd/ngs-ui.service.in,
-prints a diff against the installed unit, lists drop-ins that may override it,
-and shows what would happen to the host settings file. Nothing is changed.
+Default mode only PREVIEWS: it renders the templates in deploy/systemd/, prints
+a diff against each installed unit, lists drop-ins that may override them, and
+shows what would happen to the host settings file. Nothing is changed.
 
-  --install   backs up the installed unit (*.bak-YYYYmmdd-HHMMSS), installs
-              the rendered one, creates $NGS_UI_HOME/hosts/<host>.env from
+Units handled:
+  ngs-ui.service              the web service (skip with --no-web)
+  ngs-ui-*-update.{service,timer}
+                              scheduled jobs: with --timers every one already
+                              installed on this host is re-rendered; --timer NAME
+                              (e.g. --timer litvar2-update) adds one that is not
+                              installed yet.
+
+  --install   backs up each changed unit (*.bak-YYYYmmdd-HHMMSS), installs the
+              rendered ones, creates $NGS_UI_HOME/hosts/<host>.env from
               deploy/hosts/<host>.env.example when it does not exist yet
               (copying NGS_UI_EMR_CLIENT_ID from the running unit without
               printing it), and runs systemctl daemon-reload.
-              It never restarts the service: run
-              `sudo systemctl restart ngs-ui` yourself when ready.
+              It never restarts the service and never enables, disables or
+              starts a timer.
+
+--host defaults to the host of the installed ngs-ui.service (its
+EnvironmentFile hosts/<host>.env); pass it the first time.
 
 Usage (on the host, as the service account; sudo asks for your password):
   python3 scripts/install_ngs_ui_service.py --host dgm
-  python3 scripts/install_ngs_ui_service.py --host dgm --install
+  python3 scripts/install_ngs_ui_service.py --timers --install
 """
 from __future__ import annotations
 
@@ -31,9 +42,19 @@ import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-TEMPLATE = REPO / "deploy" / "systemd" / "ngs-ui.service.in"
-UNIT_NAME = "ngs-ui.service"
-UNIT_PATH = Path("/etc/systemd/system") / UNIT_NAME
+UNIT_DIR = REPO / "deploy" / "systemd"
+TEMPLATE = UNIT_DIR / "ngs-ui.service.in"
+SYSTEM_DIR = Path("/etc/systemd/system")
+WEB_UNIT = "ngs-ui.service"
+UNIT_PATH = SYSTEM_DIR / WEB_UNIT
+HOSTS = ("dgm", "dgx")
+TASKS = (
+    "ngs-ui-file-index-update",
+    "ngs-ui-litvar2-update",
+    "ngs-ui-clinvar-update",
+    "ngs-ui-secondary-index-update",
+    "ngs-ui-tertiary-index-update",
+)
 
 
 def die(message: str) -> None:
@@ -58,14 +79,23 @@ def default_python(home: Path) -> Path:
     raise AssertionError
 
 
-def systemctl_show(prop: str) -> str:
+def systemctl_show(prop: str, unit: str = WEB_UNIT) -> str:
     try:
         return subprocess.run(
-            ["systemctl", "show", UNIT_NAME, "-p", prop, "--value"],
+            ["systemctl", "show", unit, "-p", prop, "--value"],
             capture_output=True, text=True, check=False,
         ).stdout.strip()
     except OSError:
         return ""
+
+
+def installed_host() -> str:
+    """Host of the installed web unit, from its EnvironmentFile hosts/<host>.env."""
+    for match in re.finditer(r"(\S+)\.env\b", systemctl_show("EnvironmentFiles")):
+        name = Path(match.group(1)).name
+        if name in HOSTS:
+            return name
+    return ""
 
 
 def current_emr_client_id() -> str:
@@ -74,13 +104,13 @@ def current_emr_client_id() -> str:
     return match.group(1) if match else ""
 
 
-def render(values: dict[str, str]) -> str:
-    text = TEMPLATE.read_text(encoding="utf-8")
+def render(values: dict[str, str], template: Path = TEMPLATE) -> str:
+    text = template.read_text(encoding="utf-8")
     for key, value in values.items():
         text = text.replace("@" + key + "@", value)
     left = sorted(set(re.findall(r"@[A-Z_]+@", text)))
     if left:
-        die("template placeholders not filled: " + ", ".join(left))
+        die(f"{template.name}: template placeholders not filled: " + ", ".join(left))
     return text
 
 
@@ -94,6 +124,50 @@ def env_file_text(host: str, emr: str) -> str:
     return text
 
 
+def task_name(value: str) -> str:
+    name = value.removesuffix(".service").removesuffix(".timer")
+    if not name.startswith("ngs-ui-"):
+        name = "ngs-ui-" + name
+    if name not in TASKS:
+        die(f"unknown timer {value!r}; choose from: " + ", ".join(t.removeprefix("ngs-ui-") for t in TASKS))
+    return name
+
+
+def is_installed(unit: str) -> bool:
+    return (SYSTEM_DIR / unit).is_file() or bool(systemctl_show("FragmentPath", unit))
+
+
+def unit_plan(names: list[str], values: dict[str, str]) -> list[dict]:
+    """[{unit, path, old, new}] for every unit to render, in install order."""
+    plan = []
+    for unit in names:
+        template = UNIT_DIR / (unit + ".in")
+        if not template.is_file():
+            template = UNIT_DIR / unit          # timers have no placeholders
+        if not template.is_file():
+            die(f"missing template for {unit}")
+        path = Path(systemctl_show("FragmentPath", unit) or SYSTEM_DIR / unit)
+        old = path.read_text(encoding="utf-8") if path.is_file() else ""
+        plan.append({"unit": unit, "path": path, "old": old, "new": render(values, template)})
+    return plan
+
+
+def show_dropins(unit: str) -> None:
+    dropins = [p for p in systemctl_show("DropInPaths", unit).split() if p]
+    if not dropins:
+        return
+    print(f"   drop-ins (kept; they apply on top of {unit}):")
+    for path in dropins:
+        print("      " + path)
+        try:
+            for line in Path(path).read_text(encoding="utf-8").splitlines():
+                if not line.strip() or line.lstrip().startswith(("#", ";")):
+                    continue
+                print("         " + re.sub(r"(NGS_UI_EMR_CLIENT_ID=)\S+", r"\1<hidden>", line))
+        except OSError as exc:
+            print(f"         (cannot read: {exc})")
+
+
 def sudo(*args: str) -> None:
     print("+ sudo " + " ".join(args))
     subprocess.run(["sudo", *args], check=True)
@@ -101,65 +175,71 @@ def sudo(*args: str) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--host", required=True, choices=("dgm", "dgx"))
+    ap.add_argument("--host", choices=HOSTS, help="default: host of the installed ngs-ui.service")
     ap.add_argument("--home", type=Path, help="NGS_UI_HOME (default: parent of this repo)")
     ap.add_argument("--python", type=Path, help="python of the NGS-UI virtualenv")
     ap.add_argument("--user", default=getpass.getuser())
     ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--no-web", action="store_true", help="leave ngs-ui.service alone")
+    ap.add_argument("--timers", action="store_true", help="re-render the scheduled jobs installed on this host")
+    ap.add_argument("--timer", action="append", default=[], metavar="NAME",
+                    help="also install this scheduled job (repeatable), e.g. litvar2-update")
     ap.add_argument("--install", action="store_true")
     args = ap.parse_args()
 
+    host = args.host or installed_host()
+    if not host:
+        die("cannot tell which host this is from the installed ngs-ui.service; pass --host dgm or --host dgx")
     home = args.home or default_home()
     python = args.python or default_python(home)
-    env_file = home / "hosts" / f"{args.host}.env"
-    rendered = render({
-        "HOST": args.host,
-        "USER": args.user,
-        "REPO": str(REPO),
-        "NGS_UI_HOME": str(home),
-        "ENV_FILE": str(env_file),
-        "PYTHON": str(python),
-        "PORT": str(args.port),
-    })
+    env_file = home / "hosts" / f"{host}.env"
+    values = {
+        "HOST": host, "USER": args.user, "REPO": str(REPO), "NGS_UI_HOME": str(home),
+        "ENV_FILE": str(env_file), "PYTHON": str(python), "PORT": str(args.port),
+    }
+
+    tasks = [task_name(t) for t in args.timer]
+    if args.timers:
+        tasks += [t for t in TASKS if is_installed(t + ".timer") or is_installed(t + ".service")]
+    tasks = list(dict.fromkeys(tasks))
+    names = ([] if args.no_web else [WEB_UNIT]) + [u for t in tasks for u in (t + ".service", t + ".timer")]
+    if not names:
+        die("nothing selected (use the web unit, --timers or --timer NAME)")
+    plan = unit_plan(names, values)
 
     print("=" * 72)
-    print(("INSTALL" if args.install else "PREVIEW ONLY — nothing is changed") + f"  (host={args.host})")
+    print(("INSTALL" if args.install else "PREVIEW ONLY — nothing is changed") + f"  (host={host})")
     print("=" * 72)
-    installed = systemctl_show("FragmentPath") or str(UNIT_PATH)
-    old = Path(installed).read_text(encoding="utf-8") if Path(installed).is_file() else ""
-    print(f"-- unit diff: {installed}")
-    sys.stdout.writelines(difflib.unified_diff(
-        old.splitlines(keepends=True), rendered.splitlines(keepends=True),
-        fromfile=installed, tofile=installed + " (new)", n=1))
+    for item in plan:
+        if item["old"] == item["new"]:
+            print(f"-- {item['unit']}: unchanged ({item['path']})")
+        else:
+            state = "diff" if item["old"] else "new file"
+            print(f"-- {item['unit']}: {state} ({item['path']})")
+            sys.stdout.writelines(difflib.unified_diff(
+                item["old"].splitlines(keepends=True), item["new"].splitlines(keepends=True),
+                fromfile=str(item["path"]), tofile=f"{item['path']} (new)", n=1))
+        if item["unit"].endswith(".service"):
+            show_dropins(item["unit"])
+        if item["unit"].endswith(".timer"):
+            enabled = subprocess.run(["systemctl", "is-enabled", item["unit"]],
+                                     capture_output=True, text=True, check=False).stdout.strip()
+            print(f"   currently: {enabled or 'not installed'} (left as it is)")
     print()
-
-    dropins = [p for p in systemctl_show("DropInPaths").split() if p]
-    if dropins:
-        print("-- drop-ins (kept as they are; they apply on top of the new unit):")
-        for path in dropins:
-            print("   " + path)
-            try:
-                for line in Path(path).read_text(encoding="utf-8").splitlines():
-                    if not line.strip() or line.lstrip().startswith(("#", ";")):
-                        continue
-                    shown = re.sub(r"(NGS_UI_EMR_CLIENT_ID=)\S+", r"\1<hidden>", line)
-                    print("      " + shown)
-            except OSError as exc:
-                print(f"      (cannot read: {exc})")
-        print("   Lines in a drop-in win over the unit above (EnvironmentFile wins over")
-        print("   Environment=). Remove drop-in lines that only repeat the old layout.")
-        print()
 
     emr = current_emr_client_id()
     if env_file.exists():
         print(f"-- host settings: {env_file} exists and is left unchanged")
+    elif args.no_web:
+        die(f"{env_file} does not exist yet; install ngs-ui.service for this host first")
     else:
-        print(f"-- host settings: {env_file} will be created from deploy/hosts/{args.host}.env.example (mode 0640)")
+        print(f"-- host settings: {env_file} will be created from deploy/hosts/{host}.env.example (mode 0640)")
         print("   NGS_UI_EMR_CLIENT_ID: " + ("copied from the current unit" if emr else "left empty (none in the current unit)"))
     print(f"-- python: {python}")
 
+    changed = [item for item in plan if item["old"] != item["new"]]
     if not args.install:
-        print("\nRun again with --install to apply.")
+        print("\nRun again with --install to apply." if changed else "\nNothing to change.")
         return 0
 
     if not Path(python).exists():
@@ -167,25 +247,35 @@ def main() -> int:
     if not env_file.exists():
         env_file.parent.mkdir(parents=True, exist_ok=True)
         tmp = env_file.with_name(env_file.name + ".tmp")
-        tmp.write_text(env_file_text(args.host, emr), encoding="utf-8")
+        tmp.write_text(env_file_text(host, emr), encoding="utf-8")
         os.chmod(tmp, 0o640)
         os.replace(tmp, env_file)
         print(f"created {env_file}")
+    if not changed:
+        print("All units already up to date.")
+        return 0
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    with tempfile.NamedTemporaryFile("w", delete=False, suffix=".service", encoding="utf-8") as handle:
-        handle.write(rendered)
-        staged = handle.name
-    try:
-        if UNIT_PATH.exists():
-            sudo("cp", "-p", str(UNIT_PATH), f"{UNIT_PATH}.bak-{stamp}")
-        sudo("install", "-m", "0644", staged, str(UNIT_PATH))
-    finally:
-        os.unlink(staged)
+    backups = []
+    for item in changed:
+        target = SYSTEM_DIR / item["unit"]
+        with tempfile.NamedTemporaryFile("w", delete=False, suffix=".unit", encoding="utf-8") as handle:
+            handle.write(item["new"])
+            staged = handle.name
+        try:
+            if target.exists():
+                sudo("cp", "-p", str(target), f"{target}.bak-{stamp}")
+                backups.append(target)
+            sudo("install", "-m", "0644", staged, str(target))
+        finally:
+            os.unlink(staged)
     sudo("systemctl", "daemon-reload")
-    print(f"\ninstalled {UNIT_PATH}" + (f"  (backup: {UNIT_PATH}.bak-{stamp})" if old else ""))
-    print("Not restarted. When no job is running:  sudo systemctl restart ngs-ui")
-    if old:
-        print(f"To undo:  sudo cp -p {UNIT_PATH}.bak-{stamp} {UNIT_PATH} && sudo systemctl daemon-reload")
+    print("\ninstalled: " + ", ".join(item["unit"] for item in changed))
+    print("Not restarted; timers keep their enabled/disabled state.")
+    if any(item["unit"] == WEB_UNIT for item in changed):
+        print("When no job is running:  sudo systemctl restart ngs-ui")
+    if backups:
+        print("To undo, for each unit:  sudo cp -p /etc/systemd/system/<unit>.bak-" + stamp
+              + " /etc/systemd/system/<unit> && sudo systemctl daemon-reload")
     return 0
 
 

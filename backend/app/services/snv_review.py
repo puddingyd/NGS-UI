@@ -18,7 +18,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import gpn_msa, gpn_star
+from . import gpn_msa, gpn_star, storage
 from .snv_overlay import OverlayReader, overlay_signature, row_key
 from .snv_rows import is_reportable_raw_row
 
@@ -298,9 +298,11 @@ def _base_review_source(raw_tsv, test_type, overlay_path):
 
 
 def _base_changes(current, source):
+    # File locations are ignored (size/mtime still count): see storage.without_paths.
     return [key for key, value in source.items() if (
         _filter_test_type(current.get(key)) != _filter_test_type(value)
-        if key == "test_type" else current.get(key) != value
+        if key == "test_type"
+        else storage.without_paths(current.get(key)) != storage.without_paths(value)
     )]
 
 
@@ -355,7 +357,9 @@ def _serialize_review(function):
 def _gpn_signature_matches(name, previous, source, status):
     # Data AND runtime versions are part of the calculation contract. A changed
     # Polars installation must refresh Star; unchanged environments must hit.
-    return previous == source
+    # Locations are not: the same files after a move (or on the other host)
+    # keep their size and mtime.
+    return storage.without_paths(previous) == storage.without_paths(source)
 
 
 def signature_differences(previous, source, prefix=''):

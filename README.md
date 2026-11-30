@@ -2,6 +2,8 @@
 
 `scripts/acmg_engine/show_clinvar_record.py VARIATION_ID`：唯讀查某個 ClinVar 紀錄的每筆提交是否被算進 PS4（受影響個案）與原因。
 
+v10.89：準備把平台搬到 datalake：排程改用主機設定範本（`scripts/install_ngs_ui_service.py --timers`），新增 `scripts/migrate_ngs_ui_home.py`（唯讀檢查 → `--copy` → 停機 `--final`），搬家後個案不因路徑改變而重建。步驟見 `docs/ops/DGM_DGX_DUAL_HOST_PLAN.md` 階段 1。
+
 v10.86：候選診斷清單的顯性列，若同基因也有隱性疾病，同基因其他異合子變異也列在下方（例：CAPN3）；「同基因另一個變異」只列 VUS 以上，B／LB 不列。
 
 v10.85：In-house ACMG 規則 v1.15，PS4 的 ClinVar 來源也採計未註明是否有症狀或引用文獻（排除通用文獻）的 P/LP 提交，最多 Supporting；需重建 ClinVar 病例表（`build_clinvar_cases.py`）再 `build_engine_results.py --all --force`。
@@ -271,24 +273,19 @@ PYTHONPATH=backend NGS_UI_HOME=/path/to/NGS_UI \
   python3 -m uvicorn app.main:app --host 0.0.0.0 --port 8765
 ```
 
-正式環境用 systemd（`scripts/migrate_layout.sh` 會幫忙產生 unit）：
+正式環境用 systemd，unit 由範本產生（`deploy/systemd/*.service.in`，主機設定在 `$NGS_UI_HOME/hosts/<host>.env`）。先預覽、確認後再安裝；不會自動重啟或啟用 timer：
 
-```ini
-[Service]
-WorkingDirectory=/path/to/NGS_UI/NGS-UI
-Environment=PYTHONPATH=/path/to/NGS_UI/NGS-UI/backend
-Environment=NGS_UI_HOME=/path/to/NGS_UI
-ExecStart=/usr/bin/env python3 -m uvicorn app.main:app --host 0.0.0.0 --port 8765
-Restart=on-failure
-MemoryMax=16G
-KillMode=process
+```bash
+python3 scripts/install_ngs_ui_service.py --host dgm --timers
+```
+```bash
+python3 scripts/install_ngs_ui_service.py --host dgm --timers --install
+```
+```bash
+sudo systemctl restart ngs-ui
 ```
 
-```
-sudo systemctl daemon-reload && sudo systemctl restart ngs-ui
-```
-
-LitVar2 每月一號背景更新另有 systemd timer（正式機路徑已寫在 unit；首次可先從三級 modal 手動更新）：
+LitVar2 每月一號背景更新另有 systemd timer（unit 依主機設定產生；首次可先從三級 modal 手動更新）：
 
 ```bash
 scripts/install_litvar2_timer.sh

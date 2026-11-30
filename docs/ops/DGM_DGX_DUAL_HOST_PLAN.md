@@ -429,15 +429,19 @@ Nextflow pipeline 本身（不在 NGS-UI repo）要先確認：
 
 ### 階段 1：複製到 datalake，仍只在 DGM 跑
 
-1. 先完成程式修改的「搬家必需」部分（第 10 節 P0）。
-2. 確認沒有執行中的三級／二級／PRS／Somatic／LitVar2 工作，停 `ngs-ui.service` 與所有 timer。
-3. `rsync -aHAX --info=progress2 /home/n102968/NGS_UI/ /home/datalake_Intermediate/pipeline/NGS_UI/`（**不含** `nf_work/`、`nf_work.hdd-backup-*`、`tertiary_output_backup/`、`nf_stage/`、`nf_tmp/`、`apptainer_cache/`、repo 內的 `.venv`、`biotools/hg38_gnomad41_genome.txt`、`biotools/dbnsfp/`；`nf_work` 是 bind mount，另外以 env 指向 `/scratch/n102968/nf_work`）。約 550G，可先在服務運作中 rsync 一輪，停機後再補差異。SQLite 一定要在服務停止時複製。
-4. 比對檔案數與總大小；SQLite 跑 `PRAGMA integrity_check`。
-5. 修改 DGM 的 systemd unit 與 5 個 timer（`deploy/systemd/*.service` 目前寫死 `/home/n102968/NGS_UI`）改指新路徑，`EnvironmentFile=hosts/dgm.env`，啟動。
-6. **舊目錄保留不動、不再寫入**，當作回退點（回退＝把 unit 改回舊路徑；之後在新位置做的判讀不會出現在舊目錄，回退前要評估）。
-7. 驗證：開數個 WES／WGS 個案，確認 Log 裡沒有 `snv_review.rebuild_start`（或只有預期的一次）；登入、判讀儲存、匯出 DOCX、Documents 上傳、manual ACMG 儲存；跑一批 WES 三級量後處理時間與搬家前比較。
+程式準備已完成（v10.87 主機設定與 SQLite 模式；v10.89 排程範本、搬家工具、簽章不看路徑）。實際步驟（全部在 DGM，以 n102968 執行）：
 
-注意：搬家會改變 `NGS_UI_HOME` 底下所有檔案的路徑，review manifest 裡記錄的 overlay（在 tertiary_output，不受影響）以外的路徑若有變（candidate BED、GPN DB），**所有個案第一次開都會重建一次**。可以在搬家後離峰批次預熱，或寫一次性工具把 manifest 的舊路徑改寫成新路徑（只在內容確定相同時）。
+1. **部署 v10.89**：`git pull && sudo systemctl restart ngs-ui`，再 `python3 scripts/install_ngs_ui_service.py --timers` 預覽、`--timers --install` 把 3 個排程改成範本（仍指向現行路徑）。
+2. **唯讀檢查**：`python3 scripts/migrate_ngs_ui_home.py`。看：最上層每一項是複製還是略過、總大小與 datalake 剩餘空間、資料夾內有沒有其他掛載點（有就拒絕複製）、哪些檔案寫著舊路徑、共用 venv 在 DGM 能否 import 以及和現行 `.venv` 的套件差異。
+3. **第一次複製（服務照常運作）**：在 tmux 內 `python3 scripts/migrate_ngs_ui_home.py --copy`，約 550G，可能數小時；可重複執行補差異。
+4. **停機窗口**：確認沒有三級／二級／PRS／Somatic／PGx 工作在跑，`sudo systemctl stop ngs-ui-file-index-update.timer ngs-ui-litvar2-update.timer ngs-ui-clinvar-update.timer`、`sudo systemctl stop ngs-ui`，再 `python3 scripts/migrate_ngs_ui_home.py --final`。它會：拒絕在仍有服務／工作／開啟中檔案時執行；把來源殘留的 SQLite WAL 併回資料庫；以 `--delete` 做最後複製（目標的 `python3.12/`、`venv/`、`_setup/` 保留）；對個案判讀狀態（data、patient_*、OMIM、hosts、secrets.env 等，biotools／phenotype_data／repo 以外）與所有 ≤8 GB 的 SQLite 用 checksum 再比一次；把 biotools／phenotype_data 的修改時間補到奈秒一致；比對檔案清單、≤2 GB SQLite `quick_check`；通過後在目標寫 `.ngs_ui_migration.json`，之後不能再對同一目標 `--copy`／`--final`（避免舊資料蓋掉新資料）。來源不改動，就是回退點。
+5. **修正寫著舊路徑的檔案**（`--final` 最後列出；目前已知 `data/prs_config.json` 的 `multi_model_dir` 等 PRS 路徑）。`hosts/dgm.env` 的 `NGS_UI_TERTIARY_NF_WORK_ROOT=/home/n102968/NGS_UI/nf_work` 是刻意保留（nf_work 留在本機 NVMe），不用改。
+6. **切換**：`cd /home/datalake_Intermediate/pipeline/NGS_UI/NGS-UI && python3 scripts/install_ngs_ui_service.py --host dgm --timers` 預覽（新 repo 沒有 `.venv`，預設用共用的 `NGS_UI/venv`；要保留本機 venv 就加 `--python /home/n102968/NGS_UI/NGS-UI/.venv/bin/python`），確認後加 `--install`。drop-in `50-ngs-scratch.conf`（nf_work 掛載檢查）照舊有效。
+7. **啟動**：`sudo systemctl start ngs-ui`，再 `sudo systemctl start` 三個 timer。
+8. **驗證**：`/api/host` 的 data_root 為 nfs4、SQLite 模式 DELETE；開數個 WES／WGS 個案，log 不應出現 `snv_review.rebuild_start`，In-house ACMG 不應顯示「已過期」；判讀儲存、匯出 DOCX、Documents 上傳、manual ACMG 儲存；之後跑一批 WES 三級，比較後處理時間（GeneBe 快取不應重建）。
+9. **回退**：`cd /home/n102968/NGS_UI/NGS-UI && python3 scripts/install_ngs_ui_service.py --host dgm --timers --install`，再 `sudo systemctl restart ngs-ui`。切換後在新位置做的判讀不會出現在舊目錄，回退前要評估。之後 `git pull` 改在新 repo 執行。
+
+**為什麼搬家不會讓個案重建**（v10.89）：review TSV（candidate BED、GPN-MSA／Star）、In-house ACMG 結果（參考表、ClinVar 病例表）、GeneBe SQLite 快取的有效性比對都改為不看檔案路徑（GeneBe 另不看 ctime），只看大小、修改時間與內容版本。`--final` 會把修改時間補到奈秒一致；若 datalake 無法保存奈秒時間，報告會列出無法設定的檔案，這些檔案對應的個案第一次開啟時才重建。
 
 ### 階段 2：DGX 可啟動（兩台不同時跑）
 
@@ -459,7 +463,7 @@ Nextflow pipeline 本身（不在 NGS-UI repo）要先確認：
 
 **P0：搬到 datalake 就需要（只在 DGM 跑也需要）**
 
-> **v10.87（2026-11-30）已完成**：SQLite 依檔案系統自動選 DELETE／WAL（`services/storage.py`）、candidate BED 跟著 `BIOTOOLS_DIR`、`NGS_UI_HOST`＋`/api/host`、刪除確認路徑由後端提供、`deploy/hosts/*.env.example`＋`deploy/systemd/ngs-ui.service.in`＋`scripts/install_ngs_ui_service.py`。主機設定檔已含 `NGS_UI_TERTIARY_NF_WORK_ROOT`。**尚未**：timer units 去除寫死路徑（搬家時處理）。
+> **v10.87（2026-11-30）已完成**：SQLite 依檔案系統自動選 DELETE／WAL（`services/storage.py`）、candidate BED 跟著 `BIOTOOLS_DIR`、`NGS_UI_HOST`＋`/api/host`、刪除確認路徑由後端提供、`deploy/hosts/*.env.example`＋`deploy/systemd/ngs-ui.service.in`＋`scripts/install_ngs_ui_service.py`。主機設定檔已含 `NGS_UI_TERTIARY_NF_WORK_ROOT`。**v10.89 已完成**：timer units 改為範本（`deploy/systemd/ngs-ui-*-update.service.in`，安裝工具 `--timers`／`--timer NAME`）、搬家工具 `scripts/migrate_ngs_ui_home.py`、review／ACMG engine／GeneBe 快取的有效性比對不看檔案路徑。
 >
 > **DGM 已改用新 unit（2026-11-30 14:55）**：`install_ngs_ui_service.py --host dgm --install` 安裝 `ngs-ui.service`（原檔備份 `/etc/systemd/system/ngs-ui.service.bak-20261130-145555`），建立 `/home/n102968/NGS_UI/hosts/dgm.env`（0640，EMR client id 由原 `emr.conf` 帶入）；移除重複的 drop-in `emr.conf`、`override.conf`（備份在 `~/ngs-ui-dropins-backup-20261130-145555/`），保留 `50-ngs-scratch.conf`（nf_work 掛載檢查）。重啟後確認：`KillMode=process`、`UMask=0002`、`EnvironmentFiles=…/hosts/dgm.env`、執行中程序有 `NGS_UI_HOST=dgm`、`NGS_UI_TERTIARY_NF_WORK_ROOT=/home/n102968/NGS_UI/nf_work`、EMR id，啟動 log 沒有 host check 警告或錯誤。回退：還原 unit 備份與兩個 drop-in 後 `daemon-reload`、restart。
 

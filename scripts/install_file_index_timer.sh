@@ -2,11 +2,8 @@
 # Run by the operator on the server after updating/restarting ngs-ui.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-UNIT_DIR="$SCRIPT_DIR/../deploy/systemd"
-for unit in ngs-ui-file-index-update.service ngs-ui-file-index-update.timer; do
-  sudo install -m 0644 "$UNIT_DIR/$unit" "/etc/systemd/system/$unit"
-done
-sudo systemctl daemon-reload
+# Rendered for this host (paths from hosts/<host>.env); see install_ngs_ui_service.py.
+python3 "$SCRIPT_DIR/install_ngs_ui_service.py" --no-web --timer file-index-update --install
 # A verified complete generation must exist before disabling either old timer.
 sudo systemctl start ngs-ui-file-index-update.service
 sudo systemctl enable --now ngs-ui-file-index-update.timer

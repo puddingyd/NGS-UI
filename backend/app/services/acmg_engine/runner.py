@@ -26,6 +26,7 @@ import zlib
 from functools import lru_cache
 from pathlib import Path
 
+from .. import storage
 from . import parse as P
 from .engine import Context, _primary_row, evaluate_variant, load_rulebook
 from .ref_store import SqliteReferences, load_ba1_exceptions
@@ -523,7 +524,10 @@ def read_manifest(path: Path) -> dict | None:
 
 def is_current(path: Path, review_tsv: Path, refs: References) -> bool:
     manifest = read_manifest(path)
-    if not manifest or manifest.get("core") != core_signature(review_tsv, refs):
+    # Reference-table locations are ignored (size/mtime still count), so moving
+    # NGS_UI_HOME or reading the tables through another mount keeps results.
+    if not manifest or (storage.without_paths(manifest.get("core"))
+                        != storage.without_paths(core_signature(review_tsv, refs))):
         return False
     # Built while OMIM could not be read: recessive rules were skipped.
     return manifest.get("omim") != "unavailable"

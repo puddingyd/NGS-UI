@@ -463,7 +463,11 @@ def _sqlite_is_current(sqlite_path: Path, db: Path) -> bool:
     sig = _db_signature(db)
     if meta.get("schema_version") not in SQLITE_ACCEPTED_SCHEMAS:
         return False
-    return all(meta.get(k) == v for k, v in sig.items() if k != "schema_version")
+    # Path and ctime are recorded for diagnostics only. A copy of the same
+    # .tsv.gz (rsync -a to the datalake, or another mount) keeps size and
+    # mtime but never ctime, and rebuilding the 44 GB cache takes hours.
+    ignored = {"schema_version", "source_path", "source_ctime_ns"}
+    return all(meta.get(k) == v for k, v in sig.items() if k not in ignored)
 
 
 @contextmanager

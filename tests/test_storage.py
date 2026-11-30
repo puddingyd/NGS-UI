@@ -116,3 +116,108 @@ def test_service_template_renders_without_placeholders():
     env = module.env_file_text("dgm", "abc123")
     assert "NGS_UI_HOST=dgm" in env and "NGS_UI_EMR_CLIENT_ID=abc123" in env
     assert "NGS_UI_HOST=dgx" in module.env_file_text("dgx", "")
+
+
+# ── moving NGS_UI_HOME must not rebuild cases (signatures ignore file paths) ──
+RAW_TSV = (
+    "CHROM\tPOS\tREF\tALT\tGENE\tTRANSCRIPT\tHGVS_C\tHGVS_P\tCONSEQUENCE\tIMPACT\tDP_DV\n"
+    "chr1\t1000\tA\tG\tAAA\tNM_1\tc.1\tp.1\tmis\tMODERATE\t30\n"
+)
+
+
+def test_without_paths_drops_only_path_keys():
+    value = {"path": "/a", "size": 1, "nested": {"path": "/b", "mtime_ns": 2}, "items": [{"path": "/c", "x": 3}]}
+    assert storage.without_paths(value) == {"size": 1, "nested": {"mtime_ns": 2}, "items": [{"x": 3}]}
+
+
+def test_review_tsv_kept_when_reference_files_move_with_same_size_and_mtime(tmp_path, monkeypatch):
+    import json
+    import shutil
+    from app.services import snv_review
+    old, new = tmp_path / "old_home", tmp_path / "new_home"
+    old.mkdir()
+    (old / "cds.bed").write_text("chr1\t900\t2000\n", encoding="utf-8")
+    (old / "msa.tsv.bgz").write_bytes(b"x" * 10)
+    (old / "msa.tsv.bgz.tbi").write_bytes(b"y" * 5)
+    raw = tmp_path / "raw.tsv"
+    raw.write_text(RAW_TSV, encoding="utf-8")
+    post = tmp_path / "post"
+
+    def ensure(home):
+        monkeypatch.setenv("NGS_UI_CDS_CANDIDATE_BED", str(home / "cds.bed"))
+        return snv_review.ensure_review_tsv(raw, output_dir=post, test_type="WES",
+                                            gpn_msa_db=home / "msa.tsv.bgz", research_only=False)
+
+    review = ensure(old)
+    before = review.stat()
+    shutil.copytree(old, new)          # copy2 keeps size and mtime_ns, like rsync -a
+    ensure(new)
+    after = review.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+    manifest = json.loads(review.with_suffix(review.suffix + ".source.json").read_text())
+    assert manifest["candidate_bed"]["path"] == str(new / "cds.bed")
+    assert manifest["gpn_msa"]["database"]["path"] == str(new / "msa.tsv.bgz")
+
+    (new / "cds.bed").write_text("chr1\t900\t3000\n", encoding="utf-8")   # real change
+    ensure(new)
+    assert review.stat().st_ino != before.st_ino
+
+
+def test_acmg_engine_results_stay_current_when_reference_tables_move(tmp_path, monkeypatch):
+    from app.services.acmg_engine import runner
+    review = tmp_path / "review.tsv"
+    review.write_text("x", encoding="utf-8")
+
+    class Refs:
+        def __init__(self, path, size):
+            self.version = {"refs_db": {"path": path, "size": size, "mtime": 1},
+                            "clinvar_cases": {"path": path + ".cases", "size": 9, "mtime": 2},
+                            "schema_version": "2"}
+
+    stored = {"core": runner.core_signature(review, Refs("/old/acmg_refs.sqlite", 5)), "omim": "ok"}
+    monkeypatch.setattr(runner, "read_manifest", lambda path: stored)
+    assert runner.is_current(tmp_path / "x.sqlite", review, Refs("/new/acmg_refs.sqlite", 5))
+    assert not runner.is_current(tmp_path / "x.sqlite", review, Refs("/new/acmg_refs.sqlite", 6))
+
+
+def test_genebe_sqlite_cache_kept_for_a_copy_of_the_same_database(tmp_path):
+    import shutil
+    import sqlite3
+    spec = importlib.util.spec_from_file_location(
+        "annotate_acmg_genebe", ROOT / "scripts" / "annotate_acmg_genebe.py")
+    genebe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(genebe)
+    old = tmp_path / "old" / "genebe_hg38.tsv.gz"
+    old.parent.mkdir()
+    old.write_bytes(b"data")
+    cache = tmp_path / "genebe.sqlite"
+    with sqlite3.connect(cache) as conn:
+        conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+        conn.executemany("INSERT INTO meta VALUES (?, ?)", genebe._db_signature(old).items())
+    new = tmp_path / "new" / "genebe_hg38.tsv.gz"
+    new.parent.mkdir()
+    shutil.copy2(old, new)             # new path and ctime, same size and mtime
+    assert genebe._sqlite_is_current(cache, new)
+    new.write_bytes(b"other")
+    assert not genebe._sqlite_is_current(cache, new)
+
+
+def test_every_unit_template_renders_and_timers_point_at_their_service(monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "install_ngs_ui_service", ROOT / "scripts" / "install_ngs_ui_service.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    values = {"HOST": "dgx", "USER": "n102968", "REPO": "/r/NGS-UI", "NGS_UI_HOME": "/r",
+              "ENV_FILE": "/r/hosts/dgx.env", "PYTHON": "/r/venv/bin/python", "PORT": "8765"}
+    for task in module.TASKS:
+        service = module.render(values, module.UNIT_DIR / f"{task}.service.in")
+        assert "@" not in service and "/home/n102968" not in service
+        assert "EnvironmentFile=/r/hosts/dgx.env" in service
+        assert "ExecStart=/r/venv/bin/python " in service and "UMask=0002" in service
+        timer = (module.UNIT_DIR / f"{task}.timer").read_text()
+        assert f"Unit={task}.service" in timer
+    assert module.task_name("litvar2-update") == "ngs-ui-litvar2-update"
+    assert module.task_name("ngs-ui-clinvar-update.timer") == "ngs-ui-clinvar-update"
+    monkeypatch.setattr(module, "systemctl_show",
+                        lambda prop, unit=module.WEB_UNIT: "/x/NGS_UI/hosts/dgm.env (ignore_errors=no)")
+    assert module.installed_host() == "dgm"

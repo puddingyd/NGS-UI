@@ -1,0 +1,19 @@
+# Rendered by scripts/install_ngs_ui_service.py; edit the template, not the
+# installed copy. Host-specific values live in @ENV_FILE@.
+[Unit]
+Description=Refresh the NGS-UI tertiary-analysis VCF index (@HOST@)
+After=remote-fs.target
+RequiresMountsFor=@NGS_UI_HOME@
+
+[Service]
+Type=oneshot
+User=@USER@
+UMask=0002
+WorkingDirectory=@REPO@
+Environment=PYTHONPATH=@REPO@/backend
+Environment=NGS_UI_HOME=@NGS_UI_HOME@
+EnvironmentFile=@ENV_FILE@
+ExecStart=@PYTHON@ -m app.workers.tertiary_index_update
+TimeoutStartSec=1h
+Nice=10
+IOSchedulingClass=idle

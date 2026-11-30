@@ -1,0 +1,20 @@
+# Rendered by scripts/install_ngs_ui_service.py; edit the template, not the
+# installed copy. Host-specific values live in @ENV_FILE@.
+[Unit]
+Description=Update the local NGS-UI ClinVar comparison database (@HOST@)
+Wants=network-online.target
+After=network-online.target remote-fs.target
+RequiresMountsFor=@NGS_UI_HOME@
+
+[Service]
+Type=oneshot
+User=@USER@
+UMask=0002
+WorkingDirectory=@REPO@
+Environment=PYTHONPATH=@REPO@/backend
+Environment=NGS_UI_HOME=@NGS_UI_HOME@
+EnvironmentFile=@ENV_FILE@
+ExecStart=@PYTHON@ @REPO@/scripts/update_clinvar_latest_db.py
+TimeoutStartSec=infinity
+Nice=10
+IOSchedulingClass=idle
