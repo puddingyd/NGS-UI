@@ -7,6 +7,8 @@ shows what would happen to the host settings file. Nothing is changed.
 
 Units handled:
   ngs-ui.service              the web service (skip with --no-web)
+  ngs-ui-worker.service       the Exomiser/LIRICAL RQ worker, with the web
+                              service when it is installed here (or --worker)
   ngs-ui-*-update.{service,timer}
                               scheduled jobs: with --timers every one already
                               installed on this host is re-rendered; --timer NAME
@@ -23,6 +25,8 @@ Units handled:
 
 --host defaults to the host of the installed ngs-ui.service (its
 EnvironmentFile hosts/<host>.env); pass it the first time.
+--python defaults to NGS_UI_VENV_PYTHON in that host file, then the repo's
+.venv, then $NGS_UI_HOME/venv.
 
 Usage (on the host, as the service account; sudo asks for your password):
   python3 scripts/install_ngs_ui_service.py --host dgm
@@ -46,6 +50,7 @@ UNIT_DIR = REPO / "deploy" / "systemd"
 TEMPLATE = UNIT_DIR / "ngs-ui.service.in"
 SYSTEM_DIR = Path("/etc/systemd/system")
 WEB_UNIT = "ngs-ui.service"
+WORKER_UNIT = "ngs-ui-worker.service"
 UNIT_PATH = SYSTEM_DIR / WEB_UNIT
 HOSTS = ("dgm", "dgx")
 TASKS = (
@@ -71,7 +76,21 @@ def default_home() -> Path:
     raise AssertionError
 
 
-def default_python(home: Path) -> Path:
+def env_file_value(env_file: Path, key: str) -> str:
+    try:
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            name, sep, value = line.strip().partition("=")
+            if sep and name == key:
+                return value.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return ""
+
+
+def default_python(home: Path, env_file: Path | None = None) -> Path:
+    configured = env_file_value(env_file, "NGS_UI_VENV_PYTHON") if env_file else ""
+    if configured:
+        return Path(configured)
     for candidate in (REPO / ".venv" / "bin" / "python", home / "venv" / "bin" / "python"):
         if candidate.exists():
             return candidate
@@ -180,7 +199,8 @@ def main() -> int:
     ap.add_argument("--python", type=Path, help="python of the NGS-UI virtualenv")
     ap.add_argument("--user", default=getpass.getuser())
     ap.add_argument("--port", type=int, default=8765)
-    ap.add_argument("--no-web", action="store_true", help="leave ngs-ui.service alone")
+    ap.add_argument("--no-web", action="store_true", help="leave ngs-ui.service and the worker alone")
+    ap.add_argument("--worker", action="store_true", help="also install ngs-ui-worker.service if missing")
     ap.add_argument("--timers", action="store_true", help="re-render the scheduled jobs installed on this host")
     ap.add_argument("--timer", action="append", default=[], metavar="NAME",
                     help="also install this scheduled job (repeatable), e.g. litvar2-update")
@@ -191,18 +211,21 @@ def main() -> int:
     if not host:
         die("cannot tell which host this is from the installed ngs-ui.service; pass --host dgm or --host dgx")
     home = args.home or default_home()
-    python = args.python or default_python(home)
     env_file = home / "hosts" / f"{host}.env"
+    python = args.python or default_python(home, env_file)
     values = {
         "HOST": host, "USER": args.user, "REPO": str(REPO), "NGS_UI_HOME": str(home),
         "ENV_FILE": str(env_file), "PYTHON": str(python), "PORT": str(args.port),
+        "VENV_BIN": str(Path(python).parent),
     }
 
     tasks = [task_name(t) for t in args.timer]
     if args.timers:
         tasks += [t for t in TASKS if is_installed(t + ".timer") or is_installed(t + ".service")]
     tasks = list(dict.fromkeys(tasks))
-    names = ([] if args.no_web else [WEB_UNIT]) + [u for t in tasks for u in (t + ".service", t + ".timer")]
+    web = [] if args.no_web else [WEB_UNIT] + (
+        [WORKER_UNIT] if args.worker or is_installed(WORKER_UNIT) else [])
+    names = web + [u for t in tasks for u in (t + ".service", t + ".timer")]
     if not names:
         die("nothing selected (use the web unit, --timers or --timer NAME)")
     plan = unit_plan(names, values)
@@ -271,8 +294,9 @@ def main() -> int:
     sudo("systemctl", "daemon-reload")
     print("\ninstalled: " + ", ".join(item["unit"] for item in changed))
     print("Not restarted; timers keep their enabled/disabled state.")
-    if any(item["unit"] == WEB_UNIT for item in changed):
-        print("When no job is running:  sudo systemctl restart ngs-ui")
+    restart = [u for u in (WEB_UNIT, WORKER_UNIT) if any(item["unit"] == u for item in changed)]
+    if restart:
+        print("When no job is running:  sudo systemctl restart " + " ".join(restart))
     if backups:
         print("To undo, for each unit:  sudo cp -p /etc/systemd/system/<unit>.bak-" + stamp
               + " /etc/systemd/system/<unit> && sudo systemctl daemon-reload")

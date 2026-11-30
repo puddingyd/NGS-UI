@@ -221,3 +221,20 @@ def test_every_unit_template_renders_and_timers_point_at_their_service(monkeypat
     monkeypatch.setattr(module, "systemctl_show",
                         lambda prop, unit=module.WEB_UNIT: "/x/NGS_UI/hosts/dgm.env (ignore_errors=no)")
     assert module.installed_host() == "dgm"
+
+
+def test_worker_template_and_python_from_host_file(tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "install_ngs_ui_service", ROOT / "scripts" / "install_ngs_ui_service.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    worker = module.render({"HOST": "dgm", "USER": "u", "REPO": "/r/NGS-UI", "NGS_UI_HOME": "/r",
+                            "ENV_FILE": "/r/hosts/dgm.env", "PYTHON": "/v/bin/python", "PORT": "8765",
+                            "VENV_BIN": "/v/bin"}, module.UNIT_DIR / "ngs-ui-worker.service.in")
+    assert "ExecStart=/v/bin/rq worker --url redis://127.0.0.1:6379/0 ngs-ui" in worker
+    assert "EnvironmentFile=/r/hosts/dgm.env" in worker and "@" not in worker
+    env = tmp_path / "dgm.env"
+    env.write_text("NGS_UI_HOST=dgm\nNGS_UI_VENV_PYTHON=/local/.venv/bin/python\n")
+    assert module.default_python(tmp_path, env) == Path("/local/.venv/bin/python")
+    for host in ("dgm", "dgx"):
+        assert module.env_file_value(ROOT / "deploy" / "hosts" / f"{host}.env.example", "NGS_UI_VENV_PYTHON")

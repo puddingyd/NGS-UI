@@ -1,0 +1,20 @@
+# Rendered by scripts/install_ngs_ui_service.py; edit the template, not the
+# installed copy. Host-specific values live in @ENV_FILE@.
+[Unit]
+Description=NGS-UI RQ worker (Exomiser + LIRICAL) (@HOST@)
+After=network.target remote-fs.target redis.service ngs-ui.service
+RequiresMountsFor=@NGS_UI_HOME@
+
+[Service]
+Type=simple
+User=@USER@
+UMask=0002
+WorkingDirectory=@REPO@
+Environment=PYTHONPATH=@REPO@/backend
+Environment=NGS_UI_HOME=@NGS_UI_HOME@
+EnvironmentFile=@ENV_FILE@
+ExecStart=@VENV_BIN@/rq worker --url redis://127.0.0.1:6379/0 ngs-ui
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

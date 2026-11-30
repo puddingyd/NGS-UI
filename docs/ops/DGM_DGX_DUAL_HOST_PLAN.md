@@ -431,15 +431,17 @@ Nextflow pipeline 本身（不在 NGS-UI repo）要先確認：
 
 程式準備已完成（v10.87 主機設定與 SQLite 模式；v10.89 排程範本、搬家工具、簽章不看路徑）。實際步驟（全部在 DGM，以 n102968 執行）：
 
-1. **部署 v10.89**：`git pull && sudo systemctl restart ngs-ui`，再 `python3 scripts/install_ngs_ui_service.py --timers` 預覽、`--timers --install` 把 3 個排程改成範本（仍指向現行路徑）。
+1. **部署 v10.89**：`git pull && sudo systemctl restart ngs-ui`，再 `python3 scripts/install_ngs_ui_service.py --timers` 預覽、`--timers --install` 把排程改成範本（仍指向現行路徑；2026-11-30 已完成）。在 `hosts/dgm.env` 加一行 `NGS_UI_VENV_PYTHON=/home/n102968/NGS_UI/NGS-UI/.venv/bin/python`，再 `--timers --install` 一次，把 `ngs-ui-worker.service`（Exomiser／LIRICAL 的 RQ worker，原本手動建立）也改成範本。
 2. **唯讀檢查**：`python3 scripts/migrate_ngs_ui_home.py`。看：最上層每一項是複製還是略過、總大小與 datalake 剩餘空間、資料夾內有沒有其他掛載點（有就拒絕複製）、哪些檔案寫著舊路徑、共用 venv 在 DGM 能否 import 以及和現行 `.venv` 的套件差異。
 3. **第一次複製（服務照常運作）**：在 tmux 內 `python3 scripts/migrate_ngs_ui_home.py --copy`，約 550G，可能數小時；可重複執行補差異。
-4. **停機窗口**：確認沒有三級／二級／PRS／Somatic／PGx 工作在跑，`sudo systemctl stop ngs-ui-file-index-update.timer ngs-ui-litvar2-update.timer ngs-ui-clinvar-update.timer`、`sudo systemctl stop ngs-ui`，再 `python3 scripts/migrate_ngs_ui_home.py --final`。它會：拒絕在仍有服務／工作／開啟中檔案時執行；把來源殘留的 SQLite WAL 併回資料庫；以 `--delete` 做最後複製（目標的 `python3.12/`、`venv/`、`_setup/` 保留）；對個案判讀狀態（data、patient_*、OMIM、hosts、secrets.env 等，biotools／phenotype_data／repo 以外）與所有 ≤8 GB 的 SQLite 用 checksum 再比一次；把 biotools／phenotype_data 的修改時間補到奈秒一致；比對檔案清單、≤2 GB SQLite `quick_check`；通過後在目標寫 `.ngs_ui_migration.json`，之後不能再對同一目標 `--copy`／`--final`（避免舊資料蓋掉新資料）。來源不改動，就是回退點。
+4. **停機窗口**：確認沒有三級／二級／PRS／Somatic／PGx 工作在跑，`sudo systemctl stop ngs-ui-file-index-update.timer ngs-ui-litvar2-update.timer ngs-ui-clinvar-update.timer`、`sudo systemctl stop ngs-ui ngs-ui-worker`，再 `python3 scripts/migrate_ngs_ui_home.py --final`。它會：拒絕在仍有服務／工作／開啟中檔案時執行；把來源殘留的 SQLite WAL 併回資料庫；以 `--delete` 做最後複製（目標的 `python3.12/`、`venv/`、`_setup/` 保留）；對個案判讀狀態（data、patient_*、OMIM、hosts、secrets.env 等，biotools／phenotype_data／repo 以外）與所有 ≤8 GB 的 SQLite 用 checksum 再比一次；把 biotools／phenotype_data 的修改時間補到奈秒一致；比對檔案清單、≤2 GB SQLite `quick_check`；通過後在目標寫 `.ngs_ui_migration.json`，之後不能再對同一目標 `--copy`／`--final`（避免舊資料蓋掉新資料）。來源不改動，就是回退點。
 5. **修正寫著舊路徑的檔案**（`--final` 最後列出；目前已知 `data/prs_config.json` 的 `multi_model_dir` 等 PRS 路徑）。`hosts/dgm.env` 的 `NGS_UI_TERTIARY_NF_WORK_ROOT=/home/n102968/NGS_UI/nf_work` 是刻意保留（nf_work 留在本機 NVMe），不用改。
-6. **切換**：`cd /home/datalake_Intermediate/pipeline/NGS_UI/NGS-UI && python3 scripts/install_ngs_ui_service.py --host dgm --timers` 預覽（新 repo 沒有 `.venv`，預設用共用的 `NGS_UI/venv`；要保留本機 venv 就加 `--python /home/n102968/NGS_UI/NGS-UI/.venv/bin/python`），確認後加 `--install`。drop-in `50-ngs-scratch.conf`（nf_work 掛載檢查）照舊有效。
-7. **啟動**：`sudo systemctl start ngs-ui`，再 `sudo systemctl start` 三個 timer。
+6. **切換**：`cd /home/datalake_Intermediate/pipeline/NGS_UI/NGS-UI && python3 scripts/install_ngs_ui_service.py --host dgm --timers` 預覽，確認後加 `--install`（web、worker、排程一起）。Python 取 `hosts/dgm.env` 的 `NGS_UI_VENV_PYTHON`：DGM 用本機 `.venv`（實測 import 1.6 秒，datalake 共用 venv 4.8–6.6 秒），所以舊目錄的 `.venv` 在切換後仍會用到，不能刪。drop-in `50-ngs-scratch.conf`（nf_work 掛載檢查）照舊有效。
+7. **啟動**：`sudo systemctl start ngs-ui ngs-ui-worker`，再 `sudo systemctl start` 三個 timer。
 8. **驗證**：`/api/host` 的 data_root 為 nfs4、SQLite 模式 DELETE；開數個 WES／WGS 個案，log 不應出現 `snv_review.rebuild_start`，In-house ACMG 不應顯示「已過期」；判讀儲存、匯出 DOCX、Documents 上傳、manual ACMG 儲存；之後跑一批 WES 三級，比較後處理時間（GeneBe 快取不應重建）。
-9. **回退**：`cd /home/n102968/NGS_UI/NGS-UI && python3 scripts/install_ngs_ui_service.py --host dgm --timers --install`，再 `sudo systemctl restart ngs-ui`。切換後在新位置做的判讀不會出現在舊目錄，回退前要評估。之後 `git pull` 改在新 repo 執行。
+9. **回退**：`cd /home/n102968/NGS_UI/NGS-UI && python3 scripts/install_ngs_ui_service.py --host dgm --timers --install`，再 `sudo systemctl restart ngs-ui ngs-ui-worker`。切換後在新位置做的判讀不會出現在舊目錄，回退前要評估。之後 `git pull` 改在新 repo 執行。
+
+**唯讀檢查結果（2026-11-30）**：複製 549.6 GB（biotools 691G 扣掉 dbnsfp 與 gnomAD genome 檔），datalake 剩 11.2 TB；資料夾內只有 nf_work（含 PRS 研究 bind）一個掛載點，不複製；指向舊位置的 symlink 0 個；需要手改的設定只有 `data/prs_config.json` 的 `multi_model_dir`（GeneBe api_pending、ClinVar／LitVar2／gene_disease manifest、unregistered_samples 的舊路徑只是紀錄）；`.nf_work.ngs-ui-locks/`、`.prs_storage_tool/`、`apptainer_tmp/` 留在本機不複製。
 
 **為什麼搬家不會讓個案重建**（v10.89）：review TSV（candidate BED、GPN-MSA／Star）、In-house ACMG 結果（參考表、ClinVar 病例表）、GeneBe SQLite 快取的有效性比對都改為不看檔案路徑（GeneBe 另不看 ctime），只看大小、修改時間與內容版本。`--final` 會把修改時間補到奈秒一致；若 datalake 無法保存奈秒時間，報告會列出無法設定的檔案，這些檔案對應的個案第一次開啟時才重建。
 
