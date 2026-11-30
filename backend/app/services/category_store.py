@@ -115,11 +115,27 @@ def serialized(function):
     return wrapped
 
 
+def _tally(settings, categories):
+    """Options payload from (sample id, category) pairs in sample-id order."""
+    names = list(settings["names"] if settings is not None else DEFAULT_CATEGORIES)
+    counts = {}
+    for name in categories:
+        if name:
+            counts[name] = counts.get(name, 0) + 1
+            if name not in names:
+                names.append(name)
+    revision = hashlib.sha256(json.dumps(names, ensure_ascii=False).encode()).hexdigest()
+    ordered = sorted(names, key=lambda name: -counts.get(name, 0))
+    return names, {
+        "category_options": ordered,
+        "category_counts": {name: counts.get(name, 0) for name in ordered},
+        "category_revision": revision,
+    }
+
+
 def _snapshot():
     settings = _read(_path()) if _path().exists() else None
-    names = list(settings["names"] if settings is not None else DEFAULT_CATEGORIES)
     samples = []
-    counts = {}
     for sid in sorted(sample_layout.iter_sample_ids()):
         path = sample_layout.state_file(sid, "sample_metadata.json")
         if not path.exists():
@@ -129,22 +145,22 @@ def _snapshot():
         if not isinstance(name, str):
             raise ValueError("個案分類格式錯誤")
         samples.append((sid, meta))
-        if name:
-            counts[name] = counts.get(name, 0) + 1
-            if name not in names:
-                names.append(name)
-    revision = hashlib.sha256(json.dumps(names, ensure_ascii=False).encode()).hexdigest()
-    ordered = sorted(names, key=lambda name: -counts.get(name, 0))
-    return settings, samples, names, {
-        "category_options": ordered,
-        "category_counts": {name: counts.get(name, 0) for name in ordered},
-        "category_revision": revision,
-    }
+    names, payload = _tally(settings, (meta.get("category") or "" for _, meta in samples))
+    return settings, samples, names, payload
 
 
 @serialized
 def options():
-    return _snapshot()[3]
+    # Page loads only need the counts: take them from the shared sample list,
+    # which re-reads a case's metadata only when it changed.  Anything odd
+    # (unreadable metadata, a non-text category) goes through the full read,
+    # which reports the error as before.
+    from . import sample_loader
+    rows = sample_loader.sample_list_rows()
+    if any(row.get("_unreadable") or not isinstance(row.get("category") or "", str) for row in rows):
+        return _snapshot()[3]
+    settings = _read(_path()) if _path().exists() else None
+    return _tally(settings, (row.get("category") or "" for row in rows))[1]
 
 
 def validate_selection(value, revision=None, *, previous=""):

@@ -22,10 +22,13 @@ and migration.
 from __future__ import annotations
 
 import json
+import os
+import stat
 import sqlite3
 import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -309,10 +312,7 @@ def _write_case_table_rows(rows: list[dict]) -> None:
 
 
 def _registered_sample_ids() -> set[str]:
-    return {
-        sample_id for sample_id in sample_layout.iter_sample_ids()
-        if sample_layout.state_file(sample_id, "sample_metadata.json").is_file()
-    }
+    return set(_registered_metadata())
 
 
 def _case_table_is_complete(rows: list[dict]) -> bool:
@@ -1743,55 +1743,178 @@ def _supplement_marked_snv_variants(
     )
 
 
+SAMPLE_LIST_CACHE_NAME = "_sample_list.json"
+SAMPLE_LIST_VERSION = 1
+_LIST_STAT_WORKERS = 16
+
+
+def _stat_sig(path: Path) -> list[int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return [st.st_mtime_ns, st.st_ctime_ns, st.st_size]
+
+
+def _scan_sample_ids() -> list[str]:
+    """Same set as sample_layout.iter_sample_ids(), without a stat per entry.
+
+    os.scandir() takes the entry type from READDIR, so a directory listing on
+    NFS costs a few round trips instead of one GETATTR per sample.
+    """
+    seen: set[str] = set()
+    for root in (sample_layout.unified_root(), sample_layout.legacy_ui_root(),
+                 sample_layout.legacy_pipeline_root()):
+        try:
+            entries = list(os.scandir(root))
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.name.startswith(("_", ".")) or entry.name in seen:
+                continue
+            try:
+                if not entry.is_dir():
+                    continue
+            except OSError:
+                continue
+            seen.add(entry.name)
+    return sorted(seen)
+
+
+def _metadata_location(sample_id: str, legacy_ui: bool) -> tuple[Path, list | None, list | None]:
+    """(metadata path, its stat signature, layout marker signature).
+
+    Matches sample_layout.state_file(): with no legacy UI copy the state lives
+    in 08_postprocessing, prefixed name first.  Only stat() is used, because
+    every open() on NFS v4.2 is an uncached OPEN/CLOSE round trip.
+    """
+    if legacy_ui and (sample_layout.legacy_ui_root() / sample_id).is_dir():
+        meta = sample_layout.state_file(sample_id, "sample_metadata.json")
+        marker = sample_layout.layout_marker_path(sample_id)
+        return meta, _stat_sig(meta), _stat_sig(marker)
+    post = sample_layout.unified_postprocessing_dir(sample_id)
+    meta = post / sample_layout.prefixed_filename(sample_id, "sample_metadata.json")
+    meta_sig = _stat_sig(meta)
+    if meta_sig is None:
+        legacy_meta = post / "sample_metadata.json"
+        legacy_sig = _stat_sig(legacy_meta)
+        if legacy_sig is not None:
+            meta, meta_sig = legacy_meta, legacy_sig
+    if meta_sig is None:
+        return meta, None, None
+    marker = post / sample_layout.prefixed_filename(sample_id, sample_layout.LAYOUT_MARKER_NAME)
+    marker_sig = _stat_sig(marker)
+    if marker_sig is None:
+        marker_sig = _stat_sig(post / sample_layout.LAYOUT_MARKER_NAME)
+    return meta, meta_sig, marker_sig
+
+
+def _registered_metadata() -> dict[str, tuple[Path, list, list | None]]:
+    """Registered sample id -> (metadata path, metadata sig, marker sig)."""
+    ids = _scan_sample_ids()
+    legacy_ui = sample_layout.legacy_ui_root().is_dir()
+    with ThreadPoolExecutor(max_workers=_LIST_STAT_WORKERS) as pool:
+        found = list(pool.map(lambda sid: _metadata_location(sid, legacy_ui), ids))
+    return {
+        sid: location for sid, location in zip(ids, found)
+        if location[1] is not None
+    }
+
+
+def _sample_list_row(sample_id: str, meta_path: Path) -> dict:
+    unreadable = False
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        meta, unreadable = {}, True
+    if not isinstance(meta, dict):
+        meta, unreadable = {}, True
+    row = {
+        "sample_id":     meta.get("sample_id") or sample_id,
+        "lis_id":        meta.get("lis_id") or sample_id,
+        "name":          meta.get("name", ""),
+        "mrn":           meta.get("mrn", ""),
+        "sex":           meta.get("sex", ""),
+        "test_type":     _effective_test_type(meta, sample_id),
+        "category":      meta.get("category", ""),
+        "run_date":      meta.get("run_date", ""),
+        "created_at":    meta.get("created_at", ""),
+        "tags":          meta.get("tags", []),
+        "has_completed": sample_layout.snv_raw_tsv(sample_id).is_file(),
+        "tertiary_dir":  sample_id,
+    }
+    if unreadable:
+        row["_unreadable"] = True
+    return row
+
+
+def _read_sample_list_cache() -> dict:
+    payload = _read_json_or(sample_layout.global_cache_path(SAMPLE_LIST_CACHE_NAME), {}) or {}
+    if not isinstance(payload, dict) or payload.get("version") != SAMPLE_LIST_VERSION:
+        return {}
+    rows = payload.get("rows")
+    return rows if isinstance(rows, dict) else {}
+
+
+def _write_atomic(path: Path, value) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def sample_list_rows() -> list[dict]:
+    """Registered samples, read again only when their metadata changed.
+
+    Each call lists the sample folders and stats the metadata and layout
+    marker of every case (in parallel); only new or changed cases are opened.
+    The rows, with the signatures they were built from, are kept in
+    tertiary_output/_sample_list.json so every web worker shares them.
+    Rows may carry "_unreadable"; list_index() strips internal keys.
+    """
+    current = _registered_metadata()
+    cached = _read_sample_list_cache()
+    rows: dict[str, dict] = {}
+    todo: list[str] = []
+    for sid, (_path, meta_sig, marker_sig) in current.items():
+        row = cached.get(sid)
+        if isinstance(row, dict) and row.get("_sig") == [meta_sig, marker_sig]:
+            rows[sid] = row
+        else:
+            todo.append(sid)
+    if todo:
+        with ThreadPoolExecutor(max_workers=_LIST_STAT_WORKERS) as pool:
+            built = list(pool.map(lambda sid: _sample_list_row(sid, current[sid][0]), todo))
+        for sid, row in zip(todo, built):
+            row["_sig"] = [current[sid][1], current[sid][2]]
+            rows[sid] = row
+    if todo or set(cached) != set(rows):
+        out = [{k: v for k, v in row.items() if not k.startswith("_")} for row in rows.values()]
+        out.sort(key=lambda r: (r.get("created_at") or "", r.get("lis_id") or ""), reverse=True)
+        try:
+            _write_atomic(sample_layout.global_cache_path(SAMPLE_LIST_CACHE_NAME),
+                          {"version": SAMPLE_LIST_VERSION, "rows": rows})
+            # Kept for operators browsing the filesystem; nothing reads it.
+            _write_atomic(sample_layout.global_cache_path("_index.json"), out)
+        except OSError:
+            pass
+    return [rows[sid] for sid in sorted(rows)]
+
+
 def list_index() -> list[dict]:
     """Return the sample list for the top-bar combobox.
 
-    Source of truth is a directory scan: every subdirectory of
-    tertiary_output/ that has sample_metadata.json shows up here,
-    sorted by created_at descending so newly-registered samples land
-    at the top. This endpoint is intentionally lightweight for browser
-    boot: case-management summaries are computed by list_case_summaries().
+    Every sample folder in tertiary_output/ with a sample_metadata.json shows
+    up here, newest registration first.  Case-management summaries are
+    computed by list_case_summaries().
     """
-    out: list[dict] = []
-    for sample_id in sorted(sample_layout.iter_sample_ids()):
-        sub = sample_layout.state_dir(sample_id)
-        meta_path = sample_layout.state_file(sample_id, "sample_metadata.json")
-        if not meta_path.exists():
-            # Pipeline-dropped sample that hasn't been registered yet —
-            # surfaces through /samples/unregistered, not the search bar.
-            continue
-        meta = _read_json_or(meta_path, {}) or {}
-        out.append({
-            "sample_id":     meta.get("sample_id") or sample_id,
-            "lis_id":        meta.get("lis_id") or sample_id,
-            "name":          meta.get("name", ""),
-            "mrn":           meta.get("mrn", ""),
-            "sex":           meta.get("sex", ""),
-            "test_type":     _effective_test_type(meta, sample_id),
-            "category":      meta.get("category", ""),
-            "run_date":      meta.get("run_date", ""),
-            "created_at":    meta.get("created_at", ""),
-            "tags":          meta.get("tags", []),
-            "has_completed": sample_layout.snv_raw_tsv(sample_id).is_file(),
-            "tertiary_dir":  sample_id,
-        })
-    # Sort newest-first by registration date; samples without a stored
-    # created_at fall to the bottom (stable order by lis_id thereafter).
+    out = [
+        {k: v for k, v in row.items() if not k.startswith("_")}
+        for row in sample_list_rows()
+    ]
     out.sort(key=lambda r: (r.get("created_at") or "", r.get("lis_id") or ""), reverse=True)
-
-    # Best-effort cache write so an operator browsing the filesystem
-    # sees an up-to-date listing. Failures are non-fatal — the read
-    # path doesn't depend on this file existing.
-    try:
-        cache_path = sample_layout.global_cache_path("_index.json")
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        cache_path.write_text(
-            json.dumps(out, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-    except OSError:
-        pass
-
     return out
 
 
