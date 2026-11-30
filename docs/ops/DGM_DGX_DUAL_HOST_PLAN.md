@@ -163,6 +163,8 @@ DGX 當備援時（DGM 停機），在 DGX 上就直接本機啟動二級，不�
 
 **0-6b 結果（2026-11-30）：完成。** DGM `/etc/fstab` 備份為 `/etc/fstab.bak-20261130-143932`，第 18 行改為 `vers=4.2,hard,proto=tcp,timeo=600,retrans=2`（rsize／wsize 協商為 1 MB）；停 NGS-UI → 卸載 → 重新掛載 → 開回，`pipeline` inode 不變、擁有者正確。`findmnt --verify` 的兩個警告（`/swap.img`、daemon-reload 前的提示）與本次無關。**跨主機鎖測試通過**：DGM 持有鎖時 DGX 的 `fcntl.lockf`（SQLite 使用）與 `fcntl.flock`（平台鎖檔使用）都被擋住，釋放後可取得。兩台現在都以 NFS v4.2 掛載同一份 datalake。
 
+**0-6c 補正：寫入大小（2026-11-30）。** 0-6b 沒有指定 rsize／wsize，DGM 協商成 1 MB（`wsize=1048576`），之後從 DGM 寫 ≥1 MB 的檔案都在 close／fsync 時回 EIO、檔案大小 0（512 KB 以下正常）；DGX 協商成 `wsize=1047532`（連到 Isilon 另一節點 10.11.34.43）則正常。搬家 `--copy` 第一次因此在 `NGS-UI/.git/objects/pack/*.pack`（3 MB）失敗。修正：DGM fstab 第 18 行改為 `vers=4.2,rsize=524288,wsize=524288,hard,proto=tcp,timeo=600,retrans=2`（與原 v3 的 wsize 相同；備份 `/etc/fstab.bak-20261130-225225`），停服務、重新掛載後 512 KB／1 MB／8 MB／64 MB 寫入全部成功。影響範圍：14:39–22:52 間三級分析沒有執行（最新三級工作為 11/26），`tertiary_output` 只有 `_index.json`（149 KB）被改寫、沒有 0 byte 檔、服務記錄沒有 I/O 錯誤。**之後任何主機改 datalake 掛載，都要明確寫 rsize／wsize，並以 ≥1 MB 的 `dd … conv=fsync` 測試寫入。**
+
 **階段 0 主機準備全部完成（2026-11-30）**：0-1 UID 統一、0-2 DGX bind mount、0-3 DGX Pangolin 快取與 Somatic reference、0-4 DGX Python 3.12 環境（`NGS_UI/python3.12`、`NGS_UI/venv`）、0-5 DGM→DGX ssh 金鑰、0-6 DGM 改 NFS v4.2。未做：DGM 端反向補 `/datalake_*` 路徑（第 0.1 節第 2 點，選做，目前不需要）；`NGS_UI/_setup/`（安裝檔與測試用程式快照）待階段 1 結束後清除。
 
 ### 0.4.2 二級透過 ssh 啟動的需求
