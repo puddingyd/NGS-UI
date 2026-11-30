@@ -229,6 +229,17 @@ def test_gene_candidates_list_other_hets_of_recessive_gene():
     assert PR.gene_candidates([lp, vus], ad, sex="XX", test_type="WES")["same_gene"] == []
     hom = PR.gene_candidates([PR.Var("h", 8, "hom"), vus], ar, sex="XX", test_type="WES")
     assert hom["mode"] == "hom" and hom["same_gene"] == []
+    # CAPN3: AD single P variant wins on phenotype, but the gene also has an AR disease,
+    # so the other het is listed under the AD row
+    p10, vus2 = PR.Var("p", 10, "het"), PR.Var("v2", 2, "het")
+    both = [PR.Disease(id="OMIM:618129", name="LGMD D4", P=4.6, moi={"dominant"}),
+            PR.Disease(id="OMIM:253600", name="LGMD R1", P=-0.1, moi={"ar"})]
+    capn3 = PR.gene_candidates([p10, vus2], both, sex="XX", test_type="WES")
+    assert capn3["mode"] == "dominant" and capn3["variants"] == ["p"]
+    assert any(o["mode"] == "pair" for o in capn3["others"])
+    assert capn3["same_gene"] == ["v2"]
+    # a gene with no recessive disease still lists nothing under its dominant row
+    assert PR.gene_candidates([p10, vus2], both[:1], sex="XX", test_type="WES")["same_gene"] == []
 
 
 def test_case_candidate_list(omim, eng):

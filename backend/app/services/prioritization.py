@@ -426,7 +426,8 @@ def gene_candidates(variants: list[Var], diseases: list[Disease], *, sex: str, t
     best = dict(ranked[0])
     best["others"] = ranked[1:1 + others]
     best["n_combinations"] = len(ranked)
-    best["same_gene"] = same_gene_hets(variants, best)
+    best["same_gene"] = same_gene_hets(
+        variants, best, recessive_option=any(item["mode"] in SECOND_ALLELE_MODES for item in ranked))
     return best
 
 
@@ -434,12 +435,18 @@ SECOND_ALLELE_MODES = {"single", "pair", "xlr_female_single"}
 SAME_GENE_LIMIT = 5
 
 
-def same_gene_hets(variants: list[Var], cand: dict, limit: int = SAME_GENE_LIMIT) -> list[str]:
-    """Other heterozygous variants of the gene, strongest first, for a recessive row.
+def same_gene_hets(variants: list[Var], cand: dict, limit: int = SAME_GENE_LIMIT, *,
+                   recessive_option: bool = False) -> list[str]:
+    """Other heterozygous variants of the gene, strongest first.
 
     Shown under the candidate so a possible second allele is never hidden,
-    whatever its score (a benign one included).  Empty for dominant / hom rows."""
-    if cand.get("mode") not in SECOND_ALLELE_MODES:
+    whatever its score (a benign one included): for a recessive row, and for
+    a dominant row of a gene that also has a recessive disease
+    (``recessive_option``, e.g. CAPN3 LGMD D4 / R1: the AD single variant
+    wins on phenotype, the AR pair is in the other combinations).  Empty for
+    homozygous / hemizygous / somatic rows and for genes with no recessive disease."""
+    mode = cand.get("mode")
+    if mode not in SECOND_ALLELE_MODES and (mode in {"hom", "hemi", "somatic"} or not recessive_option):
         return []
     used = set(cand.get("variants") or [])
     return [x.id for x in _hets(variants) if x.id not in used][:limit]
