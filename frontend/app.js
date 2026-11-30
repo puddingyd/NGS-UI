@@ -3646,6 +3646,8 @@ function _prioCnvPairs() {
     const p = v?.prio;
     if (!p || !p.gene || v.somatic || p.mode === "somatic") continue;
     if (!String(v.zygosity || "").toLowerCase().startsWith("het")) continue;
+    const cls = String(effectiveAcmgClass(v)).toLowerCase();
+    if (cls.includes("benign") && !cls.includes("pathogenic")) continue;   // VUS or above only
     const val = Number(p.v_single ?? p.v);
     if (!Number.isFinite(val)) continue;
     if (!hets[p.gene] || val > hets[p.gene].v || (val === hets[p.gene].v && id < hets[p.gene].id)) hets[p.gene] = { id, v: val };
@@ -3679,7 +3681,7 @@ function _prioCnvPairs() {
   return best;
 }
 
-// Other heterozygous SNVs of a recessive gene, strongest first, shown under its candidate row.
+// Other heterozygous SNVs (VUS or above) of a recessive gene, strongest first, shown under its candidate row.
 function _prioSameGeneHets(gene, exclude = []) {
   const skip = new Set(exclude);
   const out = [];
@@ -3687,6 +3689,8 @@ function _prioSameGeneHets(gene, exclude = []) {
     const p = v?.prio;
     if (!p || p.gene !== gene || skip.has(id) || v.somatic || p.mode === "somatic") continue;
     if (!String(v.zygosity || "").toLowerCase().startsWith("het")) continue;
+    const cls = String(effectiveAcmgClass(v)).toLowerCase();
+    if (cls.includes("benign") && !cls.includes("pathogenic")) continue;   // VUS or above only
     const val = Number(p.v_single ?? p.v);
     out.push({ id, v: Number.isFinite(val) ? val : -1e9 });
   }

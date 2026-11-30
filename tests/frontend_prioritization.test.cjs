@@ -124,6 +124,7 @@ test('candidate list: CNV deletion pairs with the strongest het SNV of a recessi
       a: { zygosity: 'het', prio: { gene: 'GENEA', v_single: 4, v: 4 } },
       d: { zygosity: 'heterozygous', prio: { gene: 'GENED', v_single: 6, v: 6 } },
       d2: { zygosity: 'het', prio: { gene: 'GENED', v_single: 2, v: 2 } },
+      d3: { zygosity: 'het', effective_acmg_class: 'Likely benign', prio: { gene: 'GENED', v_single: 3, v: 3 } },
       h: { zygosity: 'hom', prio: { gene: 'GENEQ', v_single: 9, v: 9 } },
     },
     cnv_variants: {
@@ -134,7 +135,7 @@ test('candidate list: CNV deletion pairs with the strongest het SNV of a recessi
     },
   };
   const context = vm.createContext({ state: { data } });
-  vm.runInContext(fn('_prioPairPoints') + fn('_prioCnvPairs') + fn('_prioSameGeneHets') + fn('_prioCandidateList'), context);
+  vm.runInContext(fn('effectiveAcmgClass') + fn('_prioPairPoints') + fn('_prioCnvPairs') + fn('_prioSameGeneHets') + fn('_prioCandidateList'), context);
   const { list, total } = context._prioCandidateList();
   assert.equal(total, 2);                                      // GENEQ has no het SNV → no row
   const pairV = context._prioPairPoints(6, 10, -3);
@@ -147,7 +148,7 @@ test('candidate list: CNV deletion pairs with the strongest het SNV of a recessi
   assert.equal(list[0].c, 0);
   assert.equal(list[0].others[0].mode, 'single');              // the old best moves to 其他組合
   assert.equal(list[0].n_combinations, 3);
-  assert.deepEqual(Array.from(list[0].same_gene), ['d2']);         // the other het SNV stays visible
+  assert.deepEqual(Array.from(list[0].same_gene), ['d2']);         // the other het SNV stays visible; LB d3 is not listed
   assert.deepEqual(list.map(c => c.rank), [1, 2]);
   assert.equal(data.prioritization.candidates[1].gene, 'GENED'); // payload not mutated
   data.cnv_variants = {};

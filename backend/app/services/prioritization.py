@@ -328,6 +328,16 @@ class Var:
     somatic: bool = False
     v_missing: bool = False
     type_prior: dict | None = None
+    benign: bool = False            # classified B / LB: never listed as another same-gene variant
+
+
+def is_benign_call(variant: dict) -> bool:
+    """Effective classification (manual → In-house → GeneBe) is benign or likely benign."""
+    for key in ("effective_acmg_class", "ACMG_classification", "genebe_acmg_class"):
+        text = str(variant.get(key) or "").strip().lower().replace("_", " ")
+        if text:
+            return "benign" in text and "pathogenic" not in text
+    return False
 
 
 @dataclass
@@ -426,7 +436,8 @@ def gene_candidates(variants: list[Var], diseases: list[Disease], *, sex: str, t
     best = dict(ranked[0])
     best["others"] = ranked[1:1 + others]
     best["n_combinations"] = len(ranked)
-    best["same_gene"] = same_gene_hets(variants, best)
+    best["same_gene"] = same_gene_hets(
+        variants, best, recessive_option=any(item["mode"] in SECOND_ALLELE_MODES for item in ranked))
     return best
 
 
@@ -434,15 +445,21 @@ SECOND_ALLELE_MODES = {"single", "pair", "xlr_female_single"}
 SAME_GENE_LIMIT = 5
 
 
-def same_gene_hets(variants: list[Var], cand: dict, limit: int = SAME_GENE_LIMIT) -> list[str]:
-    """Other heterozygous variants of the gene, strongest first, for a recessive row.
+def same_gene_hets(variants: list[Var], cand: dict, limit: int = SAME_GENE_LIMIT, *,
+                   recessive_option: bool = False) -> list[str]:
+    """Other heterozygous variants of the gene, strongest first.
 
-    Shown under the candidate so a possible second allele is never hidden,
-    whatever its score (a benign one included).  Empty for dominant / hom rows."""
-    if cand.get("mode") not in SECOND_ALLELE_MODES:
+    Shown under the candidate so a possible second allele is not hidden
+    (VUS or above: variants classified B / LB are left out): for a recessive row, and for
+    a dominant row of a gene that also has a recessive disease
+    (``recessive_option``, e.g. CAPN3 LGMD D4 / R1: the AD single variant
+    wins on phenotype, the AR pair is in the other combinations).  Empty for
+    homozygous / hemizygous / somatic rows and for genes with no recessive disease."""
+    mode = cand.get("mode")
+    if mode not in SECOND_ALLELE_MODES and (mode in {"hom", "hemi", "somatic"} or not recessive_option):
         return []
     used = set(cand.get("variants") or [])
-    return [x.id for x in _hets(variants) if x.id not in used][:limit]
+    return [x.id for x in _hets(variants) if x.id not in used and not x.benign][:limit]
 
 
 # ── case level ─────────────────────────────────────────────────────────────
@@ -541,7 +558,8 @@ def annotate(variants: dict, *, hpo, sex: str = "", test_type: str = "WES", rank
         gene = canonical_gene(variant.get("gene_symbol") or "")
         by_gene.setdefault(gene, []).append(
             Var(id=vid, v=v, zygosity=norm_zygosity(variant.get("zygosity")),
-                somatic=bool(variant.get("somatic")), v_missing=missing, type_prior=tp))
+                somatic=bool(variant.get("somatic")), v_missing=missing, type_prior=tp,
+                benign=is_benign_call(variant)))
     genes = []
     for gene in sorted(by_gene):
         diseases, ginfo = _gene_diseases(gene, engine, result)
