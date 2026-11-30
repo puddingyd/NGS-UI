@@ -143,6 +143,8 @@ DGX 當備援時（DGM 停機），在 DGX 上就直接本機啟動二級，不�
 
 **0-1b 結果（2026-11-30）**：`nextflow_output`（793 秒）、`nextflow_launch`、`nextflow_samplesheet_staging`、`/datalake_Intermediate/n102968` 中擁有者 1003 的檔案與資料夾，改完後「不是群組可寫」的數量皆為 0。部分檔案（如 `260610_WES/26WE0085`）chmod 回 `Operation not permitted`，但這些檔案本來就已群組可寫；0-1e 會以實際寫入權限測試再確認。另發現 `/datalake_Intermediate/n159488/nextflow_launch` 擁有者也是 1003（非 NGS-UI 使用的目錄，不處理）。tmux `ngs2_WES_25WE_re` 已確認二級與 QC 完成（PASS=202）。`Linger=no`。
 
+**0-1c 結果（2026-11-30）**：由 DGX 另一位 sudo 帳號持有人執行。n102968 已無程序；`usermod` 後 DGX 上 `id n102968` 為 uid 1006；DGX 本機（`/`、`/raid`）擁有者 1003 的 50,467,281 筆（主要是 `/raid/DGM/work`）全部改為 1006，耗時約 63 分鐘，剩餘 0。
+
 ### 0.4.2 二級透過 ssh 啟動的需求
 
 - DGM 服務帳號（n102968）建一把**只給這個用途**的 ssh 金鑰（無密碼），公鑰放 DGX `~/.ssh/authorized_keys`，加 `from="192.168.84.91"` 限制來源。
