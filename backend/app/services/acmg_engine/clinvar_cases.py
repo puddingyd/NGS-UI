@@ -33,9 +33,19 @@ variants (same codon, different substitution), negative / conflicting /
 insufficient results or studies not performed are skipped; PMIDs quoted in
 the sentence are kept.
 
+PS4 (schema 5, rule v1.15): besides the affected submissions above,
+``ps4_detail`` keeps, per submitter, P/LP submissions whose samples do not
+state the affected status (``AffectedStatus`` unknown / not provided, a
+counted method: ``kind`` "unknown") and P/LP submissions of any method
+(literature only included) that cite publications (``kind`` "cited"), with
+the PubMed IDs they cite (Citation elements outside the assertion-method
+block, books such as GeneReviews skipped, and "PMID: …" in the comment).
+The engine decides which of them count and drops general papers (the ACMG
+guideline etc., rulebook ``ps4.general_pmids``).
+
 Output ``clinvar_cases.sqlite`` (``cases``: variation_id, submitters,
 individuals, submitter_ids, pm3_submitters, pm3_hom, pm3_comphet, pm3_detail,
-pm3_trans, ps3_submitters, ps3_detail, pm3_independent; ``meta``).  The engine
+pm3_trans, ps3_submitters, ps3_detail, pm3_independent, ps4_detail; ``meta``).  The engine
 caps PS4 from this table at Supporting, scores PM3 with the ClinGen SVI points
 (explicit in trans 1, other biallelic reports 0.5 per group, at most Strong)
 and caps PS3 at Supporting, because case details, independence and assay
@@ -362,14 +372,97 @@ def _assertion_cases(assertion, methods: set) -> int | None:
     return best
 
 
+_UNSTATED = {"", "unknown", "not provided"}
+PS4_KIND_ORDER = {"affected": 0, "unknown": 1, "cited": 2}
+
+
+def is_plp(classification: str) -> bool:
+    """Submitter classification pathogenic / likely pathogenic (low penetrance included)."""
+    cls = (classification or "").lower()
+    return "pathogenic" in cls and not any(w in cls for w in ("benign", "uncertain", "conflicting"))
+
+
+def citations(assertion) -> list[str]:
+    """PubMed IDs a submission cites, in order without repeats.
+
+    Citation elements anywhere in the assertion except the assertion-method
+    block (the lab's scoring guideline) and book citations (GeneReviews has a
+    BookShelf ID), then "PMID: …" quoted in the comment text."""
+    out: list[str] = []
+
+    def walk(elem):
+        for child in elem:
+            name = _local(child.tag)
+            if name == "AttributeSet" and any((a.get("Type") or "") == "AssertionMethod"
+                                              for a in _children(child, "Attribute")):
+                continue
+            if name == "Citation":
+                ids = {(i.get("Source") or ""): (i.text or "").strip() for i in _children(child, "ID")}
+                pmid = ids.get("PubMed", "")
+                if pmid.isdigit() and "BookShelf" not in ids and pmid not in out:
+                    out.append(pmid)
+                continue
+            walk(child)
+
+    walk(assertion)
+    for text in _texts(assertion):
+        out += [p for p in pmids_in(text) if p not in out]
+    return out
+
+
+def _assertion_ps4(assertion, methods: set) -> dict | None:
+    """{"kind", "n", "pmids"} for PS4 or None.
+
+    ``affected``: an affected germline sample with a counted method (any
+    non-B/LB classification, ``n`` individuals); otherwise for P/LP only:
+    ``unknown`` when a germline sample with a counted method does not state
+    the affected status, ``cited`` when the submission (any method, a sample
+    not marked unaffected) cites publications."""
+    cases = _assertion_cases(assertion, methods)
+    pmids = citations(assertion)
+    if cases:
+        return {"kind": "affected", "n": cases, "pmids": pmids}
+    if not is_plp(_classification(assertion)):
+        return None
+    unknown = cited = False
+    for observed in _descendants(assertion, "ObservedIn"):
+        samples = _children(observed, "Sample")
+        sample = samples[0] if samples else None
+        if sample is None or "somatic" in _text(sample, "Origin").lower():
+            continue
+        status = _text(sample, "AffectedStatus").lower()
+        if status in ("no", "not applicable"):
+            continue
+        found = {(_text(m, "MethodType") or "").lower() for m in _descendants(observed, "Method")}
+        if status in _UNSTATED and found & methods:
+            unknown = True
+        cited = True
+    if unknown:
+        return {"kind": "unknown", "n": 0, "pmids": pmids}
+    if cited and pmids:
+        return {"kind": "cited", "n": 0, "pmids": pmids}
+    return None
+
+
+def _merge_ps4(old: dict | None, new: dict) -> dict:
+    """One entry per submitter: the strongest kind, PMIDs of all its submissions."""
+    if old is None:
+        return dict(new)
+    best = dict(old if PS4_KIND_ORDER[old["kind"]] <= PS4_KIND_ORDER[new["kind"]] else new)
+    best["n"] = max(old["n"], new["n"])
+    best["pmids"] = old["pmids"] + [p for p in new["pmids"] if p not in old["pmids"]]
+    return best
+
+
 def iter_records(stream, methods=DEFAULT_METHODS):
     """Yield (variation_id, {submitter: affected individuals}, {submitter: biallelic evidence},
-    {submitter: functional-study evidence})."""
+    {submitter: functional-study evidence}, {submitter: PS4 evidence})."""
     methods = {m.lower() for m in methods}
     variation = ""
     found: dict[str, int] = {}
     biallelic: dict[str, dict] = {}
     functional: dict[str, dict] = {}
+    ps4: dict[str, dict] = {}
     root = None
     for event, elem in ET.iterparse(stream, events=("start", "end")):
         name = _local(elem.tag)
@@ -378,18 +471,20 @@ def iter_records(stream, methods=DEFAULT_METHODS):
                 root = elem
             if name == "VariationArchive":
                 variation = elem.get("VariationID") or ""
-                found, biallelic, functional = {}, {}, {}
+                found, biallelic, functional, ps4 = {}, {}, {}, {}
             continue
         if name == "ClinicalAssertion":
             if _usable(elem):
                 acc = _children(elem, "ClinVarAccession")
                 who = (acc[0].get("OrgID") or acc[0].get("SubmitterName") or acc[0].get("Accession")) if acc else ""
                 who = who or f"scv{len(found) + len(biallelic) + len(functional)}"
-                cases = _assertion_cases(elem, methods)
-                if cases:
-                    found[who] = max(found.get(who, 0), cases)
-                pm3 = _assertion_biallelic(elem)
                 scv = acc[0].get("Accession", "") if acc else ""
+                entry = _assertion_ps4(elem, methods)
+                if entry:
+                    if entry["kind"] == "affected":
+                        found[who] = max(found.get(who, 0), entry["n"])
+                    ps4[who] = _merge_ps4(ps4.get(who), dict(entry, scv=scv))
+                pm3 = _assertion_biallelic(elem)
                 if pm3:
                     pm3["scv"] = scv
                     old = biallelic.get(who)
@@ -405,8 +500,8 @@ def iter_records(stream, methods=DEFAULT_METHODS):
                     functional[who] = ps3
             elem.clear()
         elif name == "VariationArchive":
-            if variation and (found or biallelic or functional):
-                yield variation, found, biallelic, functional
+            if variation and (found or biallelic or functional or ps4):
+                yield variation, found, biallelic, functional, ps4
             elem.clear()
             if root is not None:
                 root.clear()
@@ -452,7 +547,8 @@ def explain_record(stream, variation_id, methods=DEFAULT_METHODS) -> dict | None
                 "submitter": (acc[0].get("SubmitterName") or acc[0].get("OrgID") or "") if acc else "",
                 "status": status, "classification": _classification(elem),
                 "usable": _usable(elem), "counted_individuals": _assertion_cases(elem, methods),
-                "observed_in": samples,
+                "ps4": _assertion_ps4(elem, methods) if _usable(elem) else None,
+                "pmids": citations(elem), "observed_in": samples,
             })
         if name == "VariationArchive":
             if inside:
@@ -490,7 +586,7 @@ def extract_record(path: Path, variation_id) -> bytes | None:
 
 def iter_cases(stream, methods=DEFAULT_METHODS):
     """Yield (variation_id, {submitter: individuals}) per VariationArchive with affected cases."""
-    for variation, found, _, _ in iter_records(stream, methods):
+    for variation, found, *_ in iter_records(stream, methods):
         if found:
             yield variation, found
 
@@ -526,13 +622,14 @@ def build(xml_path: Path, out: Path, *, release: str = "", methods=DEFAULT_METHO
                                 pm3_submitters INTEGER NOT NULL DEFAULT 0, pm3_hom INTEGER NOT NULL DEFAULT 0,
                                 pm3_comphet INTEGER NOT NULL DEFAULT 0, pm3_detail TEXT NOT NULL DEFAULT '[]',
                                 pm3_trans INTEGER NOT NULL DEFAULT 0, ps3_submitters INTEGER NOT NULL DEFAULT 0,
-                                ps3_detail TEXT NOT NULL DEFAULT '[]', pm3_independent INTEGER NOT NULL DEFAULT 0)
+                                ps3_detail TEXT NOT NULL DEFAULT '[]', pm3_independent INTEGER NOT NULL DEFAULT 0,
+                                ps4_detail TEXT NOT NULL DEFAULT '[]')
                                 WITHOUT ROWID;
         """)
         batch = []
-        pm3_variants = ps3_variants = 0
-        sql = "INSERT OR REPLACE INTO cases VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
-        for variation, found, biallelic, functional in iter_records(stream, methods):
+        pm3_variants = ps3_variants = ps4_variants = 0
+        sql = "INSERT OR REPLACE INTO cases VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        for variation, found, biallelic, functional, ps4 in iter_records(stream, methods):
             ordered = sorted(biallelic.items(), key=lambda kv: (-kv[1]["trans"], kv[0]))
             detail = [{"scv": b["scv"], "snippet": b["snippet"], "trans": bool(b["trans"]),
                        "pmids": b["pmids"][:5]} for _, b in ordered][:3]
@@ -543,8 +640,12 @@ def build(xml_path: Path, out: Path, *, release: str = "", methods=DEFAULT_METHO
                           len(biallelic), sum(b["hom"] for b in biallelic.values()),
                           sum(b["comphet"] for b in biallelic.values()),
                           json.dumps(detail, ensure_ascii=False), trans_groups,
-                          len(functional), json.dumps(ps3_detail, ensure_ascii=False), groups))
+                          len(functional), json.dumps(ps3_detail, ensure_ascii=False), groups,
+                          json.dumps([{"kind": e["kind"], "n": e["n"], "scv": e["scv"], "pmids": e["pmids"][:10]}
+                                      for _, e in sorted(ps4.items(), key=lambda kv: (
+                                          PS4_KIND_ORDER[kv[1]["kind"]], kv[0]))], ensure_ascii=False)))
             variants += 1
+            ps4_variants += bool(ps4)
             pm3_variants += bool(biallelic)
             ps3_variants += bool(functional)
             if len(batch) >= 5000:
@@ -552,9 +653,9 @@ def build(xml_path: Path, out: Path, *, release: str = "", methods=DEFAULT_METHO
                 batch.clear()
                 progress(f"  ClinVar 個案資料：{variants:,} 個變異")
         conn.executemany(sql, batch)
-        meta = {"schema_version": "4", "release": release, "source": str(xml_path),
+        meta = {"schema_version": "5", "release": release, "source": str(xml_path),
                 "methods": ",".join(methods), "variants": str(variants), "pm3_variants": str(pm3_variants),
-                "ps3_variants": str(ps3_variants),
+                "ps3_variants": str(ps3_variants), "ps4_variants": str(ps4_variants),
                 "built_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
         conn.executemany("INSERT INTO meta VALUES (?,?)", sorted(meta.items()))
         conn.commit()
@@ -572,4 +673,5 @@ def build(xml_path: Path, out: Path, *, release: str = "", methods=DEFAULT_METHO
         raise RuntimeError(f"解壓縮 {xml_path} 失敗（exit {proc.returncode}）")
     os.replace(tmp, out)
     return {"variants": variants, "pm3_variants": pm3_variants, "ps3_variants": ps3_variants,
+            "ps4_variants": ps4_variants,
             "seconds": round(time.time() - started, 1), "path": str(out)}

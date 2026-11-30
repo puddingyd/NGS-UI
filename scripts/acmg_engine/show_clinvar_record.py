@@ -31,14 +31,25 @@ def describe(record: dict | None, variation_id: str, methods) -> str:
     if record is None:
         return f"VariationID {variation_id}：這個 XML 裡沒有這筆紀錄（可能是 XML 之後才新增）"
     lines = [f"VariationID {record['variation_id']} {record['accession']} {record['name']}".rstrip(),
-             f"採計的研究方法：{', '.join(methods)}；樣本須 AffectedStatus=yes、非 somatic；提交須 current、非 B/LB"]
+             f"受影響個案：研究方法 {', '.join(methods)}、樣本 AffectedStatus=yes、非 somatic、提交 current 且非 B/LB；"
+             "另外 P/LP 提交未註明是否有症狀（同樣的研究方法）或引用文獻（任何方法，規則引擎再排除通用文獻）也列入"]
     for sub in record["submissions"]:
         counted = sub["counted_individuals"]
-        verdict = f"採計（{counted} 人）" if counted and sub["usable"] else "不採計"
+        ps4 = sub.get("ps4") or {}
+        if counted and sub["usable"]:
+            verdict = f"採計（{counted} 人）"
+        elif ps4.get("kind") == "unknown":
+            verdict = "採計（P/LP，未註明是否有症狀）"
+        elif ps4.get("kind") == "cited":
+            verdict = "列入（P/LP 引用文獻；若都是通用文獻則不採計）"
+        else:
+            verdict = "不採計"
         lines.append(f"  {sub['scv']}  {sub['submitter']}  分類 {sub['classification'] or '—'}  "
                      f"狀態 {sub['status'] or '—'}  → {verdict}")
         if not sub["usable"]:
             lines.append("    原因：提交不是 current 或分類為 B/LB")
+        if sub.get("pmids"):
+            lines.append(f"    引用文獻：PMID {', '.join(sub['pmids'])}")
         if not sub["observed_in"]:
             lines.append("    沒有 ObservedIn 樣本資料")
         for s in sub["observed_in"]:

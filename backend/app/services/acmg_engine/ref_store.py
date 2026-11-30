@@ -404,7 +404,7 @@ class SqliteReferences(References):
             cases_db = self.refs_db.with_name(CASES_DB_NAME)
         self.cases_db = Path(cases_db) if cases_db else None
         self._cases = None
-        self._cases_pm3 = self._cases_v3 = self._cases_v4 = False
+        self._cases_pm3 = self._cases_v3 = self._cases_v4 = self._cases_v5 = False
         if self.cases_db and self.cases_db.is_file():
             self._cases = sqlite3.connect(f"file:{self.cases_db}?mode=ro", uri=True, check_same_thread=False)
             columns = {r[1] for r in self._cases.execute("PRAGMA table_info(cases)")}
@@ -413,6 +413,8 @@ class SqliteReferences(References):
             # schema 4: in-trans needs a P/LP partner and submitters quoting one PMID are merged;
             # a schema-3 pm3_trans lacks both, so it is not used
             self._cases_v4 = self._cases_v3 and "pm3_independent" in columns
+            # schema 5: PS4 also from P/LP submissions without affected status or citing papers
+            self._cases_v5 = "ps4_detail" in columns
         self.recurrence = recurrence
         self._ba1 = load_ba1_exceptions() if ba1_exceptions is None else set(ba1_exceptions)
         self._vcep = load_vcep_specs()
@@ -458,9 +460,19 @@ class SqliteReferences(References):
             return None
         if not variation_id:
             return {}
-        hit = self._cases.execute("SELECT submitters, individuals FROM cases WHERE variation_id=?",
+        extra = ", ps4_detail" if self._cases_v5 else ""
+        hit = self._cases.execute(f"SELECT submitters, individuals{extra} FROM cases WHERE variation_id=?",
                                   (str(variation_id),)).fetchone()
-        return {"submitters": int(hit[0]), "individuals": int(hit[1])} if hit else {}
+        if not hit:
+            return {}
+        out = {"submitters": int(hit[0]), "individuals": int(hit[1])}
+        if self._cases_v5:
+            try:
+                detail = json.loads(hit[2] or "[]")
+            except ValueError:
+                detail = []
+            out["detail"] = [d for d in detail if isinstance(d, dict)]
+        return out
 
     def clinvar_biallelic(self, variation_id):
         if self._cases is None or not self._cases_pm3:

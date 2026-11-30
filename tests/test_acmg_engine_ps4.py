@@ -131,7 +131,9 @@ def test_clinvar_cases_parser_and_references(tmp_path):
     assert stats["variants"] == 1
     refs_db = tmp_path / ref_store.REFS_DB_NAME          # not built: only the cases DB is present
     r = ref_store.SqliteReferences(refs_db, cases_db=out, ba1_exceptions=set())
-    assert r.clinvar_affected("225368") == {"submitters": 2, "individuals": 13}
+    got = r.clinvar_affected("225368")
+    assert {k: got[k] for k in ("submitters", "individuals")} == {"submitters": 2, "individuals": 13}
+    assert [(d["kind"], d["scv"]) for d in got["detail"]] == [("affected", "SCV1"), ("affected", "SCV3")]
     assert r.clinvar_affected("1") == {} and "clinvar_cases" in r.available
     assert r.version["clinvar_cases_release"] == "2026-11-03"
     assert ref_store.SqliteReferences(None, ba1_exceptions=set()).clinvar_affected("225368") is None
@@ -254,7 +256,7 @@ XML_PM3 = """<ClinVarVariationRelease>
 def test_parser_collects_biallelic_text_and_counts(tmp_path):
     records = list(CC.iter_records(io.BytesIO(XML_PM3.encode())))
     assert len(records) == 1
-    vid, ps4_found, biallelic, functional = records[0]
+    vid, ps4_found, biallelic, functional, _ps4 = records[0]
     assert vid == "225368" and ps4_found == {"77": 1}                 # literature-only is not a PS4 case
     assert set(biallelic) == {"500031", "77"}                          # SCV3 only negations / population text
     assert biallelic["500031"]["hom"] and biallelic["500031"]["comphet"]
@@ -268,7 +270,8 @@ def test_parser_collects_biallelic_text_and_counts(tmp_path):
     got = r.clinvar_biallelic("225368")
     assert got["submitters"] == 2 and got["hom"] == 1 and got["comphet"] == 2
     assert got["detail"][0]["scv"] and r.clinvar_biallelic("1") == {}
-    assert r.clinvar_affected("225368") == {"submitters": 1, "individuals": 1}
+    got = r.clinvar_affected("225368")
+    assert (got["submitters"], got["individuals"]) == (1, 1)
 
 
 # ── v1.7: ranking uses the P-KNN LLR ──────────────────────────────────────
@@ -332,3 +335,121 @@ def test_show_clinvar_record_fast_path_on_gz(tmp_path, capsys):
     assert "SCV1" in out and "採計（12 人）" in out and "SCV3" in out
     assert tool.main(["404", "--xml", str(xml)]) == 0
     assert "XML 裡沒有" in capsys.readouterr().out
+
+
+# ── v1.15: P/LP submissions without affected status / citing papers ──────
+XML_V15 = """<?xml version="1.0"?>
+<ClinVarVariationRelease>
+ <VariationArchive VariationID="3363407" Accession="VCV003363407">
+  <ClassifiedRecord><ClinicalAssertionList>
+   <ClinicalAssertion ID="1">
+    <ClinVarAccession Accession="SCV005376960" OrgID="26957" SubmitterName="GeneDx"/>
+    <RecordStatus>current</RecordStatus>
+    <AttributeSet><Attribute Type="AssertionMethod">ACMG Guidelines, 2015</Attribute>
+     <Citation><ID Source="PubMed">25741868</ID></Citation></AttributeSet>
+    <Classification><GermlineClassification>Pathogenic</GermlineClassification>
+     <Comment>Frameshift variant; Not observed at significant frequency in large population cohorts (gnomAD);
+      This variant is associated with the following publications: (PMID: 31715605, 22965468)</Comment></Classification>
+    <ObservedInList><ObservedIn><Sample><Origin>germline</Origin><AffectedStatus>unknown</AffectedStatus></Sample>
+     <Method><MethodType>clinical testing</MethodType></Method></ObservedIn></ObservedInList>
+   </ClinicalAssertion>
+  </ClinicalAssertionList></ClassifiedRecord>
+ </VariationArchive>
+ <VariationArchive VariationID="11">
+  <ClassifiedRecord><ClinicalAssertionList>
+   <ClinicalAssertion ID="2">
+    <ClinVarAccession Accession="SCV11" OrgID="3" SubmitterName="OMIM"/>
+    <Classification><GermlineClassification>Pathogenic</GermlineClassification>
+     <Citation><ID Source="PubMed">20301301</ID><ID Source="BookShelf">NBK1116</ID></Citation>
+     <Citation><ID Source="PubMed">12345678</ID></Citation></Classification>
+    <ObservedInList><ObservedIn><Sample><Origin>germline</Origin><AffectedStatus>not provided</AffectedStatus></Sample>
+     <Method><MethodType>literature only</MethodType></Method></ObservedIn></ObservedInList>
+   </ClinicalAssertion>
+   <ClinicalAssertion ID="3">
+    <ClinVarAccession Accession="SCV12" OrgID="4"/>
+    <Classification><GermlineClassification>Uncertain significance</GermlineClassification>
+     <Comment>See PMID: 23456789.</Comment></Classification>
+    <ObservedInList><ObservedIn><Sample><Origin>germline</Origin><AffectedStatus>unknown</AffectedStatus></Sample>
+     <Method><MethodType>clinical testing</MethodType></Method></ObservedIn></ObservedInList>
+   </ClinicalAssertion>
+  </ClinicalAssertionList></ClassifiedRecord>
+ </VariationArchive>
+ <VariationArchive VariationID="12">
+  <ClassifiedRecord><ClinicalAssertionList>
+   <ClinicalAssertion ID="4">
+    <ClinVarAccession Accession="SCV13" OrgID="5"/>
+    <Classification><GermlineClassification>Likely pathogenic</GermlineClassification>
+     <Citation><ID Source="PubMed">25741868</ID></Citation></Classification>
+    <ObservedInList><ObservedIn><Sample><Origin>germline</Origin><AffectedStatus>yes</AffectedStatus></Sample>
+     <Method><MethodType>literature only</MethodType></Method></ObservedIn></ObservedInList>
+   </ClinicalAssertion>
+   <ClinicalAssertion ID="5">
+    <ClinVarAccession Accession="SCV14" OrgID="6"/>
+    <Classification><GermlineClassification>Pathogenic</GermlineClassification></Classification>
+    <ObservedInList><ObservedIn><Sample><Origin>germline</Origin><AffectedStatus>no</AffectedStatus></Sample>
+     <Method><MethodType>clinical testing</MethodType></Method></ObservedIn></ObservedInList>
+   </ClinicalAssertion>
+  </ClinicalAssertionList></ClassifiedRecord>
+ </VariationArchive>
+</ClinVarVariationRelease>
+"""
+
+
+def test_v115_case_table_keeps_unknown_and_cited_submissions(tmp_path):
+    records = {vid: ps4 for vid, _f, _b, _fn, ps4 in CC.iter_records(io.BytesIO(XML_V15.encode()))}
+    genedx = records["3363407"]["26957"]
+    assert genedx["kind"] == "unknown" and genedx["pmids"] == ["31715605", "22965468"]   # method citation skipped
+    assert records["11"] == {"3": {"kind": "cited", "n": 0, "pmids": ["12345678"], "scv": "SCV11"}}  # book, VUS out
+    assert records["12"]["5"]["kind"] == "cited" and "6" not in records["12"]           # unaffected out
+    xml = tmp_path / "v.xml"
+    xml.write_text(XML_V15, encoding="utf-8")
+    out = tmp_path / CC.CASES_DB_NAME
+    assert CC.build(xml, out, progress=lambda *_: None)["ps4_variants"] == 3
+    r = ref_store.SqliteReferences(tmp_path / ref_store.REFS_DB_NAME, cases_db=out, ba1_exceptions=set())
+    got = r.clinvar_affected("3363407")
+    assert got["submitters"] == 0 and got["detail"][0]["kind"] == "unknown"
+
+
+def _v115(cases, rb=None):
+    variant = missense_row(CLINVAR_VARIATION_ID="7")
+    return evaluate_variant(variant, Context(moi={"AD"}, refs=refs(clinvar_cases={"7": cases}, probands={})),
+                            rulebook=rb)
+
+
+def test_v115_ps4_counts_unknown_and_cited_but_not_general_papers():
+    unknown = {"submitters": 0, "individuals": 0,
+               "detail": [{"kind": "unknown", "n": 0, "scv": "S1", "pmids": ["31715605", "22965468"]}]}
+    r = _v115(unknown)
+    e = _ps4(r)
+    assert e["status"] == "met" and e["strength"] == "supporting"
+    assert "1 個 P/LP 提交未註明是否有症狀" in e["reason"] and "PMID 31715605, 22965468" in e["reason"]
+    general = {"submitters": 0, "individuals": 0,
+               "detail": [{"kind": "cited", "n": 0, "scv": "S2", "pmids": ["25741868"]}]}
+    assert _ps4(_v115(general))["status"] == "not_met"                       # ACMG guideline only
+    cited = {"submitters": 0, "individuals": 0,
+             "detail": [{"kind": "cited", "n": 0, "scv": "S3", "pmids": ["25741868", "12345678"]}]}
+    e = _ps4(_v115(cited))
+    assert e["status"] == "met" and "1 個 P/LP 提交引用文獻" in e["reason"] and "25741868" not in e["reason"]
+    rb = load_rulebook()
+    rb["ps4"] = dict(rb["ps4"], clinvar_count_unknown=False)
+    bare = {"submitters": 0, "individuals": 0, "detail": [{"kind": "unknown", "n": 0, "scv": "S4", "pmids": []}]}
+    assert _ps4(_v115(bare, rb))["status"] == "not_met"                      # unknown needs a paper then
+    assert met(_v115(unknown, rb), "PS4")
+    mixed = {"submitters": 1, "individuals": 3,
+             "detail": [{"kind": "affected", "n": 3, "scv": "S5", "pmids": []}] + unknown["detail"]}
+    e = _ps4(_v115(mixed))
+    assert "ClinVar 2 個提交者：1 個在受影響個案中報告（至少 3 位個案）、1 個 P/LP 提交未註明是否有症狀" in e["reason"]
+
+
+def test_v115_explain_record_marks_unknown_submission():
+    import importlib.util
+    from pathlib import Path
+    rec = CC.explain_record(io.BytesIO(XML_V15.encode()), "3363407")
+    sub = rec["submissions"][0]
+    assert sub["ps4"]["kind"] == "unknown" and sub["pmids"] == ["31715605", "22965468"]
+    spec = importlib.util.spec_from_file_location(
+        "show_clinvar_record3", Path(__file__).resolve().parents[1] / "scripts/acmg_engine/show_clinvar_record.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    text = tool.describe(rec, "3363407", CC.DEFAULT_METHODS)
+    assert "未註明是否有症狀" in text and "PMID 31715605, 22965468" in text

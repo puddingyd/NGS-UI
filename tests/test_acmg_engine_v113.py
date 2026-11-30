@@ -107,7 +107,7 @@ XML = """<ClinVarVariationRelease>
 
 
 def test_parser_and_references_schema3(tmp_path):
-    (vid, _cases, biallelic, functional), = list(CC.iter_records(io.BytesIO(XML.encode())))
+    (vid, _cases, biallelic, functional, _ps4), = list(CC.iter_records(io.BytesIO(XML.encode())))
     assert vid == "165298" and set(biallelic) == {"500031", "77", "99"}      # benign submitter dropped
     assert biallelic["500031"]["trans"] == 1 and "in trans" in biallelic["500031"]["snippet"]
     assert biallelic["500031"]["pmids"] == ["11112222"] and biallelic["77"]["trans"] == 0
