@@ -159,6 +159,8 @@ DGX 當備援時（DGM 停機），在 DGX 上就直接本機啟動二級，不�
 
 **0-4c 結果（2026-11-30）：完成。** DGX 上以 `/home/datalake_Intermediate/pipeline/NGS_UI/python3.12`（Python 3.12.16、SQLite 3.54.1）建立 `NGS_UI/venv`，離線安裝 38 個套件，30 個平台套件版本與 DGM 完全相同（其餘 8 個為測試工具）。後端測試 1500 通過、18 略過、12 失敗：10 個是 `test_disease_picks` 需要 `node`（DGX 沒有 node；平台執行時不需要 node，只有這個測試用到），另 2 個（`test_prepare_wes_prefix_reruns`、`test_secondary_findings_scope`）在其他環境同樣失敗，與主機無關。**0-4 完成。**
 
+**0-6a 檢查（2026-11-30）**：DGM `/etc/fstab` 第 18 行 `vers=3,rsize=131072,wsize=524288,hard,proto=tcp,timeo=600,retrans=2`（Raw 為 `defaults`，已協商成 4.2）；systemd 掛載單元 `home-datalake_Intermediate.mount`，沒有 autofs、沒有子掛載或以它為來源的 bind mount；當下沒有程序在用（`fuser` 只有 kernel），沒有 Nextflow／三級工作。試以 v4.2 唯讀另外掛到 `/mnt/v4test` 成功：擁有者顯示數字（1002、1003、1006）、`pipeline` inode 8179832272 相同，試掛已卸載。
+
 ### 0.4.2 二級透過 ssh 啟動的需求
 
 - DGM 服務帳號（n102968）建一把**只給這個用途**的 ssh 金鑰（無密碼），公鑰放 DGX `~/.ssh/authorized_keys`，加 `from="192.168.84.91"` 限制來源。
