@@ -167,6 +167,8 @@ DGX 當備援時（DGM 停機），在 DGX 上就直接本機啟動二級，不�
 - 「DGX2 清理」同樣透過 ssh 執行既有 guarded script。
 - DGX 當備援（DGM 停機）時，同一功能改為本機直接執行，不經 ssh。
 
+**0-5a／5b 結果（2026-11-30）**：DGM 金鑰 `~/.ssh/ngs_ui_dgx_ed25519`（ED25519，`SHA256:5pXF9JAQ…AiqU`，無密碼）。DGM 上 `dgx2` 這個名稱解析不到（沒有 `~/.ssh/config` 別名、不在 DNS），**NGS-UI 一律用 IP `10.11.33.75`**。DGM 連 DGX 的來源 IP 為 `192.168.84.91`；DGX `~/.ssh/authorized_keys` 已加入此公鑰，限制 `from="192.168.84.91"`、禁止 agent／port／X11 轉送。DGX 主機指紋 ED25519 `SHA256:USiygxCm8gk59AOK7bA7C3llyXoPgxrdeeYywux6fFI`。
+
 ## 0.5 第四輪盤點結果（2026-11-30）
 
 - **同名檔案大小全部相同**（ClinVar 20260720、兩版 dbNSFP *_with_pknn、VEP cache、LOFTEE、AnnotSV 註解等），DGX 的三級 reference 與 DGM 一致。第 0.4 節「reference 不一致」的阻擋大致解除。
