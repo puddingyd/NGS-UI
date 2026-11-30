@@ -147,6 +147,8 @@ DGX 當備援時（DGM 停機），在 DGX 上就直接本機啟動二級，不�
 
 **0-1e 驗證（2026-11-30）：通過。** DGX `id` 為 1006、家目錄 1006；DGX 在 datalake 建的 0600 檔，DGM 讀得到也刪得掉（兩台 UID 一致）；舊 1003 批次資料夾可新增／刪除檔案。0-1b 的 chmod 錯誤是指令的 `-o` 優先順序寫錯，使檔案分支對所有擁有者的檔案都試著 chmod；非擁有者的 chmod 一律被拒（`Operation not permitted`），所以實際只改到 1003 的檔案，沒有副作用（出錯的兩個檔擁有者是 1004，本來就群組可寫）。**0-1 完成。**
 
+**0-2 結果（2026-11-30）：完成。** DGX `/etc/fstab` 已備份（`/etc/fstab.bak-20261130-100829`）並加入兩行 bind mount（`nofail`、`x-systemd.requires-mounts-for`），`findmnt --verify` 無錯誤，已掛上。DGX 的 `/home/datalake_Intermediate/pipeline`（inode 8179832272）與 `/home/datalake_Raw/Novaseq`（inode 7893029563）與 DGM 同路徑 inode 相同。DGX `/etc/fstab` 另有一行既有的 `/mnt/storage`（`/ifs/dgx2-3463-AIFS`，NFS v3），與本案無關。
+
 ### 0.4.2 二級透過 ssh 啟動的需求
 
 - DGM 服務帳號（n102968）建一把**只給這個用途**的 ssh 金鑰（無密碼），公鑰放 DGX `~/.ssh/authorized_keys`，加 `from="192.168.84.91"` 限制來源。
