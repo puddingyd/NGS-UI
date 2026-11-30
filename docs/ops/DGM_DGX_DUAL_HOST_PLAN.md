@@ -149,6 +149,8 @@ DGX 當備援時（DGM 停機），在 DGX 上就直接本機啟動二級，不�
 
 **0-2 結果（2026-11-30）：完成。** DGX `/etc/fstab` 已備份（`/etc/fstab.bak-20261130-100829`）並加入兩行 bind mount（`nofail`、`x-systemd.requires-mounts-for`），`findmnt --verify` 無錯誤，已掛上。DGX 的 `/home/datalake_Intermediate/pipeline`（inode 8179832272）與 `/home/datalake_Raw/Novaseq`（inode 7893029563）與 DGM 同路徑 inode 相同。DGX `/etc/fstab` 另有一行既有的 `/mnt/storage`（`/ifs/dgx2-3463-AIFS`，NFS v3），與本案無關。
 
+**0-3b 結果（2026-11-30）**：以 n101569（兩台皆 uid 1002）預覽 DGX 版三級程式改動，只有預期兩處（`nextflow_tertiary.config` 加 `pangolin_cache_db = "/raid/DGM/pangolin_cache/pangolin_scores.sqlite"`；`modules/snv_annotation.nf` 的 PANGOLIN_SCORE 換成快取版，含移除 `params.containsKey`）。DGM 快取（148,767 筆）以 SQLite 備份快照到 `reference/hg38/tertiary/pangolin/cache_seed_from_dgm.sqlite`。Somatic reference 7 檔（3.2G）已複製到 `/datalake_Intermediate/pipeline/reference/hg38/tertiary/somatic/`。兩台 `gencode.v47.annotation.db`（446,103,552）與 `Homo_sapiens_assembly38.fasta`（3,249,912,778）大小相同，DGM 快取的分區在 DGX 可直接沿用（另需 dgx profile 的 `pangolin_sif` 與 DGM 相同）。gnomAD genome VCF 確認未被三級使用，DGX 不需要。
+
 ### 0.4.2 二級透過 ssh 啟動的需求
 
 - DGM 服務帳號（n102968）建一把**只給這個用途**的 ssh 金鑰（無密碼），公鑰放 DGX `~/.ssh/authorized_keys`，加 `from="192.168.84.91"` 限制來源。
