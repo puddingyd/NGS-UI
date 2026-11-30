@@ -1,0 +1,357 @@
+# NGS-UI 搬到 datalake、DGM／DGX 雙主機啟動：規劃與可行性評估
+
+**狀態：規劃稿（2026-11-30），尚未實作任何程式或搬移。**
+
+目標：
+
+1. 程式與資料從 `/home/n102968/NGS_UI/` 搬到共用的 `datalake_Intermediate/pipeline/NGS_UI/`
+   （DGM 看到的是 `/home/datalake_Intermediate/pipeline/NGS_UI/`，DGX 看到的是
+   `/datalake_Intermediate/pipeline/NGS_UI/`）。
+2. DGM 與 DGX 都能從同一份 repo 啟動 NGS-UI，讀同一份個案與判讀資料。
+3. 啟動時指定主機（`dgm`／`dgx`），平台依主機切換功能：三級用對應的 Nextflow profile、
+   DGX 關掉所有需要對外網路的功能、二級在 DGX 上直接啟動。
+
+---
+
+## 0. 結論
+
+可行，但成敗取決於三件事，建議先確認再動手：
+
+| # | 關鍵問題 | 為什麼重要 |
+|---|---|---|
+| 1 | **兩台主機能不能看到相同的絕對路徑** | 平台在很多地方把絕對路徑寫進檔案：個案的 `pipeline_source.json`、review TSV 的 manifest 簽章、檔案清單 SQLite、job state、PRS／Somatic 設定。路徑一不同，DGX 開 DGM 做過的個案會把 review TSV 當成過期而整份重建（WGS 一例數分鐘），兩台交替開還會來回重建；以 DGM 路徑找來源 VCF／BAM 也會找不到。 |
+| 2 | **兩台是否同時跑 NGS-UI** | 目前程式假設只有一台主機：job 的 PID 檢查、取消（`killpg`）、SQLite WAL、Nextflow 快取鎖都沒有考慮另一台。只要不同時跑，問題少很多。 |
+| 3 | **datalake 是什麼檔案系統（NFS v3／v4、GPFS、Lustre…）** | SQLite（尤其 WAL 模式）與 `flock` 在網路檔案系統上的行為不同；大型隨機讀取的資料庫（GeneBe 44 GB SQLite、院內 AF）放在網路儲存上可能明顯變慢。 |
+
+建議路線（每一步都可回到上一步）：
+
+1. **階段 1**：複製到 datalake，**仍只在 DGM 跑**，驗證效能、鎖與簽章不重建。
+2. **階段 2**：DGX 能啟動，但**兩台不同時跑**（一台當備援，或 DGX 只在 DGM 停機時用）。
+3. **階段 3**：補齊雙主機同時運作所需的程式修改後，兩台同時跑。
+4. **階段 4**：DGX 上直接跑三級（`-profile dgx`）與二級（不再複製程式／貼指令）。
+
+---
+
+## 1. 現況盤點（從 repo 與說明文件找到的路徑）
+
+### 1.1 兩台主機的路徑對照
+
+| 內容 | DGM | DGX | 來源 |
+|---|---|---|---|
+| datalake Intermediate | `/home/datalake_Intermediate` | `/datalake_Intermediate` | `secondary_analysis.py:302-308` |
+| datalake Raw | `/home/datalake_Raw` | `/datalake_Raw/datalake_Raw` | `config.SECONDARY_DGX_RAW_ROOT` |
+| Reanalysis FASTQ | `/datalake_Raw/Other/Reanalysis`（DGM 也有此路徑？需確認） | 同 | `config.SECONDARY_WES_FASTQ_ROOTS` |
+| 三級輸出（個案） | `/home/datalake_Intermediate/pipeline/tertiary_output` | `/datalake_Intermediate/pipeline/tertiary_output` | `config.PIPELINE_OUT_ROOT` |
+| 二級輸出 | `/home/datalake_Intermediate/pipeline/nextflow_output` | `/datalake_Intermediate/pipeline/nextflow_output` | `config.SECONDARY_*` |
+| 容器 SIF | `/home/datalake_Intermediate/pipeline/nextflow_containers`（優先）、`/home/pipeline/nextflow_containers`（fallback） | `/datalake_Intermediate/pipeline/nextflow_containers` | `dragen_cnv_rescue.py`、`pgx_reannotation.py`、`run_automap_roh.sh` |
+| 三級 Nextflow 程式 | `/home/pipeline/tertiary_code`（本機磁碟） | `/datalake_Intermediate/pipeline/tertiary_code` | `DGM_DGX_tertiary_pipeline_guide_v3_6.md` 第 54–57 行 |
+| 三級 profile | `dgm` | `dgx`（含 GPU lock，與二級搶卡） | 同上 |
+| 二級／三級環境腳本 | `/home/pipeline/pipeline_code/NGS2ndAnalysis_env.sh`（三級 worker 預設） | `/datalake_Intermediate/pipeline/pipeline_code/NGS2ndAnalysis_env.sh` | `dragen_run.py:1972`、`config.SECONDARY_DGX_ENV_SCRIPT` |
+| hg38 reference | `/home/pipeline/reference/hg38`（本機磁碟） | **未知**（說明文件只寫「與二級共用 reference」） | `igv.py:53`、`mitomap_mito.py:43`、`annotate_spliceai.py:27` |
+| Pangolin 快取 | `/home/pipeline/reference/hg38/tertiary/pangolin/cache/pangolin_scores.sqlite` | 未部署 | AGENTS.md §7 |
+| Nextflow work（三級） | `~/NGS_UI/nf_work` ← bind mount 自 `/scratch/n102968/nf_work`（NVMe） | 無；二級用 `/raid/DGM/work` | `TERTIARY_SCRATCH_MIGRATION.md` |
+| NGS_UI_HOME | `/home/n102968/NGS_UI`（本機） | 無 | `config.py` |
+| 服務 | systemd `ngs-ui.service`（`KillMode=process`）＋ 5 個 timer | 無 | `deploy/systemd/` |
+
+### 1.2 目前 NGS_UI_HOME 底下的東西（搬移的對象）
+
+| 子目錄 | 內容 | 大小／特性 | 雙主機時應該 |
+|---|---|---|---|
+| `NGS-UI/` | git repo | 小 | 共用（DGM `git pull`，DGX 直接用） |
+| `data/` | `users.db`、`manual_acmg.sqlite`（WAL）、`jobs/`、各種索引、`categories.json`、`session_secret`、`prs_config.json` | 小～中，**有 SQLite 與鎖** | 共用，但需處理 SQLite／鎖（第 5 節） |
+| `patient_phenotype/`、`patient_documents/`（SQLite WAL）、`patient_list/`、`OMIM/`、`report/` | 判讀相關資料 | 小～中 | 共用 |
+| `phenotype_data/` | hp.obo、HPO 知識庫快照、gene_disease | 數 GB | 共用 |
+| `biotools/` | GeneBe 主 DB＋44 GB SQLite cache、GPN-MSA、GPN-Star（V/M 約 110 GB）、LitVar2、ClinVar latest、院內 AF、acmg_refs、Exomiser／LIRICAL、PRS 模型、`cds_combined.bed` | **最大，部分為隨機讀取** | 見第 3 節（共用或同路徑各自一份） |
+| `nf_work/` | 三級 Nextflow cache、PRS work | 很大、寫入頻繁 | **各主機自己的本機磁碟，不共用** |
+| `secrets.env` | GeneBe API 帳密等 | 小 | 共用（DGX 不會用到 GeneBe API） |
+
+---
+
+## 2. 核心設計：讓兩台看到相同的路徑
+
+### 方案 A（建議）：在 DGX 上用 bind mount 補出 DGM 的路徑
+
+在 DGX 上（需要 root，寫進 `/etc/fstab`，與 DGM 上 `nf_work` 的做法相同）：
+
+```
+/datalake_Intermediate        → /home/datalake_Intermediate   (bind)
+/datalake_Raw/datalake_Raw    → /home/datalake_Raw            (bind)
+```
+
+之後 DGX 上的 NGS-UI 一律從 `/home/datalake_Intermediate/pipeline/NGS_UI/NGS-UI` 啟動，
+`NGS_UI_HOME=/home/datalake_Intermediate/pipeline/NGS_UI`。
+
+好處：
+
+- 既有個案裡所有 `/home/datalake_*` 路徑（`pipeline_source.json`、PRS、檔案清單、job state）在 DGX 直接可用，**不用改寫舊資料**。
+- review TSV manifest 的路徑簽章兩台相同，不會互相觸發重建。
+- 平台裡大部分 `/home/datalake_*` 預設值不用改。
+- 用 bind mount 而不是 symlink：程式多處 `Path.resolve()`，symlink 會被解析成 `/datalake_*`，路徑又不一致了。
+
+仍然要處理的：`/home/pipeline/...`（reference、tertiary_code、本機容器）兩台內容與位置不同，
+**不建議**在 DGX 上假造 `/home/pipeline`，改用「主機設定檔」指定（第 4 節）。
+
+### 方案 B（DGX 沒有 root 時）：程式內加路徑轉換層
+
+- 新增 `services/host_paths.py`：`localize(path)` 依主機把 `/home/datalake_Intermediate` ↔ `/datalake_Intermediate`、`/home/datalake_Raw` ↔ `/datalake_Raw/datalake_Raw` 互換（完整路徑元件比對；`cleanup_secondary_duplicates.py` 已有雙向對應的前例）。
+- 所有「讀取既有檔案裡的路徑」的地方都要經過它：`pipeline_source.json`（`roh.py`、`pgx_concordance.py`、`sample_loader.py`、`unregistered_samples.py`、`snv_zygosity.py`）、PRS gVCF／run 路徑、檔案清單、IGV、job state。
+- 簽章：review TSV manifest 的 `overlay.path`、`candidate_bed.path`、GPN 資料庫 `path` 必須在比對前正規化成同一種寫法（或比對時忽略路徑、只比大小／mtime／hash），否則兩台互相重建。
+- 每主機各自的索引檔（`data/hosts/{dgm,dgx}/pipeline_vcf_index.json` 等），或索引一律存正規化路徑。
+
+方案 B 改動範圍大、容易漏，漏一處就是「DGX 上某功能讀不到檔」。**能拿到 DGX root 就用方案 A。**
+
+---
+
+## 3. 新目錄規劃
+
+```
+datalake_Intermediate/pipeline/NGS_UI/        ← NGS_UI_HOME（兩台共用）
+├── NGS-UI/                                   ← repo（DGM git pull；DGX 不需網路）
+├── data/  patient_phenotype/  patient_documents/  patient_list/
+├── OMIM/  report/  phenotype_data/  vcf/  secrets.env
+├── biotools/                                 ← 見下方選項
+├── venv-dgm/  venv-dgx/                      ← 各主機的 Python 環境（第 8 節）
+└── hosts/
+    ├── dgm.env                               ← DGM 主機設定（第 4 節）
+    └── dgx.env                               ← DGX 主機設定
+```
+
+**各主機本機（不放 datalake）**：
+
+- 三級 Nextflow work／cache（`NGS_UI_TERTIARY_NF_WORK_ROOT`）：DGM 沿用 `/scratch/n102968/nf_work`（目前 bind 在 `~/NGS_UI/nf_work`，搬家後改用 env 直接指向）；DGX 用 `/raid/DGM/ngs_ui_nf_work` 之類的本機 RAID。Nextflow 的 LevelDB 快取不能放網路檔案系統給兩台同時用，`-resume` 也以輸入檔的絕對路徑計 hash，兩台本來就無法共用快取。
+- PRS work（`NGS_UI_PRS_WORK_ROOT`，預設跟著上面走）。
+- Redis（Exomiser/LIRICAL 佇列）。
+
+**biotools 兩個選項**：
+
+| 選項 | 做法 | 優點 | 缺點 |
+|---|---|---|---|
+| B1 共用 | 放 datalake，兩台讀同一份 | 只有一份、更新（ClinVar／LitVar2／HPO）DGX 自動拿到；簽章一致 | GeneBe 44 GB SQLite、院內 AF 的大量查詢走網路，後處理可能變慢（之前本機隨機讀就曾一批 10 小時）。**先量測再決定** |
+| B2 同路徑各一份 | 兩台都把本機磁碟上的 biotools 掛在**同一個路徑**（例如 `/opt/ngs_biotools`），DGM 更新後 `rsync -a`（保留 mtime）到 DGX | 本機速度 | 要維護同步；只要大小／mtime 不同，review 簽章就不同，DGX 開個案會重建 GPN 欄位 |
+
+建議先用 B1，在階段 1 量一次 WES／WGS 後處理時間；太慢再只把 GeneBe SQLite 與院內 AF 改成 B2。
+
+---
+
+## 4. 主機設定：`NGS_UI_HOST=dgm|dgx`
+
+新增一個主機設定（例如 `config.HOST_ROLE`，env `NGS_UI_HOST`，必填，缺值拒絕啟動，避免猜錯）。
+各主機的 systemd unit／啟動腳本載入 `hosts/{host}.env`，把主機相關路徑全部集中在這裡：
+
+```
+# hosts/dgx.env（示意，路徑需實地確認）
+NGS_UI_HOST=dgx
+NGS_UI_HOME=/home/datalake_Intermediate/pipeline/NGS_UI
+NGS_UI_TERTIARY_NF_WORK_ROOT=/raid/DGM/ngs_ui_nf_work
+NGS_UI_TERTIARY_CONFIG=/datalake_Intermediate/pipeline/tertiary_code/nextflow_tertiary.config
+NGS_UI_TERTIARY_MAIN=/datalake_Intermediate/pipeline/tertiary_code/main_tertiary.nf      # 新增
+NGS_UI_TERTIARY_PROFILE=dgx                                                              # 新增
+NGS_UI_TERTIARY_ENV_SCRIPT=/datalake_Intermediate/pipeline/pipeline_code/NGS2ndAnalysis_env.sh
+NGS_UI_REF_DIR=/datalake_Intermediate/pipeline/reference/hg38                           # 新增，統一取代各處 /home/pipeline/reference/hg38
+NGS_UI_IGV_REF_DIR=${NGS_UI_REF_DIR}
+NGS_UI_CONTAINER_DIR=/datalake_Intermediate/pipeline/nextflow_containers                # 新增
+NGS_UI_GENEBE_API_ENABLED=false                                                         # 已存在
+NGS_UI_INTERNET=false                                                                   # 新增，關掉所有下載／外部 API
+NGS_UI_CDS_CANDIDATE_BED=/home/datalake_Intermediate/pipeline/NGS_UI/biotools/cds_combined.bed
+TABIX_BIN=...  BCFTOOLS_BIN=...  JAVA_BIN=...                                           # 兩台都寫絕對路徑
+```
+
+### 4.1 依主機切換的功能
+
+| 功能 | DGM | DGX | 說明 |
+|---|---|---|---|
+| 開個案、判讀、匯出報告、個案清單 | ✅ | ✅ | |
+| 三級分析 | `-profile dgm`、`/home/pipeline/tertiary_code` | `-profile dgx`、`/datalake_Intermediate/pipeline/tertiary_code` | 第 6 節 |
+| GeneBe live API | ✅ | ❌（只查本機 DB＋API cache） | `NGS_UI_GENEBE_API_ENABLED=false` 已有 |
+| ClinVar 每週、LitVar2 每月、HPO 更新、ClinVar 病例表、ACMG 參考表、VCEP 規格、Orphanet／MONDO、PRS 準備下載 | ✅ | ❌（按鈕停用並說明「請在 DGM 執行」） | biotools 共用時 DGX 直接用到更新結果 |
+| 二級分析 | 產生指令，貼到 DGX（現況） | **直接啟動**、直接清 work | 第 7 節 |
+| EMR／GC 紀錄 | ✅ | 需測試 DGX 能否連 HIS／APIM | 連不到就 `NGS_UI_EMR_CLIENT_ID` 留空 |
+| Exomiser／LIRICAL | ✅ | 需 DGX 有 java＋Redis | |
+| Somatic | `NGS_UI_SOMATIC_CONFIG` 各主機一份 | 同 | 工具路徑不同 |
+| PRS | `data/prs_config.json` 有 DGM 絕對路徑 | 需主機別設定或方案 A | |
+| systemd timer | 檔案清單／VCF／FASTQ 索引、ClinVar、LitVar2 | **都不跑** | 避免重複；更新只在 DGM |
+| 瀏覽器端外部資源（igv.js、jsPDF、Fuse.js 從 jsDelivr 載入） | 不受影響 | 不受影響 | 由使用者電腦下載，不是伺服器；只要使用者電腦能上網 |
+
+前端：`/api/options`（或新的 `/api/host`）回傳主機與可用功能，標題列顯示目前主機（例如「DGX」小標籤），
+停用的按鈕顯示原因。
+
+---
+
+## 5. 兩台同時運作要處理的問題
+
+若只採「同一時間只有一台在跑」（階段 2），本節只有 5.1、5.4 必做。
+
+### 5.1 SQLite 放在網路檔案系統
+
+- `manual_acmg.sqlite`、`patient_documents/documents.sqlite`、WES 出現次數表使用 **WAL 模式**。SQLite 官方說明 WAL 不能用在網路檔案系統（需要共享記憶體），即使只有一台主機寫，放到 NFS 上也有損壞風險。
+- 建議：搬到 datalake 前，把這幾個改成 `journal_mode=DELETE`（加一個「共用儲存」設定），並在階段 1 用兩台同時寫的壓力測試確認鎖有效。
+- `users.db`、`omim.sqlite`、`file_index` 等 rollback journal 模式依賴 POSIX 鎖；NFSv4 一般可用，NFSv3 要看 lockd。**先確認檔案系統類型。**
+
+### 5.2 job 的 PID 檢查與取消（兩台同時跑時最危險）
+
+- `dragen_jobs._pid_alive()`、`litvar2_jobs`、`hpo_update`、`prs_jobs`、`somatic`、`nextflow_work` 都用 `os.kill(pid, 0)` 判斷 worker 是否還活著。DGX 讀到 DGM 的 running job，本機查不到那個 PID，會把它**標成 failed**。
+- 取消用 `os.killpg(pid)`：在另一台按「終止」會對**本機剛好同號的無關程序**送 SIGTERM。
+- 修改：job state 記 `host`；只有本機的 job 才做 PID 檢查與取消，另一台的 job 只顯示狀態（必要時加 heartbeat 判斷是否失聯），取消按鈕提示「請到 DGM／DGX 操作」或改用跨主機取消檔。
+
+### 5.3 鎖
+
+- 個案鎖（`.sample_locks`）兩台**應該共用**：避免同一個案同時在兩台跑三級。依賴 `flock` 跨主機生效，需測試。
+- Nextflow 快取鎖（`.nextflow_locks/{dragen,nckuh}.lock`）放在共用的 `data/jobs/tertiary/`，兩台會互相等待，但兩台的快取其實是分開的。改成 `{host}-{mode}.lock`。
+- Nextflow work 清理（`nextflow_work.py`）只看得到本機程序；work 分開放本機後各清各的即可。
+
+### 5.4 一定會碰到的：路徑簽章
+
+- review TSV manifest 記錄 overlay、candidate BED、GPN 資料庫的路徑與 tabix／Polars 版本。兩台只要路徑、`tabix` 位置或 Polars 版本不同，開同一個案就會重建（WGS 數分鐘）且來回重建。
+- 方案 A＋兩台都用絕對路徑的 `TABIX_BIN`＋相同 Polars 版本即可避免。
+- 另外 `snv_review.DEFAULT_CANDIDATE_BED = Path.home()/"NGS_UI"/"biotools"/"cds_combined.bed"` 是用**服務帳號的 home**，不是 `NGS_UI_HOME`：搬家後在 DGM 仍指向舊位置，在 DGX 會找不到。需改成從 `BIOTOOLS_DIR` 推導（或兩台都設 `NGS_UI_CDS_CANDIDATE_BED`）。
+
+### 5.5 其他
+
+- 記憶體內快取多半以檔案 mtime／簽章判斷是否過期，另一台寫入後可感知；個案清單總表、未登錄個案索引已有檔案鎖與原子替換。階段 3 前逐一確認。
+- 兩台的 `n102968` UID／GID 必須相同（或 NFSv4 idmap 正確），群組 `dgm_nckuh`、`umask 0002`，否則一台寫的檔另一台改不動。
+- `session_secret` 共用，兩台的登入 cookie 格式相同（但網址不同，仍需分別登入）。
+
+---
+
+## 6. DGX 上跑三級
+
+程式需參數化的地方：
+
+| 位置 | 現況 | 改法 |
+|---|---|---|
+| `dragen_run.py:1950` | `main_tertiary.nf` 寫死 `/home/pipeline/tertiary_code/` | `NGS_UI_TERTIARY_MAIN` |
+| `dragen_run.py:1951` | `-profile dgm` 寫死 | `NGS_UI_TERTIARY_PROFILE` |
+| `dragen_run.py:65`、`:1972` | config、env script 預設 DGM 路徑 | 主機設定檔 |
+| `tertiary_workspace.py:116` | 只覆寫 `profiles { dgm {...} }` 的暫存／快取路徑 | 依 profile 名稱產生（`dgx` profile 的 cacheDir／tmp 設定不能蓋掉 NGS-UI 的 job 專用目錄） |
+| 後處理 | `annotate_spliceai.py:27-28`（reference、VEP SIF）、`mitomap_mito.py:43`、`inhouse_af_mito.py:33`、`dragen_cnv_rescue.py:276-288`、`pgx_reannotation.py:307` 預設 `/home/pipeline/...` | 統一讀 `NGS_UI_REF_DIR`／`NGS_UI_CONTAINER_DIR` |
+| `run_automap_roh.sh:25,29` | `--bind /home`、以 `/home/*` 判斷是否需額外 bind | 方案 A 下仍可運作；方案 B 要改成依實際路徑 bind |
+| GeneBe | live API | DGX 設 `NGS_UI_GENEBE_API_ENABLED=false`；未命中的點位在 DGX 處理的個案會缺 GeneBe 分類，之後可在 DGM 對該個案補跑 GeneBe（需提供補跑指令） |
+| 輸入路徑 | 三級 modal 的 DRAGEN／in-house VCF 搜尋根目錄 | 方案 A 下不變；方案 B 要依主機換根目錄 |
+
+Nextflow pipeline 本身（不在 NGS-UI repo）要先確認：
+
+- DGX 的 `/datalake_Intermediate/pipeline/tertiary_code` 與 DGM 的 `/home/pipeline/tertiary_code` 是**同一版**（v3.8，82 欄）；兩份是分開維護的，版本不同會產生不同欄位，或觸發「舊 81 欄」的嚴格檢查失敗。
+- DGM 已部署的修改：Pangolin 跨個案快取（`docs/ops/pangolin_cache/`，`PANGOLIN_SCORE.nf` 與快取 DB）、VEP 記憶體宣告（只加在 `dgm` profile）。DGX 版要另外部署；Pangolin 快取可考慮放 datalake 兩台共用（SQLite，僅 Nextflow task 內短時間寫入，仍要考慮 5.1 的鎖問題）。
+- DGX 跑 dbNSFP 5.3a（Research-only `--academic_dbnsfp`）、SpliceAI score VCF、VEP cache 等 reference 是否齊全。
+- 第一次在 DGX 跑同一批個案時，Nextflow 快取不在 DGX 上，所有 task 都會重算（之後就正常 `-resume`）。
+- 進度條的時間估計檔 `_timing_profile.json` 以 `pipeline_type:seq_type` 為 key；DGX 速度不同，key 加上主機名稱較準。
+
+---
+
+## 7. DGX 上直接跑二級
+
+現況：DGM 上的 NGS-UI 寫 samplesheet 到 staging，產生一段 shell（含內嵌的 `nextflow_work.py` guard、QC 腳本需先複製到 `${PIPELINE_CODE}/scripts/`），使用者貼到 DGX 的 tmux 執行；清理也是產生指令貼上。
+
+在 DGX 上啟動 NGS-UI 時：
+
+- 「建立 samplesheet」後多一個「直接啟動」：以服務帳號開 detached tmux session（沿用 `_launch_command()` 產生的同一段 shell，`ngs2_{batch}`），進度與 Log 可從 `${OUT_DIR}/nextflow.log`、`pipeline_info/` 讀。
+- QC 腳本與 guard 直接用 repo 內的 `scripts/secondary_qc_report.py`、`backend/app/services/nextflow_work.py`，不用再複製到 `${PIPELINE_CODE}` 或 `/tmp`。
+- 「DGX2 清理」直接執行（目前是產生指令），沿用同一個 guard 與 admission lock。
+- `scripts/inhouse_af/sync_to_dgx.sh` 這類「把程式複製到 DGX」的流程可以退役（repo 已在 datalake）。
+- 在 DGM 啟動時維持現在的「產生指令」行為。
+- 注意 DGX 上服務帳號要能使用 GPU lock（`/tmp/nxf_gpu_locks/`）、`dgm_nckuh` 群組與 `/raid/DGM/work` 權限；`NGS2ndAnalysis_env.sh` 會清掉殘留 GPU lock，NGS-UI 啟動多個批次時要避免互相清掉正在用的 lock（需讀該腳本確認）。
+
+---
+
+## 8. DGX 的執行環境（沒有網路）
+
+| 項目 | 做法 |
+|---|---|
+| Python | 先查 DGX 的 Python 版本（需 ≥3.10）。在 DGM 用 `pip download -r backend/requirements.txt --only-binary=:all: --platform manylinux2014_x86_64 --python-version 3.X -d wheelhouse` 下載 wheel，到 DGX `python3 -m venv venv-dgx && venv-dgx/bin/pip install --no-index --find-links wheelhouse -r requirements.txt`。兩台盡量同一個 Python 次版本與套件版本（Polars 版本會進簽章）。 |
+| 外部程式 | `nextflow`、`apptainer` DGX 已有；需確認 `bcftools`、`tabix`、`bgzip`、`pigz`、`java`（Exomiser／LIRICAL）、`tmux`、`redis-server`、GNU `stat`、`awk`。缺的用既有容器（例如 `bcftools_1.23.1.sif`）或從 DGM 帶靜態檔。 |
+| 服務管理 | 有 root：比照 DGM 建 `ngs-ui.service`（`KillMode=process`，`EnvironmentFile=.../hosts/dgx.env`，`RequiresMountsFor=` 兩個 bind mount 與本機 nf_work）。沒有 root：用 tmux／`nohup` 啟動腳本（重開機需手動重啟）。 |
+| 連線 | 確認使用者電腦能連到 DGX（10.11.33.75）的 8765 port（防火牆）。DGX 對內網的 HIS／EMR 是否可連要實測。 |
+| 更新程式 | DGM 上 `git pull`，兩台各自重啟服務。注意：DGM pull 之後，DGX 上正在跑的服務仍是舊程式，**兩台要一起重啟**，避免新舊版同時寫同一份資料。 |
+
+---
+
+## 9. 搬移步驟（建議順序）
+
+### 階段 0：盤點（唯讀，兩台都跑）
+
+在兩台各貼一次第 11 節的盤點指令，把輸出貼回來，用來決定方案 A／B、biotools 放哪、缺哪些工具。
+
+### 階段 1：複製到 datalake，仍只在 DGM 跑
+
+1. 先完成程式修改的「搬家必需」部分（第 10 節 P0）。
+2. 確認沒有執行中的三級／二級／PRS／Somatic／LitVar2 工作，停 `ngs-ui.service` 與所有 timer。
+3. `rsync -aHAX --info=progress2 /home/n102968/NGS_UI/ /home/datalake_Intermediate/pipeline/NGS_UI/`（**不含** `nf_work/`；`nf_work` 是 bind mount，另外以 env 指向 `/scratch/n102968/nf_work`）。SQLite 一定要在服務停止時複製。
+4. 比對檔案數與總大小；SQLite 跑 `PRAGMA integrity_check`。
+5. 修改 DGM 的 systemd unit 與 5 個 timer（`deploy/systemd/*.service` 目前寫死 `/home/n102968/NGS_UI`）改指新路徑，`EnvironmentFile=hosts/dgm.env`，啟動。
+6. **舊目錄保留不動、不再寫入**，當作回退點（回退＝把 unit 改回舊路徑；之後在新位置做的判讀不會出現在舊目錄，回退前要評估）。
+7. 驗證：開數個 WES／WGS 個案，確認 Log 裡沒有 `snv_review.rebuild_start`（或只有預期的一次）；登入、判讀儲存、匯出 DOCX、Documents 上傳、manual ACMG 儲存；跑一批 WES 三級量後處理時間與搬家前比較。
+
+注意：搬家會改變 `NGS_UI_HOME` 底下所有檔案的路徑，review manifest 裡記錄的 overlay（在 tertiary_output，不受影響）以外的路徑若有變（candidate BED、GPN DB），**所有個案第一次開都會重建一次**。可以在搬家後離峰批次預熱，或寫一次性工具把 manifest 的舊路徑改寫成新路徑（只在內容確定相同時）。
+
+### 階段 2：DGX 可啟動（兩台不同時跑）
+
+1. DGX 設 bind mount（方案 A）、建 venv、主機設定檔、Redis。
+2. 停 DGM 服務 → 啟 DGX 服務 → 驗證開個案（不應重建）、判讀、匯出、IGV（BAM 與 reference 路徑）、Documents。
+3. DGX 上試跑一例三級（`-profile dgx`），比對輸出與 DGM 跑同一例的結果（03 TSV 逐欄、08 overlay）。
+
+### 階段 3：同時運作
+
+完成第 10 節 P2 後，先只讓 DGX 做「唯讀瀏覽＋三級」，判讀仍以 DGM 為主，觀察一段時間再全面開放。
+
+### 階段 4：二級直接啟動
+
+完成第 7 節的修改，DGX 上的二級改為直接啟動；DGM 保留產生指令。
+
+---
+
+## 10. 程式修改清單（尚未實作）
+
+**P0：搬到 datalake 就需要（只在 DGM 跑也需要）**
+
+- `snv_review.DEFAULT_CANDIDATE_BED` 改由 `BIOTOOLS_DIR` 推導。
+- `deploy/systemd/*.service` 改用 `EnvironmentFile`，不寫死 `/home/n102968/NGS_UI`；安裝腳本跟著改。
+- WAL 模式的 SQLite（`manual_acmg.py:406`、`patient_documents.py:180`、`acmg_engine/recurrence.py:77`）在共用儲存上改 `DELETE`。
+- `NGS_UI_TERTIARY_NF_WORK_ROOT` 明確設定（不要再依賴 `NGS_UI_HOME/nf_work`）。
+- 前端刪除確認文字 `app.js:14759` 寫死的路徑改由後端提供。
+
+**P1：DGX 能啟動與跑三級**
+
+- 新增 `NGS_UI_HOST`（必填）與 `/api/host`；前端顯示主機、停用無網路功能。
+- 三級：`NGS_UI_TERTIARY_MAIN`、`NGS_UI_TERTIARY_PROFILE`；`tertiary_workspace.nextflow_config()` 依 profile 覆寫。
+- `NGS_UI_REF_DIR`、`NGS_UI_CONTAINER_DIR` 取代各處 `/home/pipeline/reference/hg38`、`/home/pipeline/nextflow_containers`（IGV、mitomap、in-house AF mito、SpliceAI、AnnotSV rescue、PGx 重新註解、AutoMap）。
+- `NGS_UI_INTERNET=false` 時：GeneBe API、ClinVar／LitVar2／HPO 更新、各種下載腳本拒絕執行並說明。
+- 只採方案 B 時：`host_paths.localize()` 與所有讀取已存路徑的位置、簽章正規化、主機別索引。
+
+**P2：兩台同時跑**
+
+- job state 加 `host`；PID 檢查與取消只對本機 job（`dragen_jobs`、`litvar2_jobs`、`hpo_update`、`prs_jobs`、`somatic`、`nextflow_work`、`pgx_reannotation`）。
+- Nextflow 快取鎖改主機別；`_timing_profile.json` key 加主機。
+- timer 只在 DGM 安裝；檔案清單索引只由一台建。
+- 跨主機鎖測試工具（兩台同時對同一檔取 `flock`／SQLite 寫入）。
+
+**P3：DGX 直接跑二級**
+
+- 二級「直接啟動」與「直接清理」（只在 `NGS_UI_HOST=dgx` 顯示）；QC 腳本、guard 直接從 repo 執行。
+
+---
+
+## 11. 待確認事項與盤點指令
+
+請使用者確認：
+
+1. DGX 能否取得 root（決定方案 A／B、能否用 systemd）。
+2. 兩台要不要同時跑 NGS-UI，還是一台備援即可。
+3. 使用者電腦能否連 DGX 的 8765 port；DGX 能否連 HIS／EMR。
+4. DGX 的 hg38 reference、VEP cache、dbNSFP、SpliceAI score VCF 位置；DGX 版 `tertiary_code` 是否與 DGM 同版。
+5. biotools 先共用（B1）還是同路徑各一份（B2）。
+
+兩台各執行一次（唯讀、不寫任何檔案），把輸出貼回來：
+
+```bash
+echo "== host"; hostname; id; umask
+echo "== mounts"; df -hT /home/datalake_Intermediate /datalake_Intermediate /home/datalake_Raw /datalake_Raw 2>&1; mount | grep -i datalake
+echo "== same files?"; ls -lid /home/datalake_Intermediate/pipeline /datalake_Intermediate/pipeline 2>&1
+echo "== pipeline dirs"; ls -ld /home/pipeline/{reference,tertiary_code,nextflow_containers,pipeline_code} /datalake_Intermediate/pipeline/{reference,tertiary_code,nextflow_containers,pipeline_code} 2>&1
+echo "== tertiary code version"; for d in /home/pipeline/tertiary_code /datalake_Intermediate/pipeline/tertiary_code; do [ -f "$d/main_tertiary.nf" ] && { echo "$d"; md5sum "$d/main_tertiary.nf" "$d/nextflow_tertiary.config"; grep -n "^\s*\(dgm\|dgx\)\s*{" "$d/nextflow_tertiary.config"; }; done
+echo "== tools"; for t in python3 nextflow apptainer singularity bcftools tabix bgzip pigz java tmux redis-server rsync; do printf '%-14s %s\n' "$t" "$(command -v $t || echo MISSING)"; done
+python3 --version; python3 -c "import polars, fastapi; print('polars', polars.__version__, 'fastapi', fastapi.__version__)" 2>&1
+echo "== disk for local work"; df -h /scratch /raid 2>&1
+echo "== NGS_UI size (DGM only)"; du -sh /home/n102968/NGS_UI/* 2>/dev/null | sort -h | tail -20
+```
+
+（`/home/n102968/NGS_UI/nf_work` 是 bind mount，`du` 會把 NVMe 上的大小也算進去，屬正常。）
