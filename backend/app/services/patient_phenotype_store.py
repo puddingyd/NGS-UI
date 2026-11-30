@@ -24,6 +24,13 @@ MAX_CONTENT_BYTES = 64 * 1024
 _WRITE_LOCK = threading.RLock()
 logger = logging.getLogger(__name__)
 
+# MRN -> registered sample IDs, filled by a full backfill_registered() scan
+# (startup). Afterwards a lookup for an MRN without a saved file only reads
+# that patient's samples instead of every sample_metadata.json on the
+# datalake (1,234 samples took 6-10 s per lookup on NFS). None = not built.
+_MRN_SAMPLES: dict[str, tuple[str, ...]] | None = None
+_MRN_SAMPLES_LOCK = threading.Lock()
+
 
 def check_token(name: str, value: str, *, required: bool) -> str:
     token = str(value or "").strip()
@@ -185,23 +192,37 @@ def _snapshot_time(value: str | None) -> float:
         return 0.0
 
 
-def backfill_registered(*, mrn: str = "") -> dict:
+def reset_mrn_index() -> None:
+    """Forget the MRN index (tests; the next full scan rebuilds it)."""
+    global _MRN_SAMPLES
+    with _MRN_SAMPLES_LOCK:
+        _MRN_SAMPLES = None
+
+
+def backfill_registered(*, mrn: str = "", sample_ids=None) -> dict:
     """Create missing MRN snapshots from saved default analyses, without scoring.
 
     Existing patient files (including explicit empty/legacy files) win. For
     multiple specimens, use the most recently saved default, without merging
     experimental analysis versions or different patients' selections.
+
+    A full scan (no *mrn*, no *sample_ids*) also records which samples belong
+    to each MRN; *sample_ids* limits the scan to those samples.
     """
     from . import category_store, sample_layout
 
+    global _MRN_SAMPLES
     requested = check_token("MRN", mrn, required=False)
+    full_scan = not requested and sample_ids is None
+    mrn_samples: dict[str, list[str]] = {}
     candidates = {}
     blocked = set()
     created = errors = 0
     # Coordinate with metadata/MRN edits, unregister and analysis publication.
     # Only small JSON files are read; no variant files or gene scoring here.
     with category_store.locked():
-        for sample_id in sorted(sample_layout.iter_sample_ids()):
+        ids = sample_layout.iter_sample_ids() if sample_ids is None else sample_ids
+        for sample_id in sorted(ids):
             path = sample_layout.state_file(sample_id, "sample_metadata.json")
             try:
                 meta = json.loads(path.read_text(encoding="utf-8"))
@@ -217,6 +238,7 @@ def backfill_registered(*, mrn: str = "") -> dict:
                 patient_mrn = check_token("MRN", meta.get("mrn"), required=True)
             except ValueError:
                 continue
+            mrn_samples.setdefault(patient_mrn, []).append(sample_id)
             if requested and patient_mrn != requested:
                 continue
             if find(mrn=patient_mrn) is not None:
@@ -256,6 +278,9 @@ def backfill_registered(*, mrn: str = "") -> dict:
                 continue
             if _atomic_write(hpo, panels, _path_for(mrn=patient_mrn), overwrite=False):
                 created += 1
+    if full_scan:
+        with _MRN_SAMPLES_LOCK:
+            _MRN_SAMPLES = {key: tuple(value) for key, value in mrn_samples.items()}
     if errors:
         logger.warning("patient phenotype backfill skipped %d unreadable/invalid saved records", errors)
     return {"created": created, "errors": errors}
@@ -277,7 +302,15 @@ def load(
             codes.append(token)
     path = find(mrn=safe_mrn, code=safe_code, code_candidates=codes)
     if path is None and safe_mrn:
-        backfill_registered(mrn=safe_mrn)
+        with _MRN_SAMPLES_LOCK:
+            index = _MRN_SAMPLES
+        if index is None:
+            # Startup scan not finished (or failed): scan everything as before.
+            backfill_registered(mrn=safe_mrn)
+        elif index.get(safe_mrn):
+            backfill_registered(mrn=safe_mrn, sample_ids=index[safe_mrn])
+        # Samples registered after the scan already wrote their MRN file at
+        # registration, so an MRN missing from the index has nothing to recover.
         path = find(mrn=safe_mrn, code=safe_code, code_candidates=codes)
     if path is None:
         return {}

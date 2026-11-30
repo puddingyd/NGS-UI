@@ -128,6 +128,12 @@ def test_unregistered_new_lis_reuses_roster_mrn_snapshot(tmp_path, monkeypatch):
     assert rows[0]["phenotype"]["panels"][0]["name"] == "Neuro"
 
 
+@pytest.fixture(autouse=True)
+def _fresh_mrn_index(monkeypatch):
+    # The MRN index is process state built by a full backfill scan.
+    monkeypatch.setattr(patient_phenotype_store, "_MRN_SAMPLES", None)
+
+
 @pytest.fixture
 def recovery_tree(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA_ROOT", tmp_path / "data")
@@ -276,3 +282,38 @@ def test_recovery_write_failure_returns_error_and_cleans_temporary_file(recovery
     assert response.status_code == 500
     assert "補建或讀取失敗" in response.json()["detail"]
     assert not list(patient_phenotype_store.PHENOTYPE_DIR.iterdir())
+
+
+def test_after_full_scan_lookup_reads_only_that_patients_samples(recovery_tree, monkeypatch):
+    from app.services import sample_layout
+    recovery_tree("S1", "MRN1", panels=["PanelA"])
+    recovery_tree("S2", "MRN2", panels=["PanelB"])
+    recovery_tree("S3", "MRN2", panels=["PanelC"], updated="2026-11-25T00:00:00Z")
+    assert patient_phenotype_store.backfill_registered()["created"] == 2
+    assert patient_phenotype_store._MRN_SAMPLES == {"MRN1": ("S1",), "MRN2": ("S2", "S3")}
+
+    reads = []
+    original = sample_layout.state_file
+    def counting(sample_id, name):
+        reads.append(sample_id)
+        return original(sample_id, name)
+    monkeypatch.setattr(sample_layout, "state_file", counting)
+    def no_listing():
+        raise AssertionError("must not list every sample after the full scan")
+    monkeypatch.setattr(sample_layout, "iter_sample_ids", no_listing)
+
+    # Unknown MRN (e.g. a new, unregistered case): nothing is read.
+    assert patient_phenotype_store.load(mrn="NEWMRN") == {}
+    assert reads == []
+    # A deleted file is still recovered, reading only that patient's samples.
+    (patient_phenotype_store.PHENOTYPE_DIR / "MRN2_phenotype.txt").unlink()
+    assert patient_phenotype_store.load(mrn="MRN2")["panels"][0]["name"] == "PanelC"
+    assert sorted(reads) == ["S2", "S3"]
+
+
+def test_lookup_scans_everything_until_the_full_scan_has_run(recovery_tree):
+    recovery_tree("S1", "MRN1", panels=["PanelA"])
+    assert patient_phenotype_store._MRN_SAMPLES is None
+    assert patient_phenotype_store.load(mrn="MRN1")["panels"][0]["name"] == "PanelA"
+    # A per-MRN scan does not stand in for the startup index.
+    assert patient_phenotype_store._MRN_SAMPLES is None
