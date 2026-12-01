@@ -69,6 +69,9 @@ RULE_VARIANTS.update({
     "gene_af_pm2x0.2": _gene_threshold(pm2_ratio=0.2),
     "gene_af_bs1only": _gene_threshold(pm2_ratio=0),
     "gene_af_both_ways": _gene_threshold(only_raise=False),
+    "gene_af_class": _gene_threshold(by_class=True),
+    "gene_af_class_pm2x0.2": _gene_threshold(by_class=True, pm2_ratio=0.2),
+    "gene_af_class_2star_pm2x0.2": _gene_threshold(by_class=True, min_stars=2, pm2_ratio=0.2),
 })
 VARIANT_CRITERIA = ("PM1", "PP2", "BS1", "PM2")
 
@@ -724,8 +727,8 @@ def _replay_frequency(impact, books, rb, rows, row, key, gene, result, ctx, *, c
         impact[name].checked += 1
         try:
             if base is None:
-                base = _frequency_decision(frequency_limits(ctx, rb, gene, key), max_af)
-            if _frequency_decision(frequency_limits(ctx, book, gene, key), max_af) == base:
+                base = _frequency_decision(frequency_limits(ctx, rb, gene, key, row=row), max_af)
+            if _frequency_decision(frequency_limits(ctx, book, gene, key, row=row), max_af) == base:
                 continue
             old = old or evaluate_variant(rows, ctx, rb)
             new = evaluate_variant(rows, ctx, book)
@@ -742,6 +745,7 @@ def _replay_frequency(impact, books, rb, rows, row, key, gene, result, ctx, *, c
 def _gene_threshold_rows(books: dict, rb: dict, genes: list[str], moi, refs) -> list[dict]:
     """Genes whose BS1 / PM2 limits come from their own P/LP frequencies under each variant."""
     out = []
+    classes = {"all": None, "lof": {"CONSEQUENCE": "stop_gained"}, "other": {"CONSEQUENCE": "missense_variant"}}
     for gene in genes:
         ctx = Context(test_type="WES", moi=moi(gene), refs=refs)
         try:
@@ -749,15 +753,20 @@ def _gene_threshold_rows(books: dict, rb: dict, genes: list[str], moi, refs) -> 
         except Exception:  # noqa: BLE001
             continue
         for name, book in books.items():
-            lim = frequency_limits(ctx, book, gene, "")
-            glimit = lim.get("gene_limit")
-            if not glimit or "gene" not in (lim["bs1_source"], lim["pm2_source"]):
-                continue
-            out.append({"rule": name, "gene": gene, "moi": ",".join(sorted(moi(gene) or ())) or "unknown",
-                        "plp_variants": glimit["n"], "reference_af": glimit["value"],
-                        "reference_variant": glimit["variant"], "reference_name": glimit["name"],
-                        "bs1_default": base["bs1"], "bs1": lim["bs1"], "bs1_source": lim["bs1_source"],
-                        "pm2_default": base["pm2"], "pm2": lim["pm2"], "pm2_source": lim["pm2_source"]})
+            by_class = (book["frequency"].get("gene_threshold") or {}).get("by_class")
+            for label, row in classes.items():
+                if (label == "all") == bool(by_class):
+                    continue
+                lim = frequency_limits(ctx, book, gene, "", row=row)
+                glimit = lim.get("gene_limit")
+                if not glimit or "gene" not in (lim["bs1_source"], lim["pm2_source"]):
+                    continue
+                out.append({"rule": name, "gene": gene, "class": label,
+                            "moi": ",".join(sorted(moi(gene) or ())) or "unknown",
+                            "plp_variants": glimit["n"], "reference_af": glimit["value"],
+                            "reference_variant": glimit["variant"], "reference_name": glimit["name"],
+                            "bs1_default": base["bs1"], "bs1": lim["bs1"], "bs1_source": lim["bs1_source"],
+                            "pm2_default": base["pm2"], "pm2": lim["pm2"], "pm2_source": lim["pm2_source"]})
     return out
 
 

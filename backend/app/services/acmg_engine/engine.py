@@ -188,7 +188,7 @@ def _recessive_only(ctx: Context) -> bool:
     return bool(ctx.moi) and P.moi_codes(ctx.moi) <= {"AR"}
 
 
-def gene_af_limit(ctx: Context, rb: dict, gene: str, key: str) -> dict | None:
+def gene_af_limit(ctx: Context, rb: dict, gene: str, key: str, row: dict | None = None) -> dict | None:
     """Gene-specific frequency reference (rulebook ``frequency.gene_threshold``).
 
     How common a disease allele can be depends on the disorder: the k-th most
@@ -206,7 +206,12 @@ def gene_af_limit(ctx: Context, rb: dict, gene: str, key: str) -> dict | None:
     if not rows:
         return None
     min_stars = int(cfg.get("min_stars", 1))
-    pool, keys = _qualified_plp(rows, min_stars)
+    lof = None
+    if cfg.get("by_class") and row is not None and any("lof" in r for r in rows[:1]):
+        # loss-of-function and other variants are compared with P/LP of their own class:
+        # FLG's common truncating alleles say nothing about how common a benign missense can be
+        lof = bool(P.consequences(row.get("CONSEQUENCE")) & P.LOF_CONSEQUENCES)
+    pool, keys = _qualified_plp(rows, min_stars, lof)
     n = len(pool) - (key in keys)
     if n < int(cfg.get("min_variants", 10)):
         return None
@@ -225,20 +230,22 @@ def gene_af_limit(ctx: Context, rb: dict, gene: str, key: str) -> dict | None:
     value = min(float(ref.get("af") or 0), float(cfg.get("cap", rb["frequency"]["ba1"])))
     if value <= 0:
         return None
-    return {"value": value, "rank": rank, "n": n, "min_stars": min_stars,
+    return {"value": value, "rank": rank, "n": n, "min_stars": min_stars, "lof": lof,
             "variant": ref.get("variant_key") or "", "name": ref.get("name") or ""}
 
 
 _QUALIFIED: dict = {}
 
 
-def _qualified_plp(rows: list, min_stars: int) -> tuple[list, frozenset]:
-    """Rows with ≥min_stars, highest AF first, and their keys; cached per gene list object."""
-    cache_key = (id(rows), min_stars)
+def _qualified_plp(rows: list, min_stars: int, lof: bool | None = None) -> tuple[list, frozenset]:
+    """Rows with ≥min_stars (and of the given class), highest AF first, and their keys;
+    cached per gene list object."""
+    cache_key = (id(rows), min_stars, lof)
     hit = _QUALIFIED.get(cache_key)
     if hit is not None and hit[0] is rows:
         return hit[1], hit[2]
-    pool = sorted((r for r in rows if int(r.get("stars") or 0) >= min_stars),
+    pool = sorted((r for r in rows if int(r.get("stars") or 0) >= min_stars
+                   and (lof is None or bool(r.get("lof")) == lof)),
                   key=lambda r: (-float(r.get("af") or 0), r.get("variant_key") or ""))
     keys = frozenset(r.get("variant_key") for r in pool)
     if len(_QUALIFIED) > 20000:
@@ -249,11 +256,13 @@ def _qualified_plp(rows: list, min_stars: int) -> tuple[list, frozenset]:
 
 def _gene_af_text(gene: str, limit: dict) -> str:
     name = limit["name"].split(" (")[0] if limit["name"] else limit["variant"]
-    return (f"{gene} 已知致病變異頻率：{limit['n']} 個 ClinVar ≥{limit['min_stars']}★ P/LP 中"
+    kind = {True: "功能喪失型 ", False: "非功能喪失型 "}.get(limit.get("lof"), "")
+    return (f"{gene} 已知致病變異頻率：{limit['n']} 個 ClinVar ≥{limit['min_stars']}★ {kind}P/LP 中"
             f"第 {limit['rank']} 高 {_fmt_af(limit['value'])}（{name}）")
 
 
-def frequency_limits(ctx: Context, rb: dict, gene: str, key: str, spec: dict | None = None) -> dict:
+def frequency_limits(ctx: Context, rb: dict, gene: str, key: str, spec: dict | None = None,
+                     row: dict | None = None) -> dict:
     """BS1 threshold and PM2 limit for a variant, with where each comes from.
 
     Order: ClinGen VCEP specification → gene-specific (``gene_threshold``,
@@ -266,7 +275,7 @@ def frequency_limits(ctx: Context, rb: dict, gene: str, key: str, spec: dict | N
     recessive = _recessive_only(ctx)
     gene_cfg = cfg.get("gene_threshold") or {}
     only_raise = gene_cfg.get("only_raise", True)
-    glimit = gene_af_limit(ctx, rb, gene, key)
+    glimit = gene_af_limit(ctx, rb, gene, key, row)
     out = {"ad_like": ad_like, "recessive": recessive, "gene_limit": glimit}
 
     bs1 = _vcep_threshold(spec, "bs1", ad_like, recessive)
@@ -319,10 +328,18 @@ def _vcep_allows(spec: dict, code: str) -> bool:
 
 
 def _vcep_threshold(spec: dict, name: str, ad_like, recessive: bool):
+    """Frequency threshold from a VCEP specification.
+
+    Specifications that write separate dominant / recessive values (the hearing
+    loss panel: BS1 0.02 % / 0.3 %) are picked by inheritance.  Genes with both
+    dominant and recessive disorders, or unknown inheritance, take the
+    recessive (more lenient) value, the same rule as the general thresholds
+    (v1.16; before, they took the plain key, i.e. the strictest dominant BS1 /
+    PM2 next to the recessive BA1 — GJB2 got BS1 above 0.02 %)."""
     thr = (spec or {}).get("thresholds") or {}
     if ad_like and f"{name}_ad" in thr:
         return thr[f"{name}_ad"]
-    if recessive and f"{name}_ar" in thr:
+    if not ad_like and f"{name}_ar" in thr:
         return thr[f"{name}_ar"]
     if name in thr:
         return thr[name]
@@ -1036,7 +1053,7 @@ def evaluate_variant(rows, context: Context | None = None, rulebook: dict | None
         else:
             evidence.append(_met("BA1", "stand_alone", f"最大 AF {_fmt_af(max_af)} > {ba1_threshold}{ba1_from}", rb))
             ba1 = True
-    limits = frequency_limits(ctx, rb, gene, key, spec)
+    limits = frequency_limits(ctx, rb, gene, key, spec, row)
     bs1_threshold, bs1_from = limits["bs1"], limits["bs1_from"]
     bs1_gene = limits["bs1_source"] == "gene"
     bs1_text = _fmt_af(bs1_threshold) if bs1_gene else bs1_threshold

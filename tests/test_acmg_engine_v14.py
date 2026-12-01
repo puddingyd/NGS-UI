@@ -81,8 +81,9 @@ def test_vcep_pm1_regions_strongest_wins_and_outside_is_not_met():
 
 def test_vcep_frequency_thresholds_follow_inheritance():
     af = missense_row(GNOMAD_E_AF="0.0005")
-    assert met(evaluate_variant(af, _ctx()), "BS1")                       # 0.0005 > 0.0003
+    assert met(evaluate_variant(af, _ctx(moi={"AD"})), "BS1")            # 0.0005 > 0.0003
     assert not met(evaluate_variant(af, _ctx(moi={"AR"})), "BS1")         # AR threshold 0.003
+    assert not met(evaluate_variant(af, _ctx()), "BS1")                   # unknown: recessive value (v1.16)
     ba1 = evaluate_variant(missense_row(GNOMAD_E_AF="0.003"), _ctx())
     assert met(ba1, "BA1") and "GN999" in met(ba1, "BA1")[0]["reason"]
     rare = missense_row(GNOMAD_E_AF="0.00002")

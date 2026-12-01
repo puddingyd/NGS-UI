@@ -3,6 +3,8 @@
 `scripts/acmg_engine/show_clinvar_record.py VARIATION_ID`：唯讀查某個 ClinVar 紀錄的每筆提交是否被算進 PS4（受影響個案）與原因。
 
 v10.90：個案清單與分類清單改為只 stat 各案登錄檔、有變動才重讀（`tertiary_output/_sample_list.json`），NFS v4.2 下主畫面不再每次開約 4,500 個小檔。
+v10.92：In-house ACMG 規則 v1.16：聽損專家小組規格的顯性／隱性門檻，混合或未知遺傳模式改用隱性門檻（GJB2 等）；基因頻率門檻新增 `by_class`（功能喪失型與其他變異分開比較），評估規則 `gene_af_class*`。需 `build_engine_results.py --all --force`。
+
 v10.91：In-house ACMG 依基因調整 BS1／PM2 頻率門檻（規則檔 `frequency.gene_threshold`，目前關閉）：`scripts/acmg_engine/build_gene_af.py` 從 ClinVar P/LP 與 gnomAD genome VCF／dbNSFP 建 `gene_af.sqlite`，`show_gene_af.py GENE` 查單一基因，`validate_engine.py --rule-variants all` 比較各參數（ClinVar 標籤與院內個案影響）。
 
 v10.89：準備把平台搬到 datalake：排程改用主機設定範本（`scripts/install_ngs_ui_service.py --timers`），新增 `scripts/migrate_ngs_ui_home.py`（唯讀檢查 → `--copy` → 停機 `--final`），搬家後個案不因路徑改變而重建。步驟見 `docs/ops/DGM_DGX_DUAL_HOST_PLAN.md` 階段 1。

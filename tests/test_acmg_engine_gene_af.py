@@ -207,3 +207,49 @@ def test_sqlite_references_reads_gene_af(tmp_path, monkeypatch):
     assert "gene_af" in loaded.available and "gene_af" in loaded.version
     assert loaded.gene_plp_af("G6PD")[0]["af"] == 0.009 and loaded.gene_plp_af("NOPE") == []
     assert ref_store.SqliteReferences(None).gene_plp_af("G6PD") is None
+
+
+# ── v1.16: mixed-inheritance genes take the recessive VCEP thresholds ─────────
+def test_vcep_mixed_inheritance_uses_recessive_thresholds():
+    from app.services.acmg_engine.engine import _vcep_threshold
+    spec = {"thresholds": {"ba1": 0.005, "ba1_ad": 0.001, "ba1_ar": 0.005, "bs1": 0.0002, "bs1_ad": 0.0002,
+                           "bs1_ar": 0.003, "pm2": 2e-05, "pm2_ad": 2e-05, "pm2_ar": 7e-05}}
+    assert _vcep_threshold(spec, "bs1", True, False) == 0.0002          # dominant only
+    assert _vcep_threshold(spec, "bs1", False, True) == 0.003           # recessive only
+    assert _vcep_threshold(spec, "bs1", False, False) == 0.003          # AD + AR (GJB2)
+    assert _vcep_threshold(spec, "bs1", None, False) == 0.003           # unknown
+    assert _vcep_threshold(spec, "pm2", False, False) == 7e-05
+    assert _vcep_threshold({"thresholds": {"bs1": 0.001}}, "bs1", False, False) == 0.001
+    gjb2 = Context(moi={"AD", "AR", "DD"}, refs=refs(vcep_specs={"GENE1": dict(spec, svi="GN005", vcep="HL VCEP",
+                                                                                criteria={})}))
+    result = evaluate_variant(missense_row(GNOMAD_E_EAS_AF="0.001"), gjb2)
+    assert not met(result, "BS1")                                       # 0.1 % ≤ 0.3 %
+
+
+# ── by_class: loss-of-function and other variants use their own class ─────────
+def _flg_like():
+    lof = [{"variant_key": f"chr1-{3000 + i}-C-T", "stars": 2, "af": af, "name": f"c.{i}C>T (p.Arg{i}Ter)",
+            "lof": True} for i, af in enumerate([0.02, 0.015] + [0.0001] * 10)]
+    other = [{"variant_key": f"chr1-{4000 + i}-A-G", "stars": 1, "af": 0.00001, "name": f"c.{i}A>G (p.Lys{i}Arg)",
+              "lof": False} for i in range(3)]
+    return lof + other
+
+
+def test_by_class_keeps_bs1_for_missense_in_genes_with_common_truncating_alleles():
+    ctx = _ctx(_flg_like(), moi=("AD",))
+    missense = missense_row(GNOMAD_E_AF="0.008")
+    assert not met(evaluate_variant(missense, ctx, _book()), "BS1")            # whole gene: 1.5 % lifts BS1
+    assert met(evaluate_variant(missense, ctx, _book(by_class=True)), "BS1")   # 3 missense P/LP: default kept
+    stop = missense_row(GNOMAD_E_AF="0.008", CONSEQUENCE="stop_gained", HGVS_P="ENSP1:p.Arg34Ter")
+    limit = gene_af_limit(ctx, _book(by_class=True), "GENE1", KEY, stop)
+    assert limit["lof"] is True and limit["value"] == 0.015 and limit["n"] == 12
+    bs1 = by_code(evaluate_variant(stop, ctx, _book(by_class=True)), "BS1")[0]
+    assert bs1["status"] == "not_met" and "功能喪失型" in bs1["reason"]
+
+
+def test_name_is_lof():
+    assert gene_af.name_is_lof("c.1376G>T (p.Arg459Leu)") is False
+    assert gene_af.name_is_lof("c.35del (p.Gly12fs)") is True
+    assert gene_af.name_is_lof("c.408C>A (p.Tyr136Ter)") is True
+    assert gene_af.name_is_lof("c.1006+1G>A") is True
+    assert gene_af.name_is_lof("") is False

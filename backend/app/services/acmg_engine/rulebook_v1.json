@@ -1,5 +1,5 @@
 {
-  "version": "ngsui-acmg-v1.15",
+  "version": "ngsui-acmg-v1.16",
   "description": "NGS-UI ACMG rule engine thresholds (plan docs/research/NGS_Integrated_Prioritization_Plan_v3.md section 5.2). Values marked provisional must be validated (section 5.2.10).",
   "points": {
     "supporting": 1,
@@ -56,10 +56,11 @@
       "rank": 2,
       "min_variants": 10,
       "only_raise": true,
+      "by_class": false,
       "bs1_factor": 1.0,
       "pm2_ratio": 0.1,
       "cap": 0.05,
-      "note": "Gene-specific BS1 / PM2 (planned v1.16, off until the evaluation is reviewed): reference = the rank-th highest gnomAD AF (max of overall / East Asian, gnomAD genomes + dbNSFP) among the gene's ClinVar >=min_stars P/LP variants, the scored variant left out (gene_af.sqlite, scripts/acmg_engine/build_gene_af.py); used only with >=min_variants such variants. BS1 threshold = reference x bs1_factor, PM2 limit = reference x pm2_ratio (never above BS1); with only_raise they replace the inheritance default only when higher. A ClinGen VCEP threshold still comes first. Origin: G6PD c.1024C>T (Chinese-5, EAS 0.17 %) got BS1 at the X-linked 0.1 % default while known G6PD alleles reach ~1 % in East Asia."
+      "note": "Gene-specific BS1 / PM2 (planned v1.17, off until the evaluation is reviewed): reference = the rank-th highest gnomAD AF (max of overall / East Asian, gnomAD genomes + dbNSFP) among the gene's ClinVar >=min_stars P/LP variants, the scored variant left out (gene_af.sqlite, scripts/acmg_engine/build_gene_af.py); used only with >=min_variants such variants. BS1 threshold = reference x bs1_factor, PM2 limit = reference x pm2_ratio (never above BS1); with only_raise they replace the inheritance default only when higher. A ClinGen VCEP threshold still comes first. Origin: G6PD c.1024C>T (Chinese-5, EAS 0.17 %) got BS1 at the X-linked 0.1 % default while known G6PD alleles reach ~1 % in East Asia. by_class: a loss-of-function variant is compared with the gene's loss-of-function P/LP and any other variant with the non-LoF P/LP (FLG's common truncating alleles otherwise lifted BS1 off common benign missense)."
     }
   },
   "recurrence": {
@@ -188,7 +189,7 @@
     "note": "Gly of a Gly-X-Y triple-helix run (collagen_gly.json from UniProt) → PM1_Moderate"
   },
   "vcep": {
-    "note": "ClinGen CSpec specs in vcep_specs.json (scripts/acmg_engine/update_vcep_specs.py): per-gene criteria applicability and strength caps, BA1/BS1/PM2 thresholds, PM1 hotspots"
+    "note": "ClinGen CSpec specs in vcep_specs.json (scripts/acmg_engine/update_vcep_specs.py): per-gene criteria applicability and strength caps, BA1/BS1/PM2 thresholds, PM1 hotspots. 2026-12-01 v1.16: a spec with separate dominant / recessive thresholds (hearing loss: BS1 0.02 % / 0.3 %, PM2 0.002 % / 0.007 %) gives genes with both dominant and recessive disorders, or unknown inheritance, the recessive values, as the general thresholds do (GJB2, MYO6, MYO7A, TECTA, CDH23 took the strict dominant BS1 / PM2 before)."
   },
   "ps4": {
     "dominant_moi": [

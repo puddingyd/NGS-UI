@@ -35,7 +35,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import parse as P
-from .ref_store import _NAME_RE, file_signature, review_stars
+from .ref_store import _NAME_RE, classify_clinvar, file_signature, review_stars
 
 SCHEMA_VERSION = 1
 GENE_AF_DB_NAME = "gene_af.sqlite"
@@ -338,6 +338,16 @@ def build_gene_af_db(out_dir: Path, *, clinvar_summary: Path, gnomad_dir: Path, 
     return counts
 
 
+def name_is_lof(name: str) -> bool:
+    """Stop-gain, frameshift or canonical splice from the stored ClinVar name ("c.… (p.…)")."""
+    hgvs_c, _, rest = (name or "").partition(" (")
+    record = {"hgvs_c": hgvs_c.strip(), "hgvs_p": rest.rstrip(")").strip() if rest else ""}
+    try:
+        return classify_clinvar(record)[0] in ("truncating", "splice")
+    except Exception:  # noqa: BLE001 - unparsable name: not loss of function
+        return False
+
+
 class GeneAfTable:
     """Read side: gene -> P/LP variants sorted by AF (highest first)."""
 
@@ -359,7 +369,8 @@ class GeneAfTable:
                 "SELECT variant_key, stars, af, af_grpmax, grpmax, name FROM plp_af WHERE gene=? "
                 "ORDER BY af DESC, variant_key", (gene,)).fetchall()
             self._cache[gene] = [{"variant_key": k, "stars": int(s), "af": float(a), "af_grpmax": g,
-                                  "grpmax": gp or "", "name": n or ""} for k, s, a, g, gp, n in rows]
+                                  "grpmax": gp or "", "name": n or "", "lof": name_is_lof(n or "")}
+                                 for k, s, a, g, gp, n in rows]
         return self._cache[gene]
 
     def close(self) -> None:

@@ -1227,6 +1227,8 @@ TSV 沒有各位點實際的 allele 數（AN），所以無法排除「這個位
 - 參考頻率：該基因 ClinVar ≥1★、germline、無衝突的 P/LP 變異中，gnomAD 頻率第 2 高者；頻率用和引擎「最大 AF」相同的尺度（gnomAD v4.1 genome 整體 AF，加上 dbNSFP 的 exome／joint 整體與東亞 AF；genome 東亞樣本太小不採用；indel 只有 genome）。評估的變異本身排除在外，避免已知致病變異用自己的頻率當門檻；取第 2 高是為了不讓單一判錯的常見變異把整個基因的門檻拉高。合格變異少於 10 個的基因不估。
 - BS1 門檻＝參考頻率（上限 5%）；PM2 上限＝參考頻率 × 0.1（不超過 BS1）。只放寬：比遺傳模式通用門檻高才採用（避免罕見嚴重疾病的基因門檻被收得太緊）。ClinGen VCEP 門檻仍最優先。顯性基因的 PM2 通用門檻是「完全沒出現」，所以只要參考頻率 >0，PM2 會變成「≤ 參考頻率 × 0.1」。
 - 資料：`scripts/acmg_engine/build_gene_af.py`（`variant_summary` ＋ pipeline 的 gnomAD genome VCF、dbNSFP 4.9c／5.3a，`bcftools`／`tabix` 區域查詢）寫 `ACMG_REFS_DIR/gene_af.sqlite`；`show_gene_af.py` 查單一基因。
+- 第一次評估（2026-12-01，1,2xx 個案）：ClinVar ≥2★ 標籤 AUC 0.978→0.979、P/LP ≥6 69.8%→70.7%、B/LB ≤−1 78.9%→78.8%；取第 1 高（AUC 0.9805）院內有 33 次 LB→LP，也收緊（both ways）P/LP ≥6 降到 47%，都不採用。院內 504 個變異改變，主要是 FLG：ClinVar 有 1–2% 的常見截斷型 P/LP（尋常性魚鱗癬），使同基因常見的良性 missense、同義變異失去 BS1。因此新增 `by_class`：功能喪失型變異只和功能喪失型 P/LP 比，其他變異只和非功能喪失型 P/LP 比（G6PD 的常見致病變異是 missense，仍有效）。
+- 同次發現：聽損專家小組規格分寫顯性／隱性門檻，OMIM 同時列顯性與隱性的基因（GJB2 等）原本取最嚴的顯性 BS1（0.02%），v1.16 改為與一般門檻相同，混合或未知遺傳模式採隱性門檻（0.3%）。
 - 評估：`validate_engine.py --rule-variants` 的 `gene_af` 系列（星等 1／2、第 1／2 高、最少 5／10／20 個、PM2 比例 0／0.1／0.2／1、也收緊）比較 ClinVar 標籤（AUC、BS1／PM2 在 P/LP 與 B/LB 的符合比例）與院內個案的分類改變（`rule_variant_changes.tsv`、`gene_thresholds.tsv`）。參數由使用者看結果後決定，開啟時規則升為 v1.16。
 
 
