@@ -59,36 +59,52 @@ def _max(values) -> float | None:
 
 
 # ── ClinVar ────────────────────────────────────────────────────────────────
-def iter_plp(variant_summary: Path, min_stars: int = 1):
-    """GRCh38 germline ClinVar P/LP (non-conflicting) records with a VCF allele and one gene."""
+def iter_plp(variant_summary: Path, min_stars: int = 1, genes: set | None = None):
+    """GRCh38 germline ClinVar P/LP (non-conflicting) records with a VCF allele and one gene.
+
+    ``csv.reader`` with column indexes and the cheap assembly / gene checks first:
+    the file has about 8 million rows (both assemblies), most of them skipped."""
     opener = gzip.open if str(variant_summary).endswith((".gz", ".bgz")) else open
     with opener(variant_summary, "rt", encoding="utf-8", errors="replace", newline="") as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
-        for row in reader:
-            row = {k.lstrip("#"): v for k, v in row.items() if k}
-            if (row.get("Assembly") or "") != "GRCh38":
+        reader = csv.reader(handle, delimiter="\t")
+        header = [h.lstrip("#") for h in next(reader, [])]
+        col = {name: i for i, name in enumerate(header)}
+
+        def idx(name):
+            return col.get(name, -1)
+
+        i_asm, i_sig, i_rev = idx("Assembly"), idx("ClinicalSignificance"), idx("ReviewStatus")
+        i_origin, i_chrom, i_pos = idx("OriginSimple"), idx("Chromosome"), idx("PositionVCF")
+        i_ref, i_alt, i_name, i_gene = (idx("ReferenceAlleleVCF"), idx("AlternateAlleleVCF"),
+                                        idx("Name"), idx("GeneSymbol"))
+        width = max(col.values()) + 1 if col else 0
+        for fields in reader:
+            if len(fields) < width or fields[i_asm] != "GRCh38":
                 continue
-            if P.clinvar_category(row.get("ClinicalSignificance")) not in ("P", "LP"):
+            name_text = fields[i_name].strip() if i_name >= 0 else ""
+            gene = fields[i_gene].strip() if i_gene >= 0 else ""
+            if genes and gene not in genes and not any(f"({g})" in name_text for g in genes):
                 continue
-            stars = review_stars(row.get("ReviewStatus") or "")
+            if P.clinvar_category(fields[i_sig]) not in ("P", "LP"):
+                continue
+            stars = review_stars(fields[i_rev] if i_rev >= 0 else "")
             if stars < min_stars:
                 continue
-            origin = (row.get("OriginSimple") or "").lower()
+            origin = (fields[i_origin] if i_origin >= 0 else "").lower()
             if origin and "germline" not in origin:
                 continue
-            chrom = (row.get("Chromosome") or "").strip()
-            pos = (row.get("PositionVCF") or "").strip()
-            ref = (row.get("ReferenceAlleleVCF") or "").strip().upper()
-            alt = (row.get("AlternateAlleleVCF") or "").strip().upper()
+            chrom = fields[i_chrom].strip()
+            pos = fields[i_pos].strip() if i_pos >= 0 else ""
+            ref = fields[i_ref].strip().upper() if i_ref >= 0 else ""
+            alt = fields[i_alt].strip().upper() if i_alt >= 0 else ""
             if chrom not in CHROMS or not pos.isdigit() or not ref or not alt or ref == alt:
                 continue
             if not set(ref + alt) <= set("ACGT"):
                 continue
-            name_m = _NAME_RE.match((row.get("Name") or "").strip())
-            gene = (row.get("GeneSymbol") or "").strip()
+            name_m = _NAME_RE.match(name_text)
             if not gene or ";" in gene or gene == "-":
                 gene = name_m.group("gene").strip() if name_m else ""
-            if not gene:
+            if not gene or (genes and gene not in genes):
                 continue
             name = ""
             if name_m:
@@ -97,10 +113,10 @@ def iter_plp(variant_summary: Path, min_stars: int = 1):
                    "chrom": chrom, "pos": int(pos), "ref": ref, "alt": alt, "name": name}
 
 
-def collect_plp(variant_summary: Path, min_stars: int = 1) -> dict[str, dict]:
+def collect_plp(variant_summary: Path, min_stars: int = 1, genes: set | None = None) -> dict[str, dict]:
     """variant_key -> record (highest star rating kept for duplicate rows)."""
     out: dict[str, dict] = {}
-    for rec in iter_plp(variant_summary, min_stars):
+    for rec in iter_plp(variant_summary, min_stars, genes):
         old = out.get(rec["variant_key"])
         if old is None or rec["stars"] > old["stars"]:
             out[rec["variant_key"]] = rec
@@ -243,10 +259,10 @@ def build_gene_af_db(out_dir: Path, *, clinvar_summary: Path, gnomad_dir: Path, 
         tmp.unlink()
     dbnsfp = [Path(p) for p in (dbnsfp or []) if p]
     say = progress or (lambda msg: None)
-    records = collect_plp(clinvar_summary)
-    if genes:
-        records = {k: r for k, r in records.items() if r["gene"] in genes}
-    say(f"ClinVar P/LP ≥1★：{len(records)} 個變異")
+    started = time.time()
+    say(f"讀取 ClinVar variant_summary（約 800 萬列，需數分鐘）：{clinvar_summary}")
+    records = collect_plp(clinvar_summary, genes=set(genes) if genes else None)
+    say(f"ClinVar P/LP ≥1★：{len(records)} 個變異（{time.time() - started:.0f} 秒）")
     by_chrom: dict[str, list[dict]] = {}
     for rec in records.values():
         by_chrom.setdefault(rec["chrom"], []).append(rec)
@@ -261,9 +277,12 @@ def build_gene_af_db(out_dir: Path, *, clinvar_summary: Path, gnomad_dir: Path, 
             vcf = gnomad_genome_path(gnomad_dir, chrom)
             if vcf.is_file():
                 g = query_gnomad_genome(vcf, recs, work, bcftools)
-            d = [query_dbnsfp(p, recs, work, tabix) for p in dbnsfp]
-            say(f"chr{chrom}：{len(recs)} 個變異，gnomAD genome 找到 {len(g)}，"
-                f"dbNSFP 找到 {[len(x) for x in d]}（{time.time() - started:.0f} 秒）")
+            say(f"chr{chrom}：{len(recs)} 個變異，gnomAD genome 找到 {len(g)}（{time.time() - started:.0f} 秒）")
+            d = []
+            for p in dbnsfp:
+                part = query_dbnsfp(p, recs, work, tabix)
+                d.append(part)
+                say(f"chr{chrom}：dbNSFP {Path(p).name} 找到 {len(part)}（{time.time() - started:.0f} 秒）")
             return g, d
         with ThreadPoolExecutor(max_workers=max(1, threads)) as pool:
             for g, d in pool.map(one, sorted(by_chrom, key=lambda c: -len(by_chrom[c]))):
