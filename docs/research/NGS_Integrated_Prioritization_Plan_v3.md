@@ -1222,14 +1222,15 @@ TSV 沒有各位點實際的 allele 數（AN），所以無法排除「這個位
 
 **通用門檻為什麼這樣定。** BS1 的正確門檻取決於疾病盛行率、單一變異最多能解釋多少病例、外顯率（Whiffin 2017 的「最大可信 AF」），不同疾病可以相差百倍。多數 VCEP 對顯性疾病的 BS1 門檻在 0.1% 以下，隱性疾病多在 0.1%–0.5% 之間。第一版的通用門檻故意取在比多數 VCEP **寬鬆**的位置：寧可少給 BS1，也不要把真正致病的變異判成良性。遺傳模式未知或同時有顯性與隱性疾病時，採用比較寬鬆的隱性門檻。東亞常見的已知致病變異（例如 *GJB2* c.109G>A）由例外清單與 ClinVar 規則保護。
 
-**基因專屬頻率門檻（2026-12-01 規劃，規則檔 `frequency.gene_threshold`，評估後才開啟）。** 起因：G6PD c.1024C>T（Chinese-5，東亞約 0.17%）在 X 性聯的 0.1% 通用門檻下得到 BS1，連帶 PS3 也不給（BA1／BS1 成立時不給 PS3）；但 G6PD 缺乏症在東亞很常見，已知致病變異的頻率本來就比 0.1% 高，GeneBe 依各基因已知致病變異頻率估的門檻是 0.23%，給 PM2。做法（與 GeneBe「致病變異多的基因估計最低致病頻率」同方向）：
+**基因專屬頻率門檻（2026-12-01，規則檔 `frequency.gene_threshold`，v1.17 開啟）。** 起因：G6PD c.1024C>T（Chinese-5，東亞約 0.17%）在 X 性聯的 0.1% 通用門檻下得到 BS1，連帶 PS3 也不給（BA1／BS1 成立時不給 PS3）；但 G6PD 缺乏症在東亞很常見，已知致病變異的頻率本來就比 0.1% 高，GeneBe 依各基因已知致病變異頻率估的門檻是 0.23%，給 PM2。做法（與 GeneBe「致病變異多的基因估計最低致病頻率」同方向）：
 
 - 參考頻率：該基因 ClinVar ≥1★、germline、無衝突的 P/LP 變異中，gnomAD 頻率第 2 高者；頻率用和引擎「最大 AF」相同的尺度（gnomAD v4.1 genome 整體 AF，加上 dbNSFP 的 exome／joint 整體與東亞 AF；genome 東亞樣本太小不採用；indel 只有 genome）。評估的變異本身排除在外，避免已知致病變異用自己的頻率當門檻；取第 2 高是為了不讓單一判錯的常見變異把整個基因的門檻拉高。合格變異少於 10 個的基因不估。
 - BS1 門檻＝參考頻率（上限 5%）；PM2 上限＝參考頻率 × 0.1（不超過 BS1）。只放寬：比遺傳模式通用門檻高才採用（避免罕見嚴重疾病的基因門檻被收得太緊）。ClinGen VCEP 門檻仍最優先。顯性基因的 PM2 通用門檻是「完全沒出現」，所以只要參考頻率 >0，PM2 會變成「≤ 參考頻率 × 0.1」。
 - 資料：`scripts/acmg_engine/build_gene_af.py`（`variant_summary` ＋ pipeline 的 gnomAD genome VCF、dbNSFP 4.9c／5.3a，`bcftools`／`tabix` 區域查詢）寫 `ACMG_REFS_DIR/gene_af.sqlite`；`show_gene_af.py` 查單一基因。
 - 第一次評估（2026-12-01，1,2xx 個案）：ClinVar ≥2★ 標籤 AUC 0.978→0.979、P/LP ≥6 69.8%→70.7%、B/LB ≤−1 78.9%→78.8%；取第 1 高（AUC 0.9805）院內有 33 次 LB→LP，也收緊（both ways）P/LP ≥6 降到 47%，都不採用。院內 504 個變異改變，主要是 FLG：ClinVar 有 1–2% 的常見截斷型 P/LP（尋常性魚鱗癬），使同基因常見的良性 missense、同義變異失去 BS1。因此新增 `by_class`：功能喪失型變異只和功能喪失型 P/LP 比，其他變異只和非功能喪失型 P/LP 比（G6PD 的常見致病變異是 missense，仍有效）。
 - 同次發現：聽損專家小組規格分寫顯性／隱性門檻，OMIM 同時列顯性與隱性的基因（GJB2 等）原本取最嚴的顯性 BS1（0.02%），v1.16 改為與一般門檻相同，混合或未知遺傳模式採隱性門檻（0.3%）。
-- 評估：`validate_engine.py --rule-variants` 的 `gene_af` 系列（星等 1／2、第 1／2 高、最少 5／10／20 個、PM2 比例 0／0.1／0.2／1、也收緊）比較 ClinVar 標籤（AUC、BS1／PM2 在 P/LP 與 B/LB 的符合比例）與院內個案的分類改變（`rule_variant_changes.tsv`、`gene_thresholds.tsv`）。參數由使用者看結果後決定，開啟時規則升為 v1.16。
+- 評估：`validate_engine.py --rule-variants` 的 `gene_af` 系列（星等 1／2、第 1／2 高、最少 5／10／20 個、PM2 比例 0／0.1／0.2／1、也收緊）比較 ClinVar 標籤（AUC、BS1／PM2 在 P/LP 與 B/LB 的符合比例）與院內個案的分類改變（`rule_variant_changes.tsv`、`gene_thresholds.tsv`）。參數由使用者看結果後決定。
+- 第二～四次評估與決定（2026-12-01）：分兩類（`by_class`）後 FLG 問題解決（院內改變 504→294 個變異，B/LB 拿到 BS1 不減），但顯性基因的同義／內含子變異因 PM2 放寬由 LB 變 VUS，CFTR 的非編碼致病變異（5T、深層內含子）頻率高，使常見良性內含子／同義變異失去 BS1。改為三類（功能喪失型／其他改變蛋白質／非編碼與同義），且非編碼與同義一律維持通用門檻（`classes` lof、coding）後：ClinVar ≥2★ 標籤 AUC 0.9785→0.9795、P/LP ≥6 70.0%→71.5%、PM2 在 P/LP 593→621 而 B/LB 維持 1,260、BS1 在 P/LP 54→50 而 B/LB 維持 9,617；院內 280 次改變（138 個變異），VUS→LP 73 次多為 FLG 截斷型與 ClinVar 本身 LP/P，LB→VUS 42 次多為 ClinVar 為 VUS／衝突的隱性基因變異或顯性基因 gnomAD 僅一次的 missense（與 ClinGen 顯性 PM2 門檻允許極低頻率一致）。排除 CYP21A2（假基因轉換）時良性 c.1481G>A 回到 LB，但致病 c.92C>A 也拿回 BS1、ClinVar 標籤 AUC 略降，故不排除；DNMT3A（gnomAD 混有體細胞克隆造血）也不排除。v1.17 開啟：≥1★、第 2 高、≥10 個、只放寬、三類、非編碼維持通用門檻、PM2 × 0.2、不排除基因；`validation.RULE_VARIANTS` 的 `gene_af_off` 可與關閉時比較。
 
 
 #### 5.2.5 PVS1 決策樹
@@ -2683,7 +2684,7 @@ $p_g=1-(1-p_{\min})^k$ 在實作上數值退化（基因 top-10 只剩 11%）；
 |---|---|---|---|
 | 排序用的變異點數 $V'$ | 判讀者覆寫優先 | 固定 In-house（規則自算＋ClinGen 專家小組採用、P-KNN LLR、院內常見扣分）→ GeneBe；判讀者只改顯示與報告；v1.13 起 ClinVar ≥2★ 不再影響排序（B 與舊做法列入驗證） | 第 5.2.8、5.2.10 節 |
 | In-house 畫面分類 | 含 ClinVar 採用 | 規則自行計算（v1.13 起排序也相同）；ClinGen 專家小組直接顯示 | 第 5.2.8 節 |
-| ACMG 規則 | v1.1 | v1.15：PS4 的 ClinVar 來源也採計未註明是否有症狀或引用文獻的 P/LP 提交（排除通用文獻）；v1.14：PM3 改用 ClinGen 計分（明確 in trans 每組 1 分、其他 0.5 分、相同 PMID 合併、最高 Strong）；v1.13：排序只用自算、PM3 明確 in trans 給 Strong、PS3 從 ClinVar 文字給 Supporting；v1.12：PVS1 的 NMD 依 MANE exon 自行判斷（50 nt）、遺傳模式加讀 OMIM 疾病行、ClinVar P/LP 在 AF >5% 時不豁免 BA1（ClinGen 例外清單除外）；v1.11：X 性聯隱性 ≤0.01% 也給 PM2_Moderate；v1.10：PM2 未出現給 Moderate（ACMG 2015 原文）、只有隱性遺傳 ≤0.02% 也給 Moderate、與 PVS1 同時成立時以 Supporting 計；v1.9：VCEP PM1 熱點人工修正；v1.8：PM5 ≥1★、隱性 PM2 0.07%、X 性聯隱性 PM2 0.01%、膠原蛋白 PM1、CSpec 規格、PS4（數病人）、PM3（ClinVar）、PM1 ≥1★、PP2 良性 ≤20% | 第 5.2 節 |
+| ACMG 規則 | v1.1 | v1.17：依基因已知致病變異頻率放寬 BS1／PM2（三類、非編碼維持通用門檻、PM2 × 0.2）；v1.16：聽損 VCEP 混合／未知遺傳模式用隱性門檻；v1.15：PS4 的 ClinVar 來源也採計未註明是否有症狀或引用文獻的 P/LP 提交（排除通用文獻）；v1.14：PM3 改用 ClinGen 計分（明確 in trans 每組 1 分、其他 0.5 分、相同 PMID 合併、最高 Strong）；v1.13：排序只用自算、PM3 明確 in trans 給 Strong、PS3 從 ClinVar 文字給 Supporting；v1.12：PVS1 的 NMD 依 MANE exon 自行判斷（50 nt）、遺傳模式加讀 OMIM 疾病行、ClinVar P/LP 在 AF >5% 時不豁免 BA1（ClinGen 例外清單除外）；v1.11：X 性聯隱性 ≤0.01% 也給 PM2_Moderate；v1.10：PM2 未出現給 Moderate（ACMG 2015 原文）、只有隱性遺傳 ≤0.02% 也給 Moderate、與 PVS1 同時成立時以 Supporting 計；v1.9：VCEP PM1 熱點人工修正；v1.8：PM5 ≥1★、隱性 PM2 0.07%、X 性聯隱性 PM2 0.01%、膠原蛋白 PM1、CSpec 規格、PS4（數病人）、PM3（ClinVar）、PM1 ≥1★、PP2 良性 ≤20% | 第 5.2 節 |
 | 表型基因點數 | 開發 396 例；7 段區間；下限 −3.1 | 平滑曲線（v10.77；開發＋第二組 877 例、正式引擎）；最低 −6.1；7 段與 11 段區間列入院內再測 | 第 4.8.3、13.18 節 |
 | 表型疾病點數（同基因內分配） | 開發資料；7 段區間；下限 −3.1 | 平滑曲線（v10.77；881 例合併、MONDO 同組名次）；最低 −4.8 | 第 4.8.3、4.8.7 節 |
 | 排序的變異類型先驗 | 無（所有變異同一起點） | 剪接預測陰性時：同義 −5.1、內含子 +3～+6／−3～−20 −1.6、非編碼區（5′UTR、3′UTR、內含子 ≥+7／≤−21 合併）−3.3（ClinVar 2026-11-22 估計，只影響排序；v10.75 曾分開估計） | 第 5.2.12 節 |

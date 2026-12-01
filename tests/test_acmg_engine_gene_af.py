@@ -5,7 +5,7 @@ import subprocess
 
 from app.services.acmg_engine import Context, evaluate_variant, gene_af
 from app.services.acmg_engine.engine import frequency_limits, gene_af_limit, load_rulebook
-from app.services.acmg_engine.validation import RULE_VARIANTS, merge_rulebook
+from app.services.acmg_engine.validation import RULE_VARIANTS, _gene_threshold, merge_rulebook
 
 from test_acmg_engine import by_code, met, missense_row, refs
 
@@ -21,17 +21,21 @@ def _plp(n=12, top=(0.009, 0.006), rest=0.00001, stars=1, include_self=None):
 
 
 def _book(**params):
-    return merge_rulebook(load_rulebook(), RULE_VARIANTS["gene_af"] if not params else
-                          {"frequency": {"gene_threshold": dict({"enabled": True}, **params)}})
+    return merge_rulebook(load_rulebook(), _gene_threshold(**params))
 
 
 def _ctx(rows, moi=("XLR",)):
     return Context(moi=set(moi), refs=refs(gene_af={"GENE1": rows}))
 
 
-def test_disabled_by_default_keeps_inheritance_threshold():
-    rb = load_rulebook()
-    assert rb["frequency"]["gene_threshold"]["enabled"] is False
+def test_rulebook_v117_enables_gene_threshold():
+    cfg = load_rulebook()["frequency"]["gene_threshold"]
+    assert cfg["enabled"] is True and cfg["by_class"] == "3"
+    assert cfg["classes"] == ["lof", "coding"] and cfg["pm2_ratio"] == 0.2 and cfg["exclude_genes"] == []
+
+
+def test_disabled_keeps_inheritance_threshold():
+    rb = merge_rulebook(load_rulebook(), RULE_VARIANTS["gene_af_off"])
     result = evaluate_variant(missense_row(GNOMAD_E_EAS_AF="0.00165"), _ctx(_plp()), rb)
     bs1 = met(result, "BS1")
     assert bs1 and "0.001（顯性／X 性聯）" in bs1[0]["reason"]

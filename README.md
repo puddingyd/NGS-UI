@@ -3,6 +3,8 @@
 `scripts/acmg_engine/show_clinvar_record.py VARIATION_ID`：唯讀查某個 ClinVar 紀錄的每筆提交是否被算進 PS4（受影響個案）與原因。
 
 v10.90：個案清單與分類清單改為只 stat 各案登錄檔、有變動才重讀（`tertiary_output/_sample_list.json`），NFS v4.2 下主畫面不再每次開約 4,500 個小檔。
+v10.95：In-house ACMG 規則 v1.17 開啟依基因頻率門檻（`frequency.gene_threshold`：by_class "3"、classes lof／coding、PM2 × 0.2），需 `gene_af.sqlite` 並 `build_engine_results.py --all --force`。
+
 v10.94：基因頻率門檻新增 `classes`（只套用的類別，`["lof","coding"]` 讓非編碼／同義維持原門檻）與 `exclude_genes`（CYP21A2），評估規則 `gene_af_class3_coding_pm2x0.2`、`gene_af_class3_coding_excl_pm2x0.2`。
 
 v10.93：基因頻率門檻 `by_class: "3"`（功能喪失型／改變蛋白質／非編碼三類分開），評估規則 `gene_af_class3_pm2x0.2`。

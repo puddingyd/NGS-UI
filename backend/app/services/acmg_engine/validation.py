@@ -54,12 +54,18 @@ RULE_VARIANTS = {
 
 
 def _gene_threshold(**params) -> dict:
-    return {"frequency": {"gene_threshold": dict({"enabled": True}, **params)}}
+    # The evaluation variants keep their original meaning (whole gene, PM2 × 0.1)
+    # whatever the rulebook's current gene_threshold settings are.
+    base = {"enabled": True, "by_class": False, "classes": [], "exclude_genes": [], "pm2_ratio": 0.1}
+    return {"frequency": {"gene_threshold": dict(base, **params)}}
 
 
-# Gene-specific BS1 / PM2 (frequency.gene_threshold; needs gene_af.sqlite).  The
-# defaults are rulebook values (≥1★, 2nd highest, ≥10 variants, raise only, PM2 × 0.1).
+# Gene-specific BS1 / PM2 (frequency.gene_threshold; needs gene_af.sqlite).  Other
+# defaults are rulebook values (≥1★, 2nd highest, ≥10 variants, raise only).
+# v1.17 turned it on with the gene_af_class3_coding_pm2x0.2 settings; gene_af_off
+# compares against the inheritance defaults alone.
 RULE_VARIANTS.update({
+    "gene_af_off": {"frequency": {"gene_threshold": {"enabled": False}}},
     "gene_af": _gene_threshold(),
     "gene_af_2star": _gene_threshold(min_stars=2),
     "gene_af_top1": _gene_threshold(rank=1),

@@ -170,6 +170,8 @@ def test_gene_af_rule_variant_reports_cohort_impact(tmp_path, monkeypatch):
                               version={"refs_db": {"test": 1}})
     common = dict(OTHER, GNOMAD_E_AF="0.006")          # AR default BS1 0.5 % -> met; gene reference 0.9 % -> not
     publish(root, "24WE0003-nckuh", [LOF, common], shared)
+    off = validation.merge_rulebook(validation.load_rulebook(), validation.RULE_VARIANTS["gene_af_off"])
+    monkeypatch.setattr(validation, "load_rulebook", lambda: off)     # compare against the inheritance defaults
     report = validation.run(out_dir=tmp_path / "out", refs=shared, recurrence=None, moi_fn=lambda gene: {"AR"},
                             pheno_fn=lambda sid: {}, rule_variants={"gene_af": validation.RULE_VARIANTS["gene_af"]})
     impact = report["cohort_impact"]["gene_af"]

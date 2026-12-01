@@ -1,5 +1,5 @@
 {
-  "version": "ngsui-acmg-v1.16",
+  "version": "ngsui-acmg-v1.17",
   "description": "NGS-UI ACMG rule engine thresholds (plan docs/research/NGS_Integrated_Prioritization_Plan_v3.md section 5.2). Values marked provisional must be validated (section 5.2.10).",
   "points": {
     "supporting": 1,
@@ -51,18 +51,18 @@
     ],
     "pm2_xlinked_max": 0.0001,
     "gene_threshold": {
-      "enabled": false,
+      "enabled": true,
       "min_stars": 1,
       "rank": 2,
       "min_variants": 10,
       "only_raise": true,
-      "by_class": false,
-      "classes": [],
+      "by_class": "3",
+      "classes": ["lof", "coding"],
       "exclude_genes": [],
       "bs1_factor": 1.0,
-      "pm2_ratio": 0.1,
+      "pm2_ratio": 0.2,
       "cap": 0.05,
-      "note": "Gene-specific BS1 / PM2 (planned v1.17, off until the evaluation is reviewed): reference = the rank-th highest gnomAD AF (max of overall / East Asian, gnomAD genomes + dbNSFP) among the gene's ClinVar >=min_stars P/LP variants, the scored variant left out (gene_af.sqlite, scripts/acmg_engine/build_gene_af.py); used only with >=min_variants such variants. BS1 threshold = reference x bs1_factor, PM2 limit = reference x pm2_ratio (never above BS1); with only_raise they replace the inheritance default only when higher. A ClinGen VCEP threshold still comes first. Origin: G6PD c.1024C>T (Chinese-5, EAS 0.17 %) got BS1 at the X-linked 0.1 % default while known G6PD alleles reach ~1 % in East Asia. by_class: a loss-of-function variant is compared with the gene's loss-of-function P/LP and any other variant with the non-LoF P/LP (FLG's common truncating alleles otherwise lifted BS1 off common benign missense). by_class \"3\": loss-of-function, other protein-changing (missense, in-frame, stop-lost) and noncoding / synonymous variants each use their own class (synonymous and intronic variants rarely have >=min_variants P/LP, so they keep the inheritance default). classes: with by_class \"3\", the classes that use the gene threshold (empty = all); [\"lof\", \"coding\"] keeps noncoding / synonymous variants on the default, because noncoding P/LP are often hypomorphic or of variable penetrance (CFTR 5T, deep intronic) and lifted BS1 off common benign intronic / synonymous CFTR variants. exclude_genes: genes whose gnomAD AF is unreliable (CYP21A2: CYP21A1P gene conversion) keep the default."
+      "note": "Gene-specific BS1 / PM2 (v1.17, on; parameters chosen by the user 2026-12-01 after four ClinVar-labelled and in-house evaluations: by_class \"3\", classes lof + coding, PM2 x 0.2, no excluded genes): reference = the rank-th highest gnomAD AF (max of overall / East Asian, gnomAD genomes + dbNSFP) among the gene's ClinVar >=min_stars P/LP variants, the scored variant left out (gene_af.sqlite, scripts/acmg_engine/build_gene_af.py); used only with >=min_variants such variants. BS1 threshold = reference x bs1_factor, PM2 limit = reference x pm2_ratio (never above BS1); with only_raise they replace the inheritance default only when higher. A ClinGen VCEP threshold still comes first. Origin: G6PD c.1024C>T (Chinese-5, EAS 0.17 %) got BS1 at the X-linked 0.1 % default while known G6PD alleles reach ~1 % in East Asia. by_class: a loss-of-function variant is compared with the gene's loss-of-function P/LP and any other variant with the non-LoF P/LP (FLG's common truncating alleles otherwise lifted BS1 off common benign missense). by_class \"3\": loss-of-function, other protein-changing (missense, in-frame, stop-lost) and noncoding / synonymous variants each use their own class (synonymous and intronic variants rarely have >=min_variants P/LP, so they keep the inheritance default). classes: with by_class \"3\", the classes that use the gene threshold (empty = all); [\"lof\", \"coding\"] keeps noncoding / synonymous variants on the default, because noncoding P/LP are often hypomorphic or of variable penetrance (CFTR 5T, deep intronic) and lifted BS1 off common benign intronic / synonymous CFTR variants. exclude_genes: genes whose gnomAD AF is unreliable (CYP21A2: CYP21A1P gene conversion) keep the default."
     }
   },
   "recurrence": {
