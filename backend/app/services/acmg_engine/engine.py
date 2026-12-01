@@ -188,6 +188,122 @@ def _recessive_only(ctx: Context) -> bool:
     return bool(ctx.moi) and P.moi_codes(ctx.moi) <= {"AR"}
 
 
+def gene_af_limit(ctx: Context, rb: dict, gene: str, key: str) -> dict | None:
+    """Gene-specific frequency reference (rulebook ``frequency.gene_threshold``).
+
+    How common a disease allele can be depends on the disorder: the k-th most
+    common ClinVar P/LP variant of the gene (gnomAD AF on the engine's max-AF
+    scale) shows it.  The variant being scored is left out so a known
+    pathogenic variant cannot set its own threshold; ``rank`` 2 keeps a single
+    misclassified common variant from raising the gene's threshold.  None when
+    disabled, the table is not loaded or the gene has fewer than
+    ``min_variants`` qualifying variants."""
+    cfg = rb["frequency"].get("gene_threshold") or {}
+    if not cfg.get("enabled") or not gene:
+        return None
+    lookup = getattr(ctx.refs, "gene_plp_af", None)
+    rows = lookup(gene) if lookup else None
+    if not rows:
+        return None
+    min_stars = int(cfg.get("min_stars", 1))
+    pool, keys = _qualified_plp(rows, min_stars)
+    n = len(pool) - (key in keys)
+    if n < int(cfg.get("min_variants", 10)):
+        return None
+    rank = max(1, int(cfg.get("rank", 2)))
+    ref = None
+    seen = 0
+    for item in pool:
+        if item.get("variant_key") == key:
+            continue
+        seen += 1
+        if seen == rank:
+            ref = item
+            break
+    if ref is None:
+        return None
+    value = min(float(ref.get("af") or 0), float(cfg.get("cap", rb["frequency"]["ba1"])))
+    if value <= 0:
+        return None
+    return {"value": value, "rank": rank, "n": n, "min_stars": min_stars,
+            "variant": ref.get("variant_key") or "", "name": ref.get("name") or ""}
+
+
+_QUALIFIED: dict = {}
+
+
+def _qualified_plp(rows: list, min_stars: int) -> tuple[list, frozenset]:
+    """Rows with ≥min_stars, highest AF first, and their keys; cached per gene list object."""
+    cache_key = (id(rows), min_stars)
+    hit = _QUALIFIED.get(cache_key)
+    if hit is not None and hit[0] is rows:
+        return hit[1], hit[2]
+    pool = sorted((r for r in rows if int(r.get("stars") or 0) >= min_stars),
+                  key=lambda r: (-float(r.get("af") or 0), r.get("variant_key") or ""))
+    keys = frozenset(r.get("variant_key") for r in pool)
+    if len(_QUALIFIED) > 20000:
+        _QUALIFIED.clear()
+    _QUALIFIED[cache_key] = (rows, pool, keys)
+    return pool, keys
+
+
+def _gene_af_text(gene: str, limit: dict) -> str:
+    name = limit["name"].split(" (")[0] if limit["name"] else limit["variant"]
+    return (f"{gene} 已知致病變異頻率：{limit['n']} 個 ClinVar ≥{limit['min_stars']}★ P/LP 中"
+            f"第 {limit['rank']} 高 {_fmt_af(limit['value'])}（{name}）")
+
+
+def frequency_limits(ctx: Context, rb: dict, gene: str, key: str, spec: dict | None = None) -> dict:
+    """BS1 threshold and PM2 limit for a variant, with where each comes from.
+
+    Order: ClinGen VCEP specification → gene-specific (``gene_threshold``,
+    only above the default unless ``only_raise`` is false) → inheritance
+    default."""
+    cfg = rb["frequency"]
+    spec = spec if spec is not None else (ctx.refs.vcep(gene) or {})
+    vlabel = _vcep_label(spec)
+    ad_like = _ad_like(ctx, rb)
+    recessive = _recessive_only(ctx)
+    gene_cfg = cfg.get("gene_threshold") or {}
+    only_raise = gene_cfg.get("only_raise", True)
+    glimit = gene_af_limit(ctx, rb, gene, key)
+    out = {"ad_like": ad_like, "recessive": recessive, "gene_limit": glimit}
+
+    bs1 = _vcep_threshold(spec, "bs1", ad_like, recessive)
+    out["bs1_source"] = "vcep" if bs1 is not None else "default"
+    out["bs1_from"] = f"（{vlabel}）" if bs1 is not None else ""
+    if bs1 is None:
+        bs1 = cfg["bs1_ad_like"] if ad_like else cfg["bs1_other"]
+        out["bs1_default"] = bs1
+        if glimit:
+            value = glimit["value"] * float(gene_cfg.get("bs1_factor", 1.0))
+            if value > bs1 or not only_raise:
+                bs1, out["bs1_source"] = value, "gene"
+    out["bs1"] = bs1
+
+    pm2 = _vcep_threshold(spec, "pm2", ad_like, recessive)
+    out["pm2_source"] = "vcep" if pm2 is not None else "default"
+    out["pm2_from"] = f"（{vlabel}）" if pm2 is not None else ""
+    out["xlr"] = False
+    if pm2 is None:
+        xlr = _xlinked_recessive(ctx, rb) and "pm2_xlinked_max" in cfg
+        out["xlr"] = xlr
+        pm2 = (cfg["pm2_xlinked_max"] if xlr
+               else cfg["pm2_ad_like_max"] if ad_like
+               else cfg.get("pm2_recessive_max", cfg["pm2_other_max"]) if recessive
+               else cfg["pm2_other_max"])
+        out["pm2_from"] = ("（X 性聯隱性，女性可帶因）" if xlr
+                           else "（隱性遺傳）" if recessive and not ad_like else "")
+        if glimit:
+            ratio = float(gene_cfg.get("pm2_ratio", 0.1))
+            value = min(glimit["value"] * ratio, out["bs1"])
+            if ratio > 0 and (value > pm2 or not only_raise):
+                pm2, out["pm2_source"] = value, "gene"
+                out["pm2_from"] = f"（{_gene_af_text(gene, glimit)} × {ratio:g}）"
+    out["pm2"] = pm2
+    return out
+
+
 def _vcep_label(spec: dict) -> str:
     if not spec:
         return ""
@@ -904,7 +1020,8 @@ def evaluate_variant(rows, context: Context | None = None, rulebook: dict | None
     ad_like = _ad_like(ctx, rb)
     recessive = _recessive_only(ctx)
     exempt = protected or ctx.refs.ba1_exception(key)
-    spec = ctx.refs.vcep(P.text(row.get("GENE"))) or {}
+    gene = P.text(row.get("GENE"))
+    spec = ctx.refs.vcep(gene) or {}
     vlabel = _vcep_label(spec)
     if spec:
         flags.append({"code": "vcep", "message": f"套用 {vlabel} 規格（{spec.get('url') or ''}）"})
@@ -919,17 +1036,23 @@ def evaluate_variant(rows, context: Context | None = None, rulebook: dict | None
         else:
             evidence.append(_met("BA1", "stand_alone", f"最大 AF {_fmt_af(max_af)} > {ba1_threshold}{ba1_from}", rb))
             ba1 = True
-    bs1_threshold = _vcep_threshold(spec, "bs1", ad_like, recessive)
-    bs1_from = f"（{vlabel}）" if bs1_threshold is not None else ""
-    if bs1_threshold is None:
-        bs1_threshold = cfg["bs1_ad_like"] if ad_like else cfg["bs1_other"]
+    limits = frequency_limits(ctx, rb, gene, key, spec)
+    bs1_threshold, bs1_from = limits["bs1"], limits["bs1_from"]
+    bs1_gene = limits["bs1_source"] == "gene"
+    bs1_text = _fmt_af(bs1_threshold) if bs1_gene else bs1_threshold
     if not ba1 and max_af is not None and max_af > bs1_threshold and _vcep_allows(spec, "BS1"):
         if exempt:
-            evidence.append(Evidence("BS1", "not_met", reason=f"最大 AF {_fmt_af(max_af)} > {bs1_threshold}，但為已知致病變異或例外清單"))
+            evidence.append(Evidence("BS1", "not_met", reason=f"最大 AF {_fmt_af(max_af)} > {bs1_text}，但為已知致病變異或例外清單"))
         else:
-            mode = "顯性／X 性聯" if ad_like else ("遺傳模式未知" if ad_like is None else "隱性或混合")
-            evidence.append(_met("BS1", "strong", f"最大 AF {_fmt_af(max_af)} > {bs1_threshold}（{mode}）{bs1_from}", rb))
+            mode = (_gene_af_text(gene, limits["gene_limit"]) if bs1_gene
+                    else "顯性／X 性聯" if ad_like else ("遺傳模式未知" if ad_like is None else "隱性或混合"))
+            evidence.append(_met("BS1", "strong", f"最大 AF {_fmt_af(max_af)} > {bs1_text}（{mode}）{bs1_from}", rb))
             bs1 = True
+    elif (bs1_gene and not ba1 and max_af is not None and max_af > limits["bs1_default"]
+          and _vcep_allows(spec, "BS1")):
+        # the default threshold would have given BS1: say why the gene's own threshold did not
+        evidence.append(Evidence("BS1", "not_met", reason=f"最大 AF {_fmt_af(max_af)} ≤ {bs1_text}"
+                                                          f"（{_gene_af_text(gene, limits['gene_limit'])}）"))
     if ba1 or bs1:
         evidence.append(Evidence("PM2", "not_met", reason="族群頻率過高"))
     elif recurrent:
@@ -937,18 +1060,10 @@ def evaluate_variant(rows, context: Context | None = None, rulebook: dict | None
     elif not _vcep_allows(spec, "PM2"):
         evidence.append(Evidence("PM2", "not_met", reason=f"{vlabel} 規格不使用 PM2"))
     else:
-        limit = _vcep_threshold(spec, "pm2", ad_like, recessive)
-        vcep_limit = limit is not None
-        pm2_from = f"（{vlabel}）" if vcep_limit else ""
-        xlr = False
-        if limit is None:
-            xlr = _xlinked_recessive(ctx, rb) and "pm2_xlinked_max" in cfg
-            limit = (cfg["pm2_xlinked_max"] if xlr
-                     else cfg["pm2_ad_like_max"] if ad_like
-                     else cfg.get("pm2_recessive_max", cfg["pm2_other_max"]) if recessive
-                     else cfg["pm2_other_max"])
-            pm2_from = ("（X 性聯隱性，女性可帶因）" if xlr
-                        else "（隱性遺傳）" if recessive and not ad_like else "")
+        limit, pm2_from = limits["pm2"], limits["pm2_from"]
+        vcep_limit = limits["pm2_source"] == "vcep"
+        pm2_gene = limits["pm2_source"] == "gene"
+        xlr = limits["xlr"]
         pm2cfg = rb.get("pm2") or {}
         if not max_af:                                # missing or 0 in every large population database
             evidence.append(_met("PM2", pm2cfg.get("absent_strength", "supporting"),
@@ -959,10 +1074,12 @@ def evaluate_variant(rows, context: Context | None = None, rulebook: dict | None
                    else pm2cfg.get("recessive_low_strength") if xlr or (recessive and not ad_like) else None)
             strength = low or pm2cfg.get("rare_strength", "supporting")
             note = (("，X 性聯隱性頻率極低（ACMG 2015 原文）" if xlr
-                     else "，隱性遺傳頻率極低（ACMG 2015 原文）") if low and not vcep_limit else "")
-            evidence.append(_met("PM2", strength, f"最大 AF {_fmt_af(max_af)} ≤ {limit}{pm2_from}{note}", rb))
+                     else "，隱性遺傳頻率極低（ACMG 2015 原文）") if low and not vcep_limit and not pm2_gene else "")
+            shown = _fmt_af(limit) if pm2_gene else limit
+            evidence.append(_met("PM2", strength, f"最大 AF {_fmt_af(max_af)} ≤ {shown}{pm2_from}{note}", rb))
         else:
-            evidence.append(Evidence("PM2", "not_met", reason=f"最大 AF {_fmt_af(max_af)} > {limit}{pm2_from}"))
+            shown = _fmt_af(limit) if pm2_gene else limit
+            evidence.append(Evidence("PM2", "not_met", reason=f"最大 AF {_fmt_af(max_af)} > {shown}{pm2_from}"))
 
     # variant effect
     pvs1, splice_fallback = _pvs1(rows, row, ctx, rb, recurrent)

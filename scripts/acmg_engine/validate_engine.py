@@ -59,6 +59,8 @@ def main(argv=None) -> int:
         return 2
     out = args.out or Path(config.NGS_UI_HOME) / "acmg_validation" / time.strftime("%Y%m%d-%H%M%S")
     refs = runner.open_references(args.refs_dir)
+    if any(n.startswith("gene_af") for n in names) and "gene_af" not in refs.available:
+        print("警告：沒有 gene_af.sqlite（先跑 build_gene_af.py），gene_af 系列規則等於目前規則", file=sys.stderr)
     recurrence = runner.open_recurrence(args.recurrence_db)
     try:
         report = validation.run(

@@ -32,7 +32,8 @@ from pathlib import Path
 
 from . import parse as P
 from . import runner
-from .engine import Context, _clinvar, _primary_row, clinvar_adjust, evaluate_variant, load_rulebook
+from .engine import (Context, _clinvar, _primary_row, clinvar_adjust, evaluate_variant, frequency_limits,
+                     load_rulebook)
 
 ENGINE_CODES = ("PVS1", "PS1", "PM1", "PM2", "PM4", "PM5", "PP2", "PP3", "BA1", "BS1", "BP3", "BP4", "BP7")
 CLASSES = ("P", "LP", "VUS", "LB", "B")
@@ -50,7 +51,26 @@ RULE_VARIANTS = {
     "pp2_b35": {"pp2": {"max_benign_fraction": 0.35}},
     "pm1_1star+pp2_b20": {"pm1_clinvar": {"min_stars": 1}, "pp2": {"max_benign_fraction": 0.2}},
 }
-VARIANT_CRITERIA = ("PM1", "PP2")
+
+
+def _gene_threshold(**params) -> dict:
+    return {"frequency": {"gene_threshold": dict({"enabled": True}, **params)}}
+
+
+# Gene-specific BS1 / PM2 (frequency.gene_threshold; needs gene_af.sqlite).  The
+# defaults are rulebook values (≥1★, 2nd highest, ≥10 variants, raise only, PM2 × 0.1).
+RULE_VARIANTS.update({
+    "gene_af": _gene_threshold(),
+    "gene_af_2star": _gene_threshold(min_stars=2),
+    "gene_af_top1": _gene_threshold(rank=1),
+    "gene_af_min5": _gene_threshold(min_variants=5),
+    "gene_af_min20": _gene_threshold(min_variants=20),
+    "gene_af_pm2x1": _gene_threshold(pm2_ratio=1.0),
+    "gene_af_pm2x0.2": _gene_threshold(pm2_ratio=0.2),
+    "gene_af_bs1only": _gene_threshold(pm2_ratio=0),
+    "gene_af_both_ways": _gene_threshold(only_raise=False),
+})
+VARIANT_CRITERIA = ("PM1", "PP2", "BS1", "PM2")
 
 
 def merge_rulebook(base: dict, override: dict) -> dict:
@@ -390,6 +410,11 @@ def run(*, out_dir: Path, sample_ids=None, refs=None, recurrence=None, recurrenc
     refs = refs if refs is not None else runner.open_references()
     rb = load_rulebook()
     variant_rbs = {name: merge_rulebook(rb, override) for name, override in (rule_variants or {}).items()}
+    # frequency-threshold variants are also replayed on every case variant (cohort impact)
+    impact_rbs = {name: book for name, book in variant_rbs.items()
+                  if ((book["frequency"].get("gene_threshold") or {}).get("enabled"))}
+    impact = {name: _Impact() for name in impact_rbs}
+    genes_seen: set[str] = set()
     t0 = load_t0_labels(t0_clinvar) if t0_clinvar else None
     wes_candidates, wes_patients = _wes_recurrence_candidates(recurrence_db)
     manual = _manual_assertions(manual_db)
@@ -530,6 +555,13 @@ def run(*, out_dir: Path, sample_ids=None, refs=None, recurrence=None, recurrenc
                     labelled[key][f"engine@{name}"] = alt["engine_points"]
                     labelled[key]["fired"][name] = _fired(alt)
 
+            # 7b. cohort impact of frequency-threshold rule variants
+            if impact_rbs:
+                genes_seen.add(gene)
+                _replay_frequency(impact, impact_rbs, rb, rows, row, key, gene, result,
+                                  Context(test_type=test_type, moi=moi(gene), refs=case_refs),
+                                  causative=normalize_variant_id(vid) in case_causal)
+
             # 2. ClinGen VCEP criteria
             vcep_text = first_value(rows, "CLINGEN_VCEP_CRITERIA")
             if vcep_text and key not in vcep_seen:
@@ -620,7 +652,13 @@ def run(*, out_dir: Path, sample_ids=None, refs=None, recurrence=None, recurrenc
         "criteria_usage": _criteria_usage(labelled),
         "recurrence": _recurrence_summary(flagged, wes_candidates, wes_patients, wes_info, rb),
         "rule_variants": _rule_variant_summary(labelled, rule_variants or {}),
+        "cohort_impact": {name: item.summary() for name, item in impact.items()},
     }
+    if impact:
+        _write_tsv(out_dir / "gene_thresholds.tsv",
+                   _gene_threshold_rows(impact_rbs, rb, sorted(genes_seen), moi, refs))
+        _write_tsv(out_dir / "rule_variant_changes.tsv",
+                   [row for name, item in impact.items() for row in item.rows(name)])
     _write_tsv(out_dir / "clinvar_labelled.tsv",
                [{k: v for k, v in item.items() if k != "fired"} for item in labelled.values()])
     _write_tsv(out_dir / "recurrent_flagged.tsv",
@@ -632,6 +670,115 @@ def run(*, out_dir: Path, sample_ids=None, refs=None, recurrence=None, recurrenc
                                           encoding="utf-8")
     (out_dir / "report.md").write_text(render_markdown(report), encoding="utf-8")
     return report
+
+
+class _Impact:
+    """Changes one frequency rule variant makes on the case variants (no sample IDs)."""
+
+    def __init__(self):
+        self.checked = 0
+        self.changed = 0
+        self.transitions = Counter()
+        self.criteria = Counter()
+        self.causative = Counter()
+        self.variants: dict[str, dict] = {}
+
+    def add(self, key, info, old, new, causative):
+        self.changed += 1
+        before, after = class_code(old["engine_classification"]), class_code(new["engine_classification"])
+        self.transitions[f"{before}→{after}"] += 1
+        for code in ("BS1", "PM2"):
+            had, has = code in old["criteria"], code in new["criteria"]
+            if had != has:
+                self.criteria[f"{code} {'新增' if has else '移除'}"] += 1
+        if causative:
+            self.causative[f"{before}→{after}"] += 1
+        item = self.variants.setdefault(key, dict(info, cases=0, causative=0, before=before, after=after,
+                                                  points_before=old["engine_points"],
+                                                  points_after=new["engine_points"],
+                                                  criteria_before=old["criteria_text"],
+                                                  criteria_after=new["criteria_text"]))
+        item["cases"] += 1
+        item["causative"] += bool(causative)
+
+    def summary(self) -> dict:
+        return {"checked": self.checked, "changed": self.changed, "unique_variants": len(self.variants),
+                "transitions": dict(self.transitions.most_common()), "criteria": dict(self.criteria),
+                "causative": dict(self.causative)}
+
+    def rows(self, name: str) -> list[dict]:
+        return [dict({"rule": name, "variant": k}, **v)
+                for k, v in sorted(self.variants.items(), key=lambda kv: (-kv[1]["cases"], kv[0]))]
+
+
+def _frequency_decision(limits: dict, max_af) -> tuple:
+    return (max_af is not None and max_af > limits["bs1"], (not max_af) or max_af <= limits["pm2"])
+
+
+def _replay_frequency(impact, books, rb, rows, row, key, gene, result, ctx, *, causative) -> None:
+    """Re-evaluate a case variant under each frequency rule variant whose BS1 / PM2
+    decision differs from the current rules (the thresholds alone decide that)."""
+    max_af = (result.get("frequency") or {}).get("max_af")
+    base = old = None
+    for name, book in books.items():
+        impact[name].checked += 1
+        try:
+            if base is None:
+                base = _frequency_decision(frequency_limits(ctx, rb, gene, key), max_af)
+            if _frequency_decision(frequency_limits(ctx, book, gene, key), max_af) == base:
+                continue
+            old = old or evaluate_variant(rows, ctx, rb)
+            new = evaluate_variant(rows, ctx, book)
+        except Exception:  # noqa: BLE001 - one variant must not stop the report
+            continue
+        if (old["engine_points"], old["criteria_text"]) == (new["engine_points"], new["criteria_text"]):
+            continue
+        info = {"gene": gene, "hgvs_c": P.text(row.get("HGVS_C")).split(":")[-1],
+                "consequence": consequence_class(row), "max_af": max_af,
+                "clinvar": stars_label(clinvar_label(row))}
+        impact[name].add(key, info, old, new, causative)
+
+
+def _gene_threshold_rows(books: dict, rb: dict, genes: list[str], moi, refs) -> list[dict]:
+    """Genes whose BS1 / PM2 limits come from their own P/LP frequencies under each variant."""
+    out = []
+    for gene in genes:
+        ctx = Context(test_type="WES", moi=moi(gene), refs=refs)
+        try:
+            base = frequency_limits(ctx, rb, gene, "")
+        except Exception:  # noqa: BLE001
+            continue
+        for name, book in books.items():
+            lim = frequency_limits(ctx, book, gene, "")
+            glimit = lim.get("gene_limit")
+            if not glimit or "gene" not in (lim["bs1_source"], lim["pm2_source"]):
+                continue
+            out.append({"rule": name, "gene": gene, "moi": ",".join(sorted(moi(gene) or ())) or "unknown",
+                        "plp_variants": glimit["n"], "reference_af": glimit["value"],
+                        "reference_variant": glimit["variant"], "reference_name": glimit["name"],
+                        "bs1_default": base["bs1"], "bs1": lim["bs1"], "bs1_source": lim["bs1_source"],
+                        "pm2_default": base["pm2"], "pm2": lim["pm2"], "pm2_source": lim["pm2_source"]})
+    return out
+
+
+def render_cohort_impact(report: dict) -> list[str]:
+    impact = report.get("cohort_impact") or {}
+    if not impact:
+        return []
+    lines = ["### 院內個案影響（頻率門檻相關規則）", "",
+             "對每個個案的每個變異，用目前規則與調整後規則各算一次（ClinVar 沒有遮住），列出規則自算分類的改變。"
+             "同一變異在多個個案各算一次；變異明細在 rule_variant_changes.tsv（沒有檢體編號），"
+             "各基因門檻在 gene_thresholds.tsv。", "",
+             "| 規則 | 檢查變異數 | 改變 | 不同變異 | BS1／PM2 增減 | 分類改變（前→後） | 判讀者標為致病（狀態 1）者 |",
+             "|---|---|---|---|---|---|---|"]
+    for name, item in impact.items():
+        crit = "、".join(f"{k} {v}" for k, v in sorted(item["criteria"].items())) or "—"
+        trans = "、".join(f"{k} {v}" for k, v in item["transitions"].items()) or "—"
+        causal = "、".join(f"{k} {v}" for k, v in item["causative"].items()) or "—"
+        lines.append(f"| {name} | {item['checked']} | {item['changed']} | {item['unique_variants']} | {crit} | "
+                     f"{trans} | {causal} |")
+    lines.append("")
+    return lines
 
 
 def _fired(result: dict) -> dict:
@@ -646,7 +793,9 @@ def _criterion_lr(items: list[dict], name: str, code: str) -> dict:
     b = sum(1 for i in blb if code in (i["fired"].get(name) or {}))
     lr = None
     if plp and blb and (a or b):
-        lr = round(((a + 0.5) / (len(plp) + 1)) / ((b + 0.5) / (len(blb) + 1)), 2)
+        p_rate, b_rate = (a + 0.5) / (len(plp) + 1), (b + 0.5) / (len(blb) + 1)
+        # benign criteria: how much more often B/LB than P/LP meet it
+        lr = round(b_rate / p_rate if code.startswith("B") else p_rate / b_rate, 2)
     return {"plp_fired": a, "plp_n": len(plp), "blb_fired": b, "blb_n": len(blb), "lr": lr}
 
 
@@ -850,16 +999,23 @@ def render_rule_variants(report: dict) -> list[str]:
             lines.append(f"- {name}：{json.dumps(override, ensure_ascii=False)}")
     lines.append("")
     for subset, block in rv["subsets"].items():
+        codes = [c for c in VARIANT_CRITERIA if any(c in (s.get("criteria") or {}) for s in block.values())]
+        head = "".join(f" {c} 致病／良性符合 | {c} LR |" for c in codes)
         lines += [f"### {'全部' if subset == 'all' else 'missense'}", "",
-                  "| 規則 | AUC | P/LP ≥6 | B/LB ≤−1 | B/LB ≥6（誤判） | PM1 致病／良性符合 | PM1 LR+ | PP2 致病／良性符合 | PP2 LR+ |",
-                  "|---|---|---|---|---|---|---|---|---|"]
+                  f"| 規則 | AUC | P/LP ≥6 | B/LB ≤−1 | B/LB ≥6（誤判） |{head}",
+                  "|---|---|---|---|---|" + "---|---|" * len(codes)]
         for name, s in block.items():
-            pm1, pp2 = s["criteria"]["PM1"], s["criteria"]["PP2"]
+            cells = ""
+            for code in codes:
+                c = s["criteria"].get(code) or {}
+                cells += (f" {c.get('plp_fired', 0)}/{c.get('plp_n', 0)}、{c.get('blb_fired', 0)}/{c.get('blb_n', 0)} | "
+                          f"{_num(c.get('lr'))} |")
             lines.append(f"| {name} | {_num(s['auc'])} | {_pct(s['plp_ge6'])} | {_pct(s['blb_le_minus1'])} | "
-                         f"{_pct(s['blb_ge6'])} | {pm1['plp_fired']}/{pm1['plp_n']}、{pm1['blb_fired']}/{pm1['blb_n']} | "
-                         f"{_num(pm1['lr'])} | {pp2['plp_fired']}/{pp2['plp_n']}、{pp2['blb_fired']}/{pp2['blb_n']} | "
-                         f"{_num(pp2['lr'])} |")
+                         f"{_pct(s['blb_ge6'])} |{cells}")
         lines.append("")
+    lines += ["BS1 的 LR 是良性方向（良性變異符合比例 ÷ 致病變異符合比例，Strong 應約 18.7 倍）；"
+              "其他是致病方向。BS1 致病變異符合數越少越好，PM2 良性變異符合數越少越好。", ""]
+    lines += render_cohort_impact(report)
     lines += ["限制：PM1 與 PP2 本身就是從 ClinVar 算出來的（PP2 的基因計數包含這個變異自己），"
               "所以這裡的數字偏樂觀；用 --refs-dir 指定較舊的參考表並加 --t0-clinvar 做時間切分較可靠。", ""]
     return lines

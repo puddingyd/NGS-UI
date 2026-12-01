@@ -123,7 +123,7 @@ def test_run_reports_every_section(tmp_path, monkeypatch):
     rv = report["rule_variants"]
     assert set(rv["subsets"]["all"]) == {"current", "pp2_loose"}
     cur = rv["subsets"]["all"]["current"]
-    assert cur["plp"] == 1 and cur["blb"] == 1 and set(cur["criteria"]) == {"PM1", "PP2"}
+    assert cur["plp"] == 1 and cur["blb"] == 1 and set(cur["criteria"]) == {"PM1", "PP2", "BS1", "PM2"}
     assert cur["criteria"]["PP2"]["plp_n"] == 1
     assert "## 7." in validation.render_markdown(report)
     assert report["cases"] == {"WES": 2}
@@ -155,3 +155,28 @@ def test_run_reports_every_section(tmp_path, monkeypatch):
         text = (out / name).read_text(encoding="utf-8")
         assert "24WE000" not in text and "mrn:" not in text and "reviewer" not in text, name
     assert "## 4." in (out / "report.md").read_text(encoding="utf-8")
+
+
+def test_gene_af_rule_variant_reports_cohort_impact(tmp_path, monkeypatch):
+    from app import config
+
+    root = tmp_path / "root"
+    monkeypatch.setattr(config, "PIPELINE_OUT_ROOT", root)
+    monkeypatch.setattr(config, "LEGACY_TERTIARY_OUTPUT_ROOT", tmp_path / "legacy_ui")
+    monkeypatch.setattr(config, "LEGACY_PIPELINE_OUT_ROOT", tmp_path / "legacy_pipe")
+    plp = [{"variant_key": f"chr1-{5000 + i}-A-G", "stars": 1, "af": af, "name": f"c.{i}A>G"}
+           for i, af in enumerate([0.02, 0.009] + [0.00001] * 10)]
+    shared = StaticReferences(lof_genes={"GENE1": ("yes", "ClinGen HI=3")}, gene_af={"GENE1": plp},
+                              version={"refs_db": {"test": 1}})
+    common = dict(OTHER, GNOMAD_E_AF="0.006")          # AR default BS1 0.5 % -> met; gene reference 0.9 % -> not
+    publish(root, "24WE0003-nckuh", [LOF, common], shared)
+    report = validation.run(out_dir=tmp_path / "out", refs=shared, recurrence=None, moi_fn=lambda gene: {"AR"},
+                            pheno_fn=lambda sid: {}, rule_variants={"gene_af": validation.RULE_VARIANTS["gene_af"]})
+    impact = report["cohort_impact"]["gene_af"]
+    assert impact["checked"] == 2 and impact["changed"] == 1 and impact["unique_variants"] == 1
+    assert impact["criteria"] == {"BS1 移除": 1}
+    rows = (tmp_path / "out" / "rule_variant_changes.tsv").read_text().splitlines()
+    assert len(rows) == 2 and "chr1-2000-G-A" in rows[1] and "24WE" not in "".join(rows)
+    genes = (tmp_path / "out" / "gene_thresholds.tsv").read_text().splitlines()
+    assert len(genes) == 2 and "\tGENE1\t" in genes[1] and "0.009" in genes[1]
+    assert "院內個案影響" in validation.render_markdown(report)

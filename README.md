@@ -3,6 +3,8 @@
 `scripts/acmg_engine/show_clinvar_record.py VARIATION_ID`：唯讀查某個 ClinVar 紀錄的每筆提交是否被算進 PS4（受影響個案）與原因。
 
 v10.90：個案清單與分類清單改為只 stat 各案登錄檔、有變動才重讀（`tertiary_output/_sample_list.json`），NFS v4.2 下主畫面不再每次開約 4,500 個小檔。
+v10.91：In-house ACMG 依基因調整 BS1／PM2 頻率門檻（規則檔 `frequency.gene_threshold`，目前關閉）：`scripts/acmg_engine/build_gene_af.py` 從 ClinVar P/LP 與 gnomAD genome VCF／dbNSFP 建 `gene_af.sqlite`，`show_gene_af.py GENE` 查單一基因，`validate_engine.py --rule-variants all` 比較各參數（ClinVar 標籤與院內個案影響）。
+
 v10.89：準備把平台搬到 datalake：排程改用主機設定範本（`scripts/install_ngs_ui_service.py --timers`），新增 `scripts/migrate_ngs_ui_home.py`（唯讀檢查 → `--copy` → 停機 `--final`），搬家後個案不因路徑改變而重建。步驟見 `docs/ops/DGM_DGX_DUAL_HOST_PLAN.md` 階段 1。
 
 v10.86：候選診斷清單的顯性列，若同基因也有隱性疾病，同基因其他異合子變異也列在下方（例：CAPN3）；「同基因另一個變異」只列 VUS 以上，B／LB 不列。

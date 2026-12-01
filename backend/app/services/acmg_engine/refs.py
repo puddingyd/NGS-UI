@@ -94,6 +94,12 @@ class References:
         None when the table (schema ≥3) is not loaded."""
         return None
 
+    def gene_plp_af(self, gene: str) -> list[dict] | None:
+        """The gene's ClinVar ≥1★ P/LP variants with their gnomAD AF on the engine scale,
+        highest first: [{"variant_key", "stars", "af", "af_grpmax", "grpmax", "name"}];
+        ``[]`` when the gene has none, None when the table (gene_af.sqlite) is not loaded."""
+        return None
+
 
 @dataclass
 class StaticReferences(References):
@@ -114,6 +120,7 @@ class StaticReferences(References):
     clinvar_cases: dict | None = None        # variation_id -> {"submitters", "individuals"}
     biallelic: dict | None = None            # variation_id -> {"submitters", "hom", "comphet", "trans", "independent", "detail"}
     functional: dict | None = None           # variation_id -> {"submitters", "detail"}
+    gene_af: dict | None = None              # gene -> [ {variant_key, stars, af, name} ] (any order)
     version: dict = field(default_factory=dict)
 
     @property
@@ -211,3 +218,8 @@ class StaticReferences(References):
         if not variation_id:
             return {}
         return dict(self.functional.get(str(variation_id), {}))
+
+    def gene_plp_af(self, gene):
+        if self.gene_af is None:
+            return None
+        return sorted(self.gene_af.get(gene) or [], key=lambda r: (-float(r["af"]), r["variant_key"]))
