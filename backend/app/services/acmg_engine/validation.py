@@ -72,6 +72,7 @@ RULE_VARIANTS.update({
     "gene_af_class": _gene_threshold(by_class=True),
     "gene_af_class_pm2x0.2": _gene_threshold(by_class=True, pm2_ratio=0.2),
     "gene_af_class_2star_pm2x0.2": _gene_threshold(by_class=True, min_stars=2, pm2_ratio=0.2),
+    "gene_af_class3_pm2x0.2": _gene_threshold(by_class="3", pm2_ratio=0.2),
 })
 VARIANT_CRITERIA = ("PM1", "PP2", "BS1", "PM2")
 
@@ -745,7 +746,9 @@ def _replay_frequency(impact, books, rb, rows, row, key, gene, result, ctx, *, c
 def _gene_threshold_rows(books: dict, rb: dict, genes: list[str], moi, refs) -> list[dict]:
     """Genes whose BS1 / PM2 limits come from their own P/LP frequencies under each variant."""
     out = []
-    classes = {"all": None, "lof": {"CONSEQUENCE": "stop_gained"}, "other": {"CONSEQUENCE": "missense_variant"}}
+    classes = {"all": None, "lof": {"CONSEQUENCE": "stop_gained"}, "other": {"CONSEQUENCE": "missense_variant"},
+               "coding": {"CONSEQUENCE": "missense_variant"}, "noncoding": {"CONSEQUENCE": "synonymous_variant"}}
+    wanted = {None: ("all",), "2": ("lof", "other"), "3": ("lof", "coding", "noncoding")}
     for gene in genes:
         ctx = Context(test_type="WES", moi=moi(gene), refs=refs)
         try:
@@ -754,9 +757,9 @@ def _gene_threshold_rows(books: dict, rb: dict, genes: list[str], moi, refs) -> 
             continue
         for name, book in books.items():
             by_class = (book["frequency"].get("gene_threshold") or {}).get("by_class")
-            for label, row in classes.items():
-                if (label == "all") == bool(by_class):
-                    continue
+            mode = None if not by_class else ("3" if str(by_class) == "3" else "2")
+            for label in wanted[mode]:
+                row = classes[label]
                 lim = frequency_limits(ctx, book, gene, "", row=row)
                 glimit = lim.get("gene_limit")
                 if not glimit or "gene" not in (lim["bs1_source"], lim["pm2_source"]):

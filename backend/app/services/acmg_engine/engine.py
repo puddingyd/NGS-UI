@@ -207,10 +207,16 @@ def gene_af_limit(ctx: Context, rb: dict, gene: str, key: str, row: dict | None 
         return None
     min_stars = int(cfg.get("min_stars", 1))
     lof = None
-    if cfg.get("by_class") and row is not None and any("lof" in r for r in rows[:1]):
+    by_class = cfg.get("by_class")
+    if by_class and row is not None:
         # loss-of-function and other variants are compared with P/LP of their own class:
-        # FLG's common truncating alleles say nothing about how common a benign missense can be
-        lof = bool(P.consequences(row.get("CONSEQUENCE")) & P.LOF_CONSEQUENCES)
+        # FLG's common truncating alleles say nothing about how common a benign missense can be.
+        # "3" also separates protein-changing (missense, in-frame) from noncoding / synonymous.
+        lof = variant_class(row, three=str(by_class) == "3")
+        if lof in ("coding", "noncoding") and not any("kind" in r for r in rows[:1]):
+            lof = None                                   # table without classes: whole gene
+        elif isinstance(lof, bool) and not any("lof" in r for r in rows[:1]):
+            lof = None
     pool, keys = _qualified_plp(rows, min_stars, lof)
     n = len(pool) - (key in keys)
     if n < int(cfg.get("min_variants", 10)):
@@ -237,15 +243,36 @@ def gene_af_limit(ctx: Context, rb: dict, gene: str, key: str, row: dict | None 
 _QUALIFIED: dict = {}
 
 
-def _qualified_plp(rows: list, min_stars: int, lof: bool | None = None) -> tuple[list, frozenset]:
+_PROTEIN_CHANGE = P.MISSENSE | P.INFRAME | P.STOP_LOST | {"protein_altering_variant"}
+
+
+def variant_class(row: dict, three: bool = False):
+    """bool (loss of function or not) for the two-class split; "lof" / "coding" /
+    "noncoding" for the three-class split."""
+    csq = P.consequences(row.get("CONSEQUENCE"))
+    if csq & P.LOF_CONSEQUENCES:
+        return "lof" if three else True
+    if not three:
+        return False
+    return "coding" if csq & _PROTEIN_CHANGE else "noncoding"
+
+
+def _plp_matches(r: dict, cls) -> bool:
+    if cls is None:
+        return True
+    if isinstance(cls, bool):
+        return bool(r.get("lof")) == cls
+    return r.get("kind") == cls
+
+
+def _qualified_plp(rows: list, min_stars: int, lof=None) -> tuple[list, frozenset]:
     """Rows with ≥min_stars (and of the given class), highest AF first, and their keys;
     cached per gene list object."""
     cache_key = (id(rows), min_stars, lof)
     hit = _QUALIFIED.get(cache_key)
     if hit is not None and hit[0] is rows:
         return hit[1], hit[2]
-    pool = sorted((r for r in rows if int(r.get("stars") or 0) >= min_stars
-                   and (lof is None or bool(r.get("lof")) == lof)),
+    pool = sorted((r for r in rows if int(r.get("stars") or 0) >= min_stars and _plp_matches(r, lof)),
                   key=lambda r: (-float(r.get("af") or 0), r.get("variant_key") or ""))
     keys = frozenset(r.get("variant_key") for r in pool)
     if len(_QUALIFIED) > 20000:
@@ -256,7 +283,8 @@ def _qualified_plp(rows: list, min_stars: int, lof: bool | None = None) -> tuple
 
 def _gene_af_text(gene: str, limit: dict) -> str:
     name = limit["name"].split(" (")[0] if limit["name"] else limit["variant"]
-    kind = {True: "功能喪失型 ", False: "非功能喪失型 "}.get(limit.get("lof"), "")
+    kind = {True: "功能喪失型 ", False: "非功能喪失型 ", "lof": "功能喪失型 ",
+            "coding": "改變蛋白質（非截斷）的 ", "noncoding": "非編碼或同義 "}.get(limit.get("lof"), "")
     return (f"{gene} 已知致病變異頻率：{limit['n']} 個 ClinVar ≥{limit['min_stars']}★ {kind}P/LP 中"
             f"第 {limit['rank']} 高 {_fmt_af(limit['value'])}（{name}）")
 

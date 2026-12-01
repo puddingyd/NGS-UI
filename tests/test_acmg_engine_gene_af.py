@@ -253,3 +253,30 @@ def test_name_is_lof():
     assert gene_af.name_is_lof("c.408C>A (p.Tyr136Ter)") is True
     assert gene_af.name_is_lof("c.1006+1G>A") is True
     assert gene_af.name_is_lof("") is False
+
+
+# ── by_class "3": protein-changing and noncoding / synonymous separately ──────
+def test_name_kind():
+    assert gene_af.name_kind("c.1376G>T (p.Arg459Leu)") == "coding"
+    assert gene_af.name_kind("c.1507_1509del (p.Phe508del)") == "coding"
+    assert gene_af.name_kind("c.35del (p.Gly12fs)") == "lof"
+    assert gene_af.name_kind("c.1006+1G>A") == "lof"
+    assert gene_af.name_kind("c.123C>T (p.Gly41=)") == "noncoding"
+    assert gene_af.name_kind("c.-22G>T") == "noncoding"
+    assert gene_af.name_kind("c.1210-12T>C") == "noncoding"
+
+
+def test_three_classes_keep_defaults_for_synonymous():
+    rows = [dict(r, kind="coding") for r in _plp(top=(0.009, 0.006))] + [
+        {"variant_key": "chr1-9000-A-G", "stars": 2, "af": 0.02, "name": "c.9A>G (p.Gly3=)", "kind": "noncoding"}]
+    ctx = _ctx(rows, moi=("AD",))
+    book = _book(by_class="3")
+    missense = gene_af_limit(ctx, book, "GENE1", KEY, missense_row())
+    assert missense["lof"] == "coding" and missense["value"] == 0.006
+    syn = missense_row(CONSEQUENCE="synonymous_variant", HGVS_P="ENSP1:p.Arg34=")
+    assert gene_af_limit(ctx, book, "GENE1", KEY, syn) is None             # 1 noncoding P/LP: default kept
+    lim = frequency_limits(ctx, book, "GENE1", KEY, row=syn)
+    assert lim["pm2_source"] == "default" and lim["bs1_source"] == "default"
+    # a table without classes falls back to the whole gene
+    plain = _ctx(_plp(), moi=("AD",))
+    assert gene_af_limit(plain, book, "GENE1", KEY, syn)["value"] == 0.006

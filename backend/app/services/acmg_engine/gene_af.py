@@ -338,14 +338,28 @@ def build_gene_af_db(out_dir: Path, *, clinvar_summary: Path, gnomad_dir: Path, 
     return counts
 
 
-def name_is_lof(name: str) -> bool:
-    """Stop-gain, frameshift or canonical splice from the stored ClinVar name ("c.… (p.…)")."""
+def name_kind(name: str) -> str:
+    """Class of a stored ClinVar name ("c.… (p.…)"): "lof" (stop-gain, frameshift,
+    canonical splice), "coding" (other protein change: missense, in-frame, stop-lost)
+    or "noncoding" (synonymous, intronic, UTR)."""
     hgvs_c, _, rest = (name or "").partition(" (")
-    record = {"hgvs_c": hgvs_c.strip(), "hgvs_p": rest.rstrip(")").strip() if rest else ""}
+    hgvs_p = rest.rstrip(")").strip() if rest else ""
     try:
-        return classify_clinvar(record)[0] in ("truncating", "splice")
-    except Exception:  # noqa: BLE001 - unparsable name: not loss of function
-        return False
+        kind = classify_clinvar({"hgvs_c": hgvs_c.strip(), "hgvs_p": hgvs_p})[0]
+    except Exception:  # noqa: BLE001 - unparsable name
+        kind = "other"
+    if kind in ("truncating", "splice"):
+        return "lof"
+    if kind == "missense":
+        return "coding"
+    if hgvs_p.startswith("p.") and "=" not in hgvs_p and "?" not in hgvs_p:
+        return "coding"
+    return "noncoding"
+
+
+def name_is_lof(name: str) -> bool:
+    """Stop-gain, frameshift or canonical splice from the stored ClinVar name."""
+    return name_kind(name) == "lof"
 
 
 class GeneAfTable:
@@ -369,7 +383,8 @@ class GeneAfTable:
                 "SELECT variant_key, stars, af, af_grpmax, grpmax, name FROM plp_af WHERE gene=? "
                 "ORDER BY af DESC, variant_key", (gene,)).fetchall()
             self._cache[gene] = [{"variant_key": k, "stars": int(s), "af": float(a), "af_grpmax": g,
-                                  "grpmax": gp or "", "name": n or "", "lof": name_is_lof(n or "")}
+                                  "grpmax": gp or "", "name": n or "", "kind": name_kind(n or ""),
+                                  "lof": name_kind(n or "") == "lof"}
                                  for k, s, a, g, gp, n in rows]
         return self._cache[gene]
 
