@@ -280,3 +280,16 @@ def test_three_classes_keep_defaults_for_synonymous():
     # a table without classes falls back to the whole gene
     plain = _ctx(_plp(), moi=("AD",))
     assert gene_af_limit(plain, book, "GENE1", KEY, syn)["value"] == 0.006
+
+
+def test_classes_and_exclude_genes():
+    rows = [dict(r, kind="noncoding") for r in _plp(top=(0.009, 0.006))]
+    ctx = _ctx(rows, moi=("AR",))
+    syn = missense_row(CONSEQUENCE="synonymous_variant", HGVS_P="ENSP1:p.Arg34=")
+    assert gene_af_limit(ctx, _book(by_class="3"), "GENE1", KEY, syn)["value"] == 0.006
+    book = _book(by_class="3", classes=["lof", "coding"])
+    assert gene_af_limit(ctx, book, "GENE1", KEY, syn) is None
+    assert frequency_limits(ctx, book, "GENE1", KEY, row=syn)["bs1_source"] == "default"
+    coding = _ctx([dict(r, kind="coding") for r in _plp(top=(0.009, 0.006))], moi=("AR",))
+    assert gene_af_limit(coding, book, "GENE1", KEY, missense_row())["value"] == 0.006
+    assert gene_af_limit(coding, _book(exclude_genes=["GENE1"]), "GENE1", KEY, missense_row()) is None

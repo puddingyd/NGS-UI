@@ -73,6 +73,9 @@ RULE_VARIANTS.update({
     "gene_af_class_pm2x0.2": _gene_threshold(by_class=True, pm2_ratio=0.2),
     "gene_af_class_2star_pm2x0.2": _gene_threshold(by_class=True, min_stars=2, pm2_ratio=0.2),
     "gene_af_class3_pm2x0.2": _gene_threshold(by_class="3", pm2_ratio=0.2),
+    "gene_af_class3_coding_pm2x0.2": _gene_threshold(by_class="3", classes=["lof", "coding"], pm2_ratio=0.2),
+    "gene_af_class3_coding_excl_pm2x0.2": _gene_threshold(by_class="3", classes=["lof", "coding"],
+                                                           exclude_genes=["CYP21A2"], pm2_ratio=0.2),
 })
 VARIANT_CRITERIA = ("PM1", "PP2", "BS1", "PM2")
 

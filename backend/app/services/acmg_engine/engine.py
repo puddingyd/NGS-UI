@@ -201,6 +201,8 @@ def gene_af_limit(ctx: Context, rb: dict, gene: str, key: str, row: dict | None 
     cfg = rb["frequency"].get("gene_threshold") or {}
     if not cfg.get("enabled") or not gene:
         return None
+    if gene in set(cfg.get("exclude_genes") or ()):
+        return None                    # gnomAD AF unreliable for the gene (e.g. pseudogene conversion)
     lookup = getattr(ctx.refs, "gene_plp_af", None)
     rows = lookup(gene) if lookup else None
     if not rows:
@@ -217,6 +219,9 @@ def gene_af_limit(ctx: Context, rb: dict, gene: str, key: str, row: dict | None 
             lof = None                                   # table without classes: whole gene
         elif isinstance(lof, bool) and not any("lof" in r for r in rows[:1]):
             lof = None
+        classes = cfg.get("classes")
+        if classes and isinstance(lof, str) and lof not in classes:
+            return None                # e.g. noncoding: hypomorphic / variable-penetrance P/LP (CFTR 5T)
     pool, keys = _qualified_plp(rows, min_stars, lof)
     n = len(pool) - (key in keys)
     if n < int(cfg.get("min_variants", 10)):
