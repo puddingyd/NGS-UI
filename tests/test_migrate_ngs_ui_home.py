@@ -169,3 +169,15 @@ def test_records_and_excluded_symlinks_are_not_reported_as_work(tool, homes, mon
     assert "symlinks pointing into the old location: 1" in out
     assert f"{src}/data/link" in out and "hdd-backup-1/link" not in out
     assert "skip  .nf_work.ngs-ui-locks/" in out
+
+
+def test_copy_is_rate_limited_by_default(tool, homes, monkeypatch):
+    src, dst, conn = homes
+    calls = []
+    real = tool.run
+    monkeypatch.setattr(tool, "run", lambda cmd, **kw: calls.append(cmd) or real(cmd, **kw))
+    assert run(tool, monkeypatch, src, dst, "--copy") == 0
+    assert f"--bwlimit={tool.COPY_BWLIMIT_MB * 1024}" in calls[-1]
+    assert run(tool, monkeypatch, src, dst, "--copy", "--bwlimit", "0") == 0
+    assert not any(a.startswith("--bwlimit") for a in calls[-1])
+    assert tool.rsync_args(src, dst, bwlimit_mb=20)[2] == "--bwlimit=20480"

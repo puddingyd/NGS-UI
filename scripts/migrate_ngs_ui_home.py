@@ -38,6 +38,7 @@ from pathlib import Path
 
 DEFAULT_SOURCE = Path("/home/n102968/NGS_UI")
 DEFAULT_TARGET = Path("/home/datalake_Intermediate/pipeline/NGS_UI")
+COPY_BWLIMIT_MB = 50      # default for --copy while the platform is in use
 MARKER = ".ngs_ui_migration.json"
 
 # Not copied (paths relative to the source root). nf_work is a bind mount of
@@ -146,10 +147,17 @@ def walk_files(root: Path, *, tops: set[str] | None = None):
 
 # ── rsync ──────────────────────────────────────────────────────────────────
 def rsync_args(source: Path, target: Path, *, delete: bool = False, dry_run: bool = False,
-               itemize: bool = False, stats: bool = False, progress: bool = False) -> list[str]:
+               itemize: bool = False, stats: bool = False, progress: bool = False,
+               bwlimit_mb: int = 0) -> list[str]:
     # -rlptH: no owner/group (same uid on both hosts; avoids chown errors on
     # the NFS export); -x never crosses into another mount such as nf_work.
     args = ["rsync", "-rlptHx"]
+    if bwlimit_mb > 0:
+        # Unthrottled, rsync fills the page cache with tens of GB waiting to
+        # be written to NFS, and every other request on that mount (the web
+        # service's reads) queues behind it.  Capping the rate keeps the
+        # queue short.  rsync takes KiB/s.
+        args.append(f"--bwlimit={bwlimit_mb * 1024}")
     if delete:
         args += ["--delete"] + [f"--filter=P {p}" for p in PROTECT]
     args += [f"--exclude={e}" for e in EXCLUDES]
@@ -560,6 +568,9 @@ def main() -> int:
     mode.add_argument("--copy", action="store_true", help="copy while the service runs")
     mode.add_argument("--final", action="store_true", help="final copy; service and jobs stopped")
     mode.add_argument("--verify", action="store_true", help="compare only")
+    ap.add_argument("--bwlimit", type=int, default=None, metavar="MB",
+                    help="copy rate limit in MB/s (default 50 for --copy so the platform stays usable, "
+                         "none for --final; 0 = no limit)")
     args = ap.parse_args()
     source, target = args.source.resolve(), args.target
     if not (source / "NGS-UI").is_dir():
@@ -592,7 +603,9 @@ def main() -> int:
             raise SystemExit(f"ngs-ui.service runs from {home}, not {source}")
         target.mkdir(parents=True, exist_ok=True)
         started = time.time()
-        run(rsync_args(source, target, progress=True))
+        limit = COPY_BWLIMIT_MB if args.bwlimit is None else args.bwlimit
+        say(f"rate limit: {limit} MB/s" if limit > 0 else "rate limit: none")
+        run(rsync_args(source, target, progress=True, bwlimit_mb=limit))
         say(f"\nFirst copy done in {(time.time() - started) / 60:.0f} min. Repeat --copy to catch up, "
             "then stop the service and run --final.")
         return 0
@@ -616,7 +629,7 @@ def main() -> int:
         say("   " + line)
     say("== final copy (with --delete; python3.12/, venv/, _setup/ in the target are kept)")
     target.mkdir(parents=True, exist_ok=True)
-    run(rsync_args(source, target, delete=True, progress=True))
+    run(rsync_args(source, target, delete=True, progress=True, bwlimit_mb=args.bwlimit or 0))
     say("== checksum pass: case/review state and every SQLite database up to 8 GB")
     checksum_pass(source, target)
     say("== exact modification times for reference data")
