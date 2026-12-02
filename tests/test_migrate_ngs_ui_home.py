@@ -181,3 +181,17 @@ def test_copy_is_rate_limited_by_default(tool, homes, monkeypatch):
     assert run(tool, monkeypatch, src, dst, "--copy", "--bwlimit", "0") == 0
     assert not any(a.startswith("--bwlimit") for a in calls[-1])
     assert tool.rsync_args(src, dst, bwlimit_mb=20)[2] == "--bwlimit=20480"
+
+
+def test_non_sqlite_db_files_and_references_to_uncopied_paths_are_not_problems(tool, homes, monkeypatch, capsys):
+    src, dst, conn = homes
+    write(src / "biotools" / "exomiser" / "2508_hg38_clinvar.mv.db", "H2 database, not SQLite")
+    write(src / "hosts" / "dgm.env",
+          f"NGS_UI_HOST=dgm\nNGS_UI_VENV_PYTHON={src}/NGS-UI/.venv/bin/python\n")
+    conn.close()
+    assert run(tool, monkeypatch, src, dst, "--final") == 0
+    out = capsys.readouterr().out
+    assert "PROBLEMS" not in out and "not a database" not in out
+    refs = out.split("still name the old location")[1]
+    assert "data/prs_config.json" in refs and "hosts/dgm.env" not in refs
+    assert (dst / tool.MARKER).exists()

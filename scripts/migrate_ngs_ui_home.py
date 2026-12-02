@@ -64,6 +64,7 @@ EXCLUDES = (
 # Present only in the target (shared Python built in stage 0); never deleted.
 PROTECT = ("/python3.12/", "/venv/", "/_setup/")
 # Stay at their old path on the local disk; hosts/<host>.env points at them.
+SQLITE_HEADER = b"SQLite format 3\x00"
 KEEP_LOCAL = ("nf_work", ".nf_work.ngs-ui-locks", "prs_validation_work", ".prs_storage_tool")
 # Files whose old paths are only a record (what was used when they were
 # written); the code opens the configured locations, so they need no edit.
@@ -354,7 +355,9 @@ def _moved_reference(line: str, old: Path) -> bool:
     prefix = str(old).rstrip("/")
     for match in re.finditer(re.escape(prefix) + r"(/[^\s\"',;:]*)?", line):
         rest = (match.group(1) or "").lstrip("/")
-        if rest.split("/")[0] not in KEEP_LOCAL:
+        # Paths that are not copied (nf_work, NGS-UI/.venv, ...) stay valid
+        # at the old location, so pointing at them is intended.
+        if rest.split("/")[0] not in KEEP_LOCAL and not excluded(rest):
             return True
     return False
 
@@ -461,6 +464,13 @@ def same_mtimes(source: Path, target: Path) -> tuple[int, list[str]]:
 def quick_checks(target: Path) -> list[str]:
     problems = []
     for db in sqlite_files(target, max_size=QUICK_CHECK_MAX):
+        try:
+            with open(db, "rb") as handle:
+                if handle.read(16) != SQLITE_HEADER:
+                    continue  # e.g. Exomiser's H2 *.mv.db; compared by size/mtime above
+        except OSError as exc:
+            problems.append(f"{db.relative_to(target)}: {exc}")
+            continue
         try:
             # immutable: no locking and no -wal/-shm files left in the copy
             conn = sqlite3.connect(f"file:{db}?immutable=1", uri=True, timeout=30)
