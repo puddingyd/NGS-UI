@@ -169,6 +169,8 @@ DGX 當備援時（DGM 停機），在 DGX 上就直接本機啟動二級，不�
 
 **0-6e 補記：複製時平台卡住（2026-12-01）。** 第一次 `--copy`（不限速）時平台卡住：rsync 寫入的資料在記憶體累積到 18 GB 待寫（`/proc/meminfo` Writeback），平台的執行緒都卡在 `rpc_wait_bit_killable`（NFS 讀取排在這 18 GB 寫入後面）；rsync 停在 D 狀態、`pkill` 無效，期間曾有 15 秒完全沒有 WRITE 完成，約 15 分鐘後才寫完、平台恢復。改法：`migrate_ngs_ui_home.py --copy` 預設限速 50 MB/s（`--bwlimit MB` 可調、0＝不限；`--final` 時服務已停，預設不限速）。可另外把複製目標經另一個 Isilon 節點（DGX 用的 10.11.34.43）臨時掛載在 `/mnt/ngsui_copy`，讓複製與平台各用一條 NFS 連線；同一個 export，寫入的就是同一份資料。複製時用 `grep Writeback /proc/meminfo` 監看，若持續超過 1–2 GB 就降低限速。
 
+**0-6f 阻礙：DGM 網路卡只有 100 Mb/s（2026-12-02）。** 經 .43 的第二個掛載複製時，待寫資料仍停在約 20 GB、30 秒只完成 673 次 WRITE（約 11 MB/s）。檢查發現 DGM 到 Isilon 走 `enp1s0`（經 192.168.84.253 路由），`ethtool` 顯示 **Speed 100Mb/s**，上限約 11–12 MB/s，與實測一致；TCP 沒有重傳（30 秒 0 次），所以不是封包遺失，而是頻寬滿了。限速 50 MB/s 高於連線上限，所以待寫資料照樣累積。影響：搬家 `--copy` 約 510 GB 要 13 小時以上且會占滿平台的網路；更重要的是 `NGS_UI_HOME` 搬到 datalake 後，GeneBe（44 GB SQLite）、gnomAD、dbNSFP 等都要經這條 100 Mb/s 讀取，三級後處理與平台會非常慢。**階段 1 切換前必須先把 DGM 對外連線恢復到 1 Gb/s 以上**（查網路卡協商、網路線、交換器埠設定），之後再繼續 `--copy`。
+
 **階段 0 主機準備全部完成（2026-11-30）**：0-1 UID 統一、0-2 DGX bind mount、0-3 DGX Pangolin 快取與 Somatic reference、0-4 DGX Python 3.12 環境（`NGS_UI/python3.12`、`NGS_UI/venv`）、0-5 DGM→DGX ssh 金鑰、0-6 DGM 改 NFS v4.2。未做：DGM 端反向補 `/datalake_*` 路徑（第 0.1 節第 2 點，選做，目前不需要）；`NGS_UI/_setup/`（安裝檔與測試用程式快照）待階段 1 結束後清除。
 
 ### 0.4.2 二級透過 ssh 啟動的需求
