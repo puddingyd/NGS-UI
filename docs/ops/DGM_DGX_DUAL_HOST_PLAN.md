@@ -174,6 +174,7 @@ DGX 當備援時（DGM 停機），在 DGX 上就直接本機啟動二級，不�
 2026-12-02 01:55 UTC（台北 09:55）以 `ethtool -r enp1s0` 重新協商，再次以 100 Mbps 連上並記 `downgraded by SmartSpeed`（ssh 中斷數分鐘；服務、datalake 掛載正常，複製殘留的待寫資料寫完）。確認不是暫時性問題，需現場檢查網路線／接頭／交換器埠（或改接 eno1），已請使用者轉資訊室。搬家暫停到恢復 1 Gb/s。
 使用者確認 12/01 11:39–11:40 機房施工、搬動過 DGM 主機，降速應與搬動時的網路線／接頭／接點有關；現場依序檢查：重新插緊兩端 → 換一條確定良好的 Cat5e／Cat6 短線直接接交換器（避開轉接頭、牆面資訊插座）→ 換交換器埠 → 改用 eno1，每步以 `journalctl -k` 看是否出現 `Link is Up 1000 Mbps` 且沒有 SmartSpeed。
 **2026-12-02 現場處理後 `enp1s0` 恢復 1000 Mb/s**；搬家 `--copy` 改用預設目標路徑、`--bwlimit 60` 繼續。
+**第一次 `--copy` 完成（2026-12-02）**：實際以 `--bwlimit 30` 執行，309 分鐘、共 546 GB、46,323 個檔案，平台照常使用。下一步：停機前再跑一次 `--copy` 補差異，然後依步驟 4–8 停機切換。biotools 先照 B1 放 datalake；若切換後第一批三級的後處理（尤其 GeneBe）明顯變慢，可在 `hosts/dgm.env` 暫設 `NGS_UI_BIOTOOLS_DIR=/home/n102968/NGS_UI/biotools`（舊目錄仍在）改讀本機，再評估 B2。
 
 **階段 0 主機準備全部完成（2026-11-30）**：0-1 UID 統一、0-2 DGX bind mount、0-3 DGX Pangolin 快取與 Somatic reference、0-4 DGX Python 3.12 環境（`NGS_UI/python3.12`、`NGS_UI/venv`）、0-5 DGM→DGX ssh 金鑰、0-6 DGM 改 NFS v4.2。未做：DGM 端反向補 `/datalake_*` 路徑（第 0.1 節第 2 點，選做，目前不需要）；`NGS_UI/_setup/`（安裝檔與測試用程式快照）待階段 1 結束後清除。
 
