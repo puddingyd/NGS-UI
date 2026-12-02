@@ -173,6 +173,7 @@ DGX 當備援時（DGM 停機），在 DGX 上就直接本機啟動二級，不�
 核心記錄（`journalctl -k`）：2026-12-01 03:39:07 UTC（台北 11:39）連線為 1000 Mbps，03:40:24 斷線，25 秒後以 100 Mbps 恢復並記 `Link Speed was downgraded by SmartSpeed`（igb 在 1 Gb/s 建不起連線時自動降速，通常是網路線或接頭只剩兩對線可用，或交換器埠問題）；錯誤計數皆為 0。所以 11/30 量到的平台變慢（個案清單 20 秒）發生在降速之前，仍是 NFS v4.2 開檔的問題；12/01 複製時平台卡住則是在降速之後。
 2026-12-02 01:55 UTC（台北 09:55）以 `ethtool -r enp1s0` 重新協商，再次以 100 Mbps 連上並記 `downgraded by SmartSpeed`（ssh 中斷數分鐘；服務、datalake 掛載正常，複製殘留的待寫資料寫完）。確認不是暫時性問題，需現場檢查網路線／接頭／交換器埠（或改接 eno1），已請使用者轉資訊室。搬家暫停到恢復 1 Gb/s。
 使用者確認 12/01 11:39–11:40 機房施工、搬動過 DGM 主機，降速應與搬動時的網路線／接頭／接點有關；現場依序檢查：重新插緊兩端 → 換一條確定良好的 Cat5e／Cat6 短線直接接交換器（避開轉接頭、牆面資訊插座）→ 換交換器埠 → 改用 eno1，每步以 `journalctl -k` 看是否出現 `Link is Up 1000 Mbps` 且沒有 SmartSpeed。
+**2026-12-02 現場處理後 `enp1s0` 恢復 1000 Mb/s**；搬家 `--copy` 改用預設目標路徑、`--bwlimit 60` 繼續。
 
 **階段 0 主機準備全部完成（2026-11-30）**：0-1 UID 統一、0-2 DGX bind mount、0-3 DGX Pangolin 快取與 Somatic reference、0-4 DGX Python 3.12 環境（`NGS_UI/python3.12`、`NGS_UI/venv`）、0-5 DGM→DGX ssh 金鑰、0-6 DGM 改 NFS v4.2。未做：DGM 端反向補 `/datalake_*` 路徑（第 0.1 節第 2 點，選做，目前不需要）；`NGS_UI/_setup/`（安裝檔與測試用程式快照）待階段 1 結束後清除。
 
