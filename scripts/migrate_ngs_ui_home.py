@@ -606,7 +606,7 @@ def main() -> int:
         limit = COPY_BWLIMIT_MB if args.bwlimit is None else args.bwlimit
         say(f"rate limit: {limit} MB/s" if limit > 0 else "rate limit: none")
         run(rsync_args(source, target, progress=True, bwlimit_mb=limit))
-        say(f"\nFirst copy done in {(time.time() - started) / 60:.0f} min. Repeat --copy to catch up, "
+        say(f"\nCopy done in {(time.time() - started) / 60:.0f} min. Repeat --copy to catch up, "
             "then stop the service and run --final.")
         return 0
 
