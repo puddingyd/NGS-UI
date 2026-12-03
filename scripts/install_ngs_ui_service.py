@@ -62,9 +62,10 @@ TASKS = (
 )
 
 
-# Host-local reference tree (app.default_paths); NGS_UI_BIOTOOLS_DIR is its
-# ngs_ui/ subdirectory unless hosts/<host>.env says otherwise.
-DEFAULT_REF_DIR = "/home/pipeline/reference/hg38"
+# Platform reference of each host: the settings page (data/host_settings.json,
+# app.default_paths), unless hosts/<host>.env overrides it.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+from app import default_paths  # noqa: E402  (standard library only)
 
 
 def die(message: str) -> None:
@@ -117,7 +118,7 @@ def installed_host() -> str:
     """Host of the installed web unit, from its EnvironmentFile hosts/<host>.env."""
     for match in re.finditer(r"(\S+)\.env\b", systemctl_show("EnvironmentFiles")):
         name = Path(match.group(1)).name
-        if name in HOSTS:
+        if default_paths.HOST_RE.match(name):
             return name
     return ""
 
@@ -140,9 +141,12 @@ def render(values: dict[str, str], template: Path = TEMPLATE) -> str:
 
 def env_file_text(host: str, emr: str) -> str:
     example = REPO / "deploy" / "hosts" / f"{host}.env.example"
-    if not example.is_file():
-        die(f"missing {example}")
-    text = example.read_text(encoding="utf-8")
+    if example.is_file():
+        text = example.read_text(encoding="utf-8")
+    else:   # a new host (e.g. b200): start from the offline standby template
+        text = (REPO / "deploy" / "hosts" / "dgx.env.example").read_text(encoding="utf-8")
+        text = re.sub(r"^NGS_UI_HOST=.*$", "NGS_UI_HOST=" + host, text, flags=re.M)
+        text = text.replace("for DGX (standby host; runs when DGM is down)", f"for {host}")
     if emr:
         text = re.sub(r"^NGS_UI_EMR_CLIENT_ID=.*$", "NGS_UI_EMR_CLIENT_ID=" + emr, text, flags=re.M)
     return text
@@ -199,7 +203,7 @@ def sudo(*args: str) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--host", choices=HOSTS, help="default: host of the installed ngs-ui.service")
+    ap.add_argument("--host", help="host name (dgm, dgx, ...); default: host of the installed ngs-ui.service")
     ap.add_argument("--home", type=Path, help="NGS_UI_HOME (default: parent of this repo)")
     ap.add_argument("--python", type=Path, help="python of the NGS-UI virtualenv")
     ap.add_argument("--user", default=getpass.getuser())
@@ -212,14 +216,21 @@ def main() -> int:
     ap.add_argument("--install", action="store_true")
     args = ap.parse_args()
 
-    host = args.host or installed_host()
+    host = (args.host or installed_host()).strip().lower()
     if not host:
         die("cannot tell which host this is from the installed ngs-ui.service; pass --host dgm or --host dgx")
+    if not default_paths.HOST_RE.match(host):
+        die(f"invalid host name: {host!r}")
     home = args.home or default_home()
     env_file = home / "hosts" / f"{host}.env"
     python = args.python or default_python(home, env_file)
-    biotools = (env_file_value(env_file, "NGS_UI_BIOTOOLS_DIR")
-                or str(Path(env_file_value(env_file, "NGS_UI_REF_DIR") or DEFAULT_REF_DIR) / "ngs_ui"))
+    if env_file_value(env_file, "NGS_UI_BIOTOOLS_DIR"):
+        biotools = env_file_value(env_file, "NGS_UI_BIOTOOLS_DIR")
+    elif env_file_value(env_file, "NGS_UI_REF_DIR"):
+        biotools = str(Path(env_file_value(env_file, "NGS_UI_REF_DIR")) / default_paths.BIOTOOLS_SUBDIR)
+    else:
+        os.environ.setdefault("NGS_UI_HOME", str(home))
+        biotools = str(default_paths.biotools_dir(host))
     values = {
         "HOST": host, "USER": args.user, "REPO": str(REPO), "NGS_UI_HOME": str(home),
         "BIOTOOLS_DIR": biotools,

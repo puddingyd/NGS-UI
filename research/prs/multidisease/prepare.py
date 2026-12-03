@@ -15,6 +15,7 @@ import sqlite3
 import subprocess
 
 from ..absolute_risk.registry import DISEASES, NEW_DISEASES
+from ..model_lock import patch as patch_model_lock
 from .common import SCORING, command, plink, rows, score_values, sha, write_json
 from .reconstruction import rules
 from .ancestry_input import header, COLUMNS
@@ -23,6 +24,7 @@ from .ancestry_input import header, COLUMNS
 def legacy():
     spec = importlib.util.spec_from_file_location('fixed_chd_model', SCORING/'method2_score.py')
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    patch_model_lock(module)  # lock checked by content: resources may have moved
     return module
 
 

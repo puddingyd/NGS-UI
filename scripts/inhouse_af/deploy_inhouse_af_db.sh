@@ -24,7 +24,10 @@
 # =========================================================
 set -euo pipefail
 
-BIOTOOLS_DEFAULT="${NGS_UI_BIOTOOLS_DIR:-${NGS_UI_REF_DIR:-/home/pipeline/reference/hg38}/ngs_ui}"
+# Platform reference of this host (settings page; app/default_paths.py).
+NGS_UI_BIOTOOLS_DEFAULT=$(python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../backend/app/default_paths.py" biotools_dir 2>/dev/null \
+  || echo "${NGS_UI_REF_DIR:-/home/pipeline/reference/hg38}/ngs_ui")
+BIOTOOLS_DEFAULT="${NGS_UI_BIOTOOLS_DIR:-$NGS_UI_BIOTOOLS_DEFAULT}"
 DEST="${NGS_UI_INHOUSE_AF_DB:-$BIOTOOLS_DEFAULT/inhouse_af/inhouse_af.hg38.vcf.gz}"
 SRC=""
 PROBE_REGION="chr1:10146-10146"   # 早期常見位點，用來確認索引可查

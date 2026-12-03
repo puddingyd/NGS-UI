@@ -26,12 +26,10 @@ import subprocess
 from pathlib import Path
 from typing import Iterable
 
-from ..config import INHOUSE_AF_DB
+from .. import config, default_paths
 
 _CONTIG_ALIASES = ("chrM", "MT", "M", "chrMT")
-_DEFAULT_BCFTOOLS_SIF = Path(
-    "/home/pipeline/nextflow_containers/bcftools_1.23.1.sif"
-)
+BCFTOOLS_SIF_NAME = "bcftools_1.23.1.sif"
 _MAX_UNINDEXED_SCAN_BYTES = 64 * 1024 * 1024
 
 
@@ -121,22 +119,22 @@ def _table_from_lines(lines: Iterable[str]) -> dict[tuple[int, str, str], dict]:
     return out
 
 
-def _bcftools_command() -> list[str] | None:
+def _bcftools_command(db: Path | None = None) -> list[str] | None:
     binary = os.environ.get("BCFTOOLS_BIN", "bcftools")
     if shutil.which(binary):
         return [binary]
 
     sif_raw = os.environ.get("BCFTOOLS_SIF", "")
-    sif = Path(sif_raw) if sif_raw else _DEFAULT_BCFTOOLS_SIF
+    sif = Path(sif_raw) if sif_raw else default_paths.container(BCFTOOLS_SIF_NAME)
     if sif.is_file() and shutil.which("apptainer"):
-        binds = os.environ.get("APPTAINER_BIND", "/home")
+        binds = os.environ.get("APPTAINER_BIND") or (str(Path(db).resolve().parent) if db else "/home")
         return ["apptainer", "exec", "--bind", binds, str(sif), "bcftools"]
     return None
 
 
 def _indexed_region_lines(path: Path) -> tuple[list[str], str]:
     """Return chrM VCF records plus the query method used."""
-    bcftools = _bcftools_command()
+    bcftools = _bcftools_command(path)
     if bcftools is not None:
         for contig in _CONTIG_ALIASES:
             try:
@@ -192,16 +190,19 @@ def _small_file_lines(path: Path) -> tuple[list[str], str]:
 
 
 _TABLE: dict[tuple[int, str, str], dict] | None = None
+_TABLE_PATH = ""
 _LOADED_FROM = ""
 _QUERY_METHOD = ""
 
 
 def _load(force: bool = False) -> dict[tuple[int, str, str], dict]:
-    global _TABLE, _LOADED_FROM, _QUERY_METHOD
-    if _TABLE is not None and not force:
+    global _TABLE, _LOADED_FROM, _QUERY_METHOD, _TABLE_PATH
+    path = Path(config.INHOUSE_AF_DB)
+    # Reload when the configured database moved (settings page); a table set
+    # without a recorded path (tests) is kept.
+    if _TABLE is not None and not force and _TABLE_PATH in ("", str(path)):
         return _TABLE
-
-    path = Path(INHOUSE_AF_DB)
+    _TABLE_PATH = str(path)
     if not path.is_file():
         _TABLE = {}
         _LOADED_FROM = ""

@@ -6,7 +6,10 @@
 # immutable reference used only for review-TSV annotation.
 set -euo pipefail
 
-BIOTOOLS_DEFAULT="${NGS_UI_BIOTOOLS_DIR:-${NGS_UI_REF_DIR:-/home/pipeline/reference/hg38}/ngs_ui}"
+# Platform reference of this host (settings page; app/default_paths.py).
+NGS_UI_BIOTOOLS_DEFAULT=$(python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../backend/app/default_paths.py" biotools_dir 2>/dev/null \
+  || echo "${NGS_UI_REF_DIR:-/home/pipeline/reference/hg38}/ngs_ui")
+BIOTOOLS_DEFAULT="${NGS_UI_BIOTOOLS_DIR:-$NGS_UI_BIOTOOLS_DEFAULT}"
 DEST="${NGS_UI_GPN_MSA_DB:-$BIOTOOLS_DEFAULT/gpn_msa/scores.tsv.bgz}"
 BASE_URL="https://huggingface.co/datasets/songlab/gpn-msa-hg38-scores/resolve/main"
 FORCE=0

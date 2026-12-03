@@ -273,8 +273,7 @@ def annotsv_command(vcf: Path, output: Path, ngs_home: Path | None = None) -> li
     whose annotations duplicated the pipeline's); ``ngs_home`` is unused and
     kept for callers.
     """
-    from ..default_paths import annotsv_annotations_dir  # noqa: PLC0415
-    from .host_paths import host_default  # noqa: PLC0415
+    from ..default_paths import annotsv_annotations_dir, container  # noqa: PLC0415
 
     binary = os.environ.get("ANNOTSV_BIN")
     annotation_env = os.environ.get("ANNOTSV_ANNOTATIONS")
@@ -286,10 +285,7 @@ def annotsv_command(vcf: Path, output: Path, ngs_home: Path | None = None) -> li
         command = [binary]
     else:
         image_env = os.environ.get("NGS_UI_ANNOTSV_SIF")
-        images = [Path(image_env)] if image_env else [
-            Path(host_default("/datalake_Intermediate/pipeline/nextflow_containers/annotsv_3.5.10.sif")),
-            Path("/home/pipeline/nextflow_containers/annotsv_3.5.10.sif"),
-        ]
+        images = [Path(image_env)] if image_env else [container("annotsv_3.5.10.sif")]
         image = next((p for p in images if p.is_file()), None)
         runtime = shutil.which("apptainer")
         if image is None or runtime is None:

@@ -17,6 +17,18 @@ system python3 as the service account.  Nothing changes without --apply.
                             so no case is rebuilt).  Services and jobs must be
                             stopped.  Retired items stay in OLD.  data/prs_config.json
                             is rewritten (backup kept).  --rollback moves back.
+  import-prs [--from DIR] [--apply]
+                            Move the INTERVENE PRS resources (model, lock,
+                            scorefiles, reference panel, dbSNP, containers,
+                            Nextflow configs) from the research project into
+                            ngs_ui/prs/intervene (rename when on the same
+                            filesystem, else copy), turn their paths into
+                            ${prs_dir} / @NGS_UI_PRS_DIR@ placeholders and
+                            rewrite data/prs_config.json (backups kept).
+  import-containers [--apply]
+                            Copy the images NGS-UI runs into ngs_ui/containers
+                            and rewrite data/somatic_config.json to
+                            ${containers_dir} / ${ref_dir} / ${binds}.
   sync --push [--apply]     DGM: local tree → datalake master.
   sync --pull [--apply]     DGX/B200: datalake master → local tree.
                             rsync -a (times kept) with --delete; build work
@@ -28,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -36,6 +49,9 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+from app import default_paths  # noqa: E402  (standard library only)
 
 DEFAULT_REF_DIR = "/home/pipeline/reference/hg38"
 SUBDIR = "ngs_ui"
@@ -97,6 +113,13 @@ OVERRIDE_VARS = ("NGS_UI_BIOTOOLS_DIR", "NGS_UI_REF_DIR", "NGS_UI_GENEBE_DB", "N
                  "NGS_UI_LITVAR2_DB", "NGS_UI_CLINVAR_LATEST_DIR", "NGS_UI_INHOUSE_AF_DB",
                  "NGS_UI_ACMG_REFS_DIR", "NGS_UI_MANE_SUMMARY", "NGS_UI_CDS_CANDIDATE_BED",
                  "NGS_UI_PRS_BUNDLE", "CLINVAR_MITO_VCF", "GENEBE_SIF", "EXOMISER_HOME", "LIRICAL_HOME")
+PRS_SOURCE = "/home/n102968/2026_INTERVENE_PRS"   # research project the resources came from
+PRS_LOCK = "pipeline/PGS004879_integrated_v2/method2_model_lock.json"
+PRS_LOCK_SHA256 = "a3b2bb7a52762d3232cd7e72040b26470c882e5afce66d8e574edc9faeda1083"
+# Everything NGS-UI's PRS reads, relative to the research project / ngs_ui/prs/intervene.
+PRS_ITEMS = ("pipeline/PGS004879_integrated_v2", "sensitivity/canonical_v0", "resources/config",
+             "resources/containers", "resources/dbsnp157", "resources/reference_panels",
+             "resources/scorefiles")
 JOB_PATTERNS = ("dragen_run", "postprocess_batch", "somatic_run", "prs_run", "pgx_reannotate",
                 "build_engine_results", "hpo_update", "litvar2_update", "clinvar_latest",
                 "exomiser-cli", "lirical-cli")
@@ -149,9 +172,12 @@ def host_env(home: Path) -> dict[str, str]:
 
 
 def biotools_dir(env: dict[str, str]) -> Path:
+    """This host's tree: an env override, else the settings page."""
     if env.get("NGS_UI_BIOTOOLS_DIR"):
         return Path(env["NGS_UI_BIOTOOLS_DIR"])
-    return Path(env.get("NGS_UI_REF_DIR") or DEFAULT_REF_DIR) / SUBDIR
+    if env.get("NGS_UI_REF_DIR"):
+        return Path(env["NGS_UI_REF_DIR"]) / SUBDIR
+    return default_paths.biotools_dir(env.get("NGS_UI_HOST") or None)
 
 
 def default_master() -> Path:
@@ -192,7 +218,7 @@ def check(home: Path) -> int:
         path = tree / rel
         mark = "ok " if path.exists() else "-- "
         say(f"  {mark} {label:<24} {rel}  {size_text(path) if path.exists() else '(missing)'}")
-    annotsv = Path(env.get("NGS_UI_REF_DIR") or DEFAULT_REF_DIR) / "tertiary/annotsv_annotations/share/AnnotSV"
+    annotsv = tree.parent / "tertiary/annotsv_annotations/share/AnnotSV"
     say(f"  {'ok ' if annotsv.is_dir() else '-- '} {'AnnotSV annotations':<24} {annotsv}")
     for name in RETIRED:
         if (tree / name).exists():
@@ -205,6 +231,19 @@ def check(home: Path) -> int:
                 old = old_location(value, tree) or (key == "NGS_UI_BIOTOOLS_DIR" and Path(value) != tree)
                 problems += old
                 say(f"  {'OLD' if old else 'ok '} {path.name}: {key}={value}")
+    say("\nContainers (ngs_ui/containers)")
+    for name in default_paths.CONTAINER_IMAGES:
+        path = tree / default_paths.CONTAINERS_SUBDIR / name
+        say(f"  {'ok ' if path.is_file() else '-- '} {name}")
+    say("\nPRS resources (ngs_ui/prs/intervene)")
+    for rel in PRS_ITEMS:
+        path = tree / default_paths.PRS_SUBDIR / rel
+        say(f"  {'ok ' if path.exists() else '-- '} {rel}")
+    say("\nHost-specific paths left in shared settings (should be placeholders)")
+    for name in ("prs_config.json", "somatic_config.json"):
+        for value in json_strings(home / "data" / name):
+            if value.startswith("/") and not value.startswith("${"):
+                say(f"  note data/{name}: {value}")
     prs = home / "data" / "prs_config.json"
     for value in json_strings(prs):
         if "/biotools" in value or value.startswith(str(tree)):
@@ -373,6 +412,263 @@ def rollback(target: Path, apply: bool, force: bool) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- import-prs
+def backup_name(path: Path, tag: str) -> Path:
+    base = path.name + f".bak-{tag}-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    candidate, n = path.with_name(base), 1
+    while candidate.exists():
+        n += 1
+        candidate = path.with_name(f"{base}-{n}")
+    return candidate
+
+
+def write_json(path: Path, data, tag: str) -> Path:
+    """Atomically rewrite a JSON settings file, keeping a dated backup."""
+    backup = backup_name(path, tag)
+    shutil.copy2(path, backup)
+    tmp = path.with_name("." + path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    shutil.copymode(path, tmp)
+    os.replace(tmp, path)
+    return backup
+
+
+def placeholder(value: str, table: list[tuple[str, str]]) -> str:
+    """Replace the first (longest) matching directory prefix by its placeholder."""
+    for prefix, name in table:
+        prefix = prefix.rstrip("/")
+        if value == prefix or value.startswith(prefix + "/"):
+            return name + value[len(prefix):]
+    return value
+
+
+def prefix_table(tree: Path, extra: list[tuple[str, str]] = ()) -> list[tuple[str, str]]:
+    """Directory prefixes of this host and their placeholders, longest first."""
+    ref = tree.parent if tree.name == SUBDIR else default_paths.ref_dir()
+    pairs = list(extra) + [(str(tree / default_paths.CONTAINERS_SUBDIR), "${containers_dir}"),
+                           (str(tree / default_paths.PRS_SUBDIR), "${prs_dir}"),
+                           (str(tree), "${biotools_dir}"), (str(ref), "${ref_dir}")]
+    seen, out = set(), []
+    for prefix, name in sorted(pairs, key=lambda p: -len(p[0])):
+        if prefix not in seen:
+            seen.add(prefix)
+            out.append((prefix, name))
+    return out
+
+
+def walk_strings(value, change):
+    if isinstance(value, str):
+        return change(value)
+    if isinstance(value, list):
+        return [walk_strings(v, change) for v in value]
+    if isinstance(value, dict):
+        return {k: walk_strings(v, change) for k, v in value.items()}
+    return value
+
+
+def move_item(src: Path, dst: Path, apply: bool) -> str:
+    """Rename when on the same filesystem; else copy (the original stays)."""
+    same = os.stat(src).st_dev == os.stat(dst.parent if dst.parent.exists() else nearest(dst)).st_dev
+    if not apply:
+        return "rename" if same else f"copy {size_text(src)}"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if same:
+        os.rename(src, dst)
+        return "renamed"
+    tmp = dst.with_name("." + dst.name + ".importing")
+    if tmp.exists():
+        shutil.rmtree(tmp) if tmp.is_dir() and not tmp.is_symlink() else tmp.unlink()
+    if src.is_dir() and not src.is_symlink():
+        shutil.copytree(src, tmp, symlinks=True, copy_function=shutil.copy2)
+    else:
+        shutil.copy2(src, tmp, follow_symlinks=False)
+    os.rename(tmp, dst)
+    return "copied (original kept)"
+
+
+def nearest(path: Path) -> Path:
+    while not path.exists():
+        path = path.parent
+    return path
+
+
+def tokenize_nextflow(path: Path, table: list[tuple[str, str]], apply: bool) -> list[str]:
+    """Turn host paths in a Nextflow config into @NGS_UI_*@ tokens."""
+    tokens = {"${prs_dir}": "@NGS_UI_PRS_DIR@", "${biotools_dir}": "@NGS_UI_BIOTOOLS_DIR@",
+              "${ref_dir}": "@NGS_UI_REF_DIR@", "${containers_dir}": "@NGS_UI_BIOTOOLS_DIR@/containers"}
+    text = path.read_text(encoding="utf-8")
+    new = text
+    for prefix, name in table:
+        if name in tokens:
+            new = re.sub(re.escape(prefix.rstrip("/")) + r"(?=[/'\"\s,;)]|$)", tokens[name], new, flags=re.M)
+    left = sorted(set(re.findall(r"/home/[^\s'\",;)]+", new)))
+    for rel in re.findall(r"@NGS_UI_PRS_DIR@/([^\s'\",;)]+)", new):
+        parts = Path(rel).parts
+        if not any(parts[:len(Path(i).parts)] == Path(i).parts for i in PRS_ITEMS):
+            left.append(f"@NGS_UI_PRS_DIR@/{rel} (not moved)")
+    if new != text:
+        say(f"  {path.name}: host paths → @NGS_UI_*@ tokens")
+        if apply:
+            backup = path.with_name(path.name + ".before-ngs-ui")
+            if not backup.exists():
+                shutil.copy2(path, backup)
+            tmp = path.with_name("." + path.name + ".tmp")
+            tmp.write_text(new, encoding="utf-8")
+            shutil.copymode(path, tmp)
+            os.replace(tmp, path)
+    return left
+
+
+def import_prs(home: Path, source: Path, apply: bool, force: bool) -> int:
+    tree = biotools_dir(host_env(home))
+    target = tree / default_paths.PRS_SUBDIR
+    say(f"PRS resources: {source} → {target}")
+    if not tree.is_dir():
+        die(f"{tree} does not exist (platform reference of this host)")
+    plan = []
+    for rel in PRS_ITEMS:
+        src, dst = source / rel, target / rel
+        if dst.exists():
+            say(f"  ok   {rel} (already in the platform reference)")
+        elif src.exists() or src.is_symlink():
+            plan.append((rel, src, dst))
+            say(f"  move {rel}: {move_item(src, dst, apply=False)}")
+        else:
+            die(f"missing in both places: {rel}")
+    lock = (target if (target / PRS_LOCK).exists() else source) / PRS_LOCK
+    if hashlib.sha256(lock.read_bytes()).hexdigest() != PRS_LOCK_SHA256:
+        die(f"{lock} is not the frozen model lock")
+
+    # data/prs_config.json: every resource must be among the moved items.
+    table = prefix_table(tree, [(str(source), "${prs_dir}")])
+    path = home / "data" / "prs_config.json"
+    try:
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        die(f"cannot read {path}")
+    unmoved = []
+
+    def change(value: str) -> str:
+        new = placeholder(value, table)
+        if new.startswith("${prs_dir}/") and value != new:
+            rel = Path(new[len("${prs_dir}/"):])
+            if not any(rel.parts[:len(Path(i).parts)] == Path(i).parts for i in PRS_ITEMS):
+                unmoved.append(value)
+        return new
+    # The research project itself is no longer used: each case gets its own
+    # work directory under the Nextflow work root (prs_paths).
+    new_cfg = {key: (value if key in ("project", "raw_work") else walk_strings(value, change))
+               for key, value in cfg.items()}
+    for key in ("project", "raw_work"):
+        if isinstance(cfg.get(key), str) and placeholder(cfg[key], table).startswith("${prs_dir}"):
+            new_cfg[key] = "${prs_dir}"
+    for key in sorted(new_cfg):
+        if new_cfg[key] != cfg.get(key):
+            say(f"  data/prs_config.json {key}: {cfg.get(key)} → {new_cfg[key]}")
+    for value in unmoved:
+        say(f"  ERROR data/prs_config.json names a file that is not moved: {value}")
+    if unmoved:
+        die("add those files to the platform reference (or fix data/prs_config.json) first; nothing was changed")
+
+    # Nextflow configs: host paths → @NGS_UI_*@ tokens (rendered per host by prs_paths).
+    configs = (target if (target / "resources/config").is_dir() else source) / "resources/config"
+    left = [] if apply else preview_tokens(configs, table)
+    if not apply:
+        for item in sorted(set(left)):
+            say(f"  WARNING Nextflow config still names {item}")
+        say("Preview only. Run again with --apply (PRS jobs must not be running).")
+        return 0
+    ensure_quiet(force, need_services_stopped=False)
+    for rel, src, dst in plan:
+        say(f"  {rel}: {move_item(src, dst, apply=True)}")
+    (tree / MARKER).touch()
+    for item in sorted(set(preview_tokens(target / "resources/config", table, apply=True))):
+        say(f"  WARNING Nextflow config still names {item}")
+    if new_cfg != cfg:
+        say(f"  backup: {write_json(path, new_cfg, 'import-prs')}")
+    say(f"Done. NGS-UI no longer reads the research project ({source}).")
+    return 0
+
+
+def preview_tokens(configs: Path, table, apply: bool = False) -> list[str]:
+    left: list[str] = []
+    if configs.is_dir():
+        for path in sorted(configs.iterdir()):
+            if path.is_file() and not path.is_symlink() and path.suffix == ".config":
+                left += tokenize_nextflow(path, table, apply)
+    return left
+
+
+# ---------------------------------------------------------------- import-containers
+def import_containers(home: Path, apply: bool, force: bool) -> int:
+    tree = biotools_dir(host_env(home))
+    target = tree / default_paths.CONTAINERS_SUBDIR
+    say(f"Containers → {target}")
+    missing, available = [], set()
+    if apply:
+        ensure_quiet(force, need_services_stopped=False)
+    for name in default_paths.CONTAINER_IMAGES:
+        dst = target / name
+        src = next((Path(d) / name for d in default_paths.CONTAINER_FALLBACK_DIRS
+                    if (Path(d) / name).is_file()), None)
+        if src is None:
+            if dst.is_file():
+                available.add(name)
+                say(f"  ok   {name}")
+            else:
+                missing.append(name)
+                say(f"  --   {name}: not found in {', '.join(default_paths.CONTAINER_FALLBACK_DIRS)}")
+            continue
+        available.add(name)
+        st = src.stat()
+        if dst.is_file() and dst.stat().st_size == st.st_size and dst.stat().st_mtime_ns == st.st_mtime_ns:
+            say(f"  ok   {name}")
+            continue
+        say(f"  copy {name} {size_text(src)} from {src.parent}")
+        if apply:
+            target.mkdir(parents=True, exist_ok=True)
+            tmp = target / ("." + name + ".tmp")
+            shutil.copy2(src, tmp)
+            os.replace(tmp, dst)
+    path = home / "data" / "somatic_config.json"
+    table = prefix_table(tree, [(d, "${containers_dir}") for d in default_paths.CONTAINER_FALLBACK_DIRS])
+    new_cfg = cfg = None
+    try:
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        say("  data/somatic_config.json: not present (Somatic not set up), nothing to rewrite")
+    except (OSError, ValueError):
+        die(f"cannot read {path}")
+    if cfg is not None:
+        def change(value: str) -> str:
+            if value == "/home:/home":
+                return "/home:/home,${binds}"
+            new = placeholder(value, table)
+            if new.startswith("${containers_dir}/") and Path(new).name not in available:
+                return value  # another image: left where it is
+            return new
+        new_cfg = walk_strings(cfg, change)
+        before, after = json_strings_of(cfg), json_strings_of(new_cfg)
+        for old, new in sorted({(a, b) for a, b in zip(before, after) if a != b}):
+            say(f"  data/somatic_config.json: {old} → {new}")
+    if missing:
+        say("Missing images are looked up in the old directories until copied.")
+    if not apply:
+        say("Preview only. Run again with --apply.")
+        return 0
+    if cfg is not None and new_cfg != cfg:
+        say(f"  backup: {write_json(path, new_cfg, 'import-containers')}")
+    (tree / MARKER).touch()
+    say("Done.")
+    return 0
+
+
+def json_strings_of(data) -> list[str]:
+    out: list[str] = []
+    walk_strings(data, lambda v: out.append(v) or v)
+    return out
+
+
 # ---------------------------------------------------------------- sync
 def snapshot_sqlite(src: Path, dst: Path, apply: bool) -> None:
     if not src.is_file():
@@ -459,6 +755,13 @@ def main() -> int:
     rel.add_argument("--rollback", action="store_true")
     rel.add_argument("--apply", action="store_true")
     rel.add_argument("--force", action="store_true", help="skip the service / job check")
+    imp = sub.add_parser("import-prs")
+    imp.add_argument("--from", dest="source", type=Path, default=Path(PRS_SOURCE))
+    imp.add_argument("--apply", action="store_true")
+    imp.add_argument("--force", action="store_true", help="skip the job check")
+    con = sub.add_parser("import-containers")
+    con.add_argument("--apply", action="store_true")
+    con.add_argument("--force", action="store_true", help="skip the job check")
     syn = sub.add_parser("sync")
     way = syn.add_mutually_exclusive_group(required=True)
     way.add_argument("--push", action="store_true", help="local tree → datalake master (DGM)")
@@ -470,8 +773,15 @@ def main() -> int:
     syn.add_argument("--force", action="store_true", help="pull even while jobs run")
     args = ap.parse_args()
     home = args.home or default_home()
+    if args.home:  # the settings page of that installation
+        os.environ["NGS_UI_HOME"] = str(home)
+        default_paths.clear_cache()
     if args.command == "check":
         return check(home)
+    if args.command == "import-prs":
+        return import_prs(home, args.source, args.apply, args.force)
+    if args.command == "import-containers":
+        return import_containers(home, args.apply, args.force)
     if args.command == "relocate":
         target = args.target or Path(DEFAULT_REF_DIR) / SUBDIR
         if args.rollback:

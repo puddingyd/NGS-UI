@@ -16,7 +16,19 @@ import sys
 import tempfile
 from pathlib import Path
 
-from ..config import GPN_MSA_DB
+from .. import config
+
+
+def __getattr__(name):
+    # Host-specific default, resolved on each access (settings page).
+    if name == "GPN_MSA_DB":
+        return config.GPN_MSA_DB
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _default_db():
+    value = globals().get("GPN_MSA_DB")
+    return value if value is not None else config.GPN_MSA_DB
 
 SCORE_COLUMN = "GPN_MSA_SCORE"
 QUERY_BATCH_SIZE = 1000
@@ -44,7 +56,7 @@ def _file_signature(path: Path) -> dict[str, object]:
 
 def database_signature(db_path: Path | None = None) -> dict[str, object]:
     """Return the data/index/tabix identity recorded in review manifests."""
-    db = Path(db_path or GPN_MSA_DB)
+    db = Path(db_path or _default_db())
     requested_tabix = os.environ.get("TABIX_BIN") or "tabix"
     resolved_tabix = shutil.which(requested_tabix)
     return {
@@ -60,7 +72,7 @@ def database_signature(db_path: Path | None = None) -> dict[str, object]:
 
 def validate_database(db_path: Path | None = None) -> tuple[Path, str]:
     """Validate the fixed score table and return ``(path, tabix_binary)``."""
-    db = Path(db_path or GPN_MSA_DB)
+    db = Path(db_path or _default_db())
     missing = [path for path in (db, Path(f"{db}.tbi")) if not path.is_file()]
     if missing:
         raise FileNotFoundError(
@@ -218,7 +230,7 @@ def annotate_review_tsv(
     TSV. ``required=True`` remains available for deployment diagnostics.
     """
     tsv = Path(tsv_path)
-    db = Path(db_path or GPN_MSA_DB)
+    db = Path(db_path or _default_db())
     try:
         db, tabix = validate_database(db)
     except (FileNotFoundError, RuntimeError, OSError) as exc:

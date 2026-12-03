@@ -5,6 +5,7 @@
 
 import { resetPrsSample, prsClinicalInformationPending } from './prs.js';
 import { setupFileInventory, resetFileInventory } from './files.js';
+import { setupHostSettings } from './host_settings.js';
 
 const API_BASE = "/api";
 const OMIM_DISEASE_SLOT_COUNT = 16;
@@ -4347,6 +4348,8 @@ function setLoggedInUser(username) {
   if (files) files.hidden = !username;
   const omimCapture = document.getElementById("btn-omim-capture");
   if (omimCapture) omimCapture.hidden = !username;
+  const hostSettings = document.getElementById("btn-host-settings");
+  if (hostSettings) hostSettings.hidden = !username;
   if (username) checkOmimUpdateReminder();
   if (!username) resetFileInventory();
   const pipelineList = document.getElementById("btn-pipeline-list");
@@ -14809,6 +14812,7 @@ function setupPipelineList() {
 // Wire it up at boot — sits alongside setupCombobox / setupGeneSearch.
 document.addEventListener("DOMContentLoaded", () => {
   setupFileInventory({apiFetch, showModal, icons: {copy: COPY_ICON_SVG}});
+  setupHostSettings();
   try { setupSecondaryButton(); } catch (_e) {}
   try { setupDragenButton(); } catch (_e) {}
   try { setupPipelineList(); } catch (_e) {}

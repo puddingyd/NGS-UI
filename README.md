@@ -11,6 +11,8 @@ v10.96：SpliceAI 改為直接查預先計算檔（`services/spliceai_lookup.py`
 
 v10.95：In-house ACMG 規則 v1.17 開啟依基因頻率門檻（`frequency.gene_threshold`：by_class "3"、classes lof／coding、PM2 × 0.2），需 `gene_af.sqlite` 並 `build_engine_results.py --all --force`。
 
+v10.99：右上角新增「設定」，指定每台主機的平台 reference 與 Nextflow 工作目錄（存在 `data/host_settings.json`，儲存後立即生效、不需重啟）。PRS 資源與 NGS-UI 用的容器改放平台 reference（`scripts/ngs_ui_reference.py import-prs`、`import-containers`），PRS model lock 改依內容檢查，不再限定原本的帳號與路徑。步驟見 `docs/ops/DGM_DGX_DUAL_HOST_PLAN.md` 第 0.6.5 節。
+
 v10.94：基因頻率門檻新增 `classes`（只套用的類別，`["lof","coding"]` 讓非編碼／同義維持原門檻）與 `exclude_genes`（CYP21A2），評估規則 `gene_af_class3_coding_pm2x0.2`、`gene_af_class3_coding_excl_pm2x0.2`。
 
 v10.93：基因頻率門檻 `by_class: "3"`（功能喪失型／改變蛋白質／非編碼三類分開），評估規則 `gene_af_class3_pm2x0.2`。
@@ -355,7 +357,7 @@ PYTHONPATH=backend NGS_UI_HOME=/path/to/NGS_UI python3 -m app.workers.run   # �
 | `NGS_UI_MANUAL_ACMG_DB` | `$NGS_UI_HOME/data/manual_acmg.sqlite` | hg38 + normalized chr-pos-ref-alt 全域 manual ACMG revisions/current 與 active Causative/Other observations |
 | `NGS_UI_SNV_CACHE_MAX` | `2` | uvicorn process 內保留的 SNV review payload LRU 筆數；設 `0` 可關閉 |
 | `NGS_UI_SNV_CACHE_MAX_RAW_MB` | `100` | 只有小於此大小的完整 `03_acmg` raw TSV fallback 解析結果才可進 SNV cache；gene search 缺 index 時串流掃描，不會整份物件化 |
-| `NGS_UI_TERTIARY_NF_WORK_ROOT` | `$NGS_UI_HOME/nf_work` | 三級分析 Nextflow cache/work root；DRAGEN 與 NCKUH 分別共用 `contexts/shared-dragen/`、`contexts/shared-nckuh/` 的 launch/session lineage；新 lineage 的 work 預設在其 `work/`，若承接舊 session 則持續使用該 session 原 work root |
+| `NGS_UI_TERTIARY_NF_WORK_ROOT` | 設定頁的「Nextflow 工作目錄」，未設定為 `$NGS_UI_HOME/nf_work` | 三級分析 Nextflow cache/work root；DRAGEN 與 NCKUH 分別共用 `contexts/shared-dragen/`、`contexts/shared-nckuh/` 的 launch/session lineage；新 lineage 的 work 預設在其 `work/`，若承接舊 session 則持續使用該 session 原 work root |
 | `NGS_UI_VCF_DIR` | `$NGS_UI_HOME/vcf` | per-sample VCF |
 | `NGS_UI_PHENOTYPE_DIR` | `$NGS_UI_HOME/patient_phenotype` | `{MRN}_phenotype.txt`、`{MRN}_clinical_presentation.txt`；舊 `{LIS}_{MRN}` / `{LIS}` phenotype 檔只作 fallback |
 | `NGS_UI_PATIENT_DOCUMENTS_DIR` | `$NGS_UI_HOME/patient_documents` | 登入後從主畫面或 `/phenotype/` 管理的 MRN-level PDF/JPG/PNG/TIFF 病歷附件與 `documents.sqlite` |
@@ -372,8 +374,9 @@ PYTHONPATH=backend NGS_UI_HOME=/path/to/NGS_UI python3 -m app.workers.run   # �
 | `NGS_UI_OMIM_XLSX` | `$NGS_UI_HOME/OMIM/OMIM.xlsx` | OMIM 疾病註解（缺檔 = 停用） |
 | `NGS_UI_OMIM_CAPTURE_DIR` | `$NGS_UI_HOME/OMIM/captures` | OMIM 擷取擴充功能送回的頁面原文（append-only，不進 git） |
 | `NGS_UI_OMIM_DB` | `$NGS_UI_HOME/OMIM/omim.sqlite` | 平台 OMIM 資料庫；存在時取代 OMIM.xlsx 作為疾病資料來源（`scripts/omim_db.py init` 建立） |
-| `NGS_UI_REF_DIR` | `/home/pipeline/reference/hg38` | 各主機本機的 pipeline reference |
-| `NGS_UI_BIOTOOLS_DIR` | `$NGS_UI_REF_DIR/ngs_ui` | 平台參考資料庫與工具（原 `NGS_UI_HOME/biotools`），各主機本機同路徑；`scripts/ngs_ui_reference.py` 檢查、搬移、同步 |
+| `NGS_UI_REF_DIR` | 設定頁的「平台 reference」，未設定為 `/home/pipeline/reference/hg38` | 各主機的平台 reference；env 有設定時蓋過設定頁 |
+| `NGS_UI_BIOTOOLS_DIR` | `$NGS_UI_REF_DIR/ngs_ui` | 平台參考資料庫與工具（原 `NGS_UI_HOME/biotools`），其下 `containers/`（NGS-UI 用的容器）、`prs/intervene/`（PRS 資源）；`scripts/ngs_ui_reference.py` 檢查、搬移、同步 |
+| `NGS_UI_HOST_SETTINGS` | `$NGS_UI_DATA_ROOT/host_settings.json` | 設定頁存的各主機路徑（各主機共用，儲存後立即生效） |
 | `NGS_UI_USER_CUSTOM_PANELS_DIR` | `$NGS_UI_HOME/custom_panels` | UI 新增的 custom panel |
 | `NGS_UI_GPN_STAR_DIR` | `$NGS_UI_BIOTOOLS_DIR/gpn_star` | 固定 hg38 GPN-Star V/M Parquet bundle＋manifest；只有 Research-only case 以 Polars 補 final review SNV 分數，失敗只 warning／記狀態 |
 | `NGS_UI_GPN_MSA_DB` | `$NGS_UI_BIOTOOLS_DIR/gpn_msa/scores.tsv.bgz` | 所有三級 case 與 Somatic 都使用；保留 `.tbi`／tabix |

@@ -12,6 +12,7 @@ from .routers import acmg, analyses, auth, documents, dragen, emr, files, host, 
 from .services import (
     clinvar_mito,
     host_info,
+    host_settings,
     hpo_ontology,
     hpo_update,
     inhouse_af_mito,
@@ -108,6 +109,10 @@ def _start_cache_warm() -> None:
     )
     thread.start()
     logger.info("started background cache warm-up")
+    try:
+        host_settings.register_this_host()
+    except Exception:  # noqa: BLE001 — must never block startup
+        logger.exception("host settings registration failed")
     try:
         info = host_info.summary()
         logger.info(

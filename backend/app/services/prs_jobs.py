@@ -16,7 +16,7 @@ import sys
 import time
 import uuid
 
-from .. import config
+from .. import config, default_paths
 from . import host_paths, prs, prs_paths, sample_layout, postprocessing_log, prs_presentation
 
 ACTIVE = {'queued', 'running', 'cancelling'}
@@ -52,6 +52,8 @@ def settings():
     if not path.is_file():
         raise ValueError('尚未設定 PRS 執行環境（NGS_UI_PRS_CONFIG）')
     cfg, digest = prs.read_json(path)
+    # ${ref_dir}, ${biotools_dir}, ${prs_dir}: this host's platform reference.
+    cfg = default_paths.expand(cfg)
     for key in ('project', 'raw_work', 'raw_script', 'original_scorefile', 'fasta', 'dbsnp',
                 'plink_img', 'raw_nextflow_config', 'ancestry_nextflow_config', 'reference_panel',
                 'method2_model_dir', 'method2_lock'):
@@ -256,7 +258,8 @@ def start(sid, candidate_id=None, username='', parent_job_id=None, new_run=False
         record = dict(job_id=jid, sample_id=sid, source_sample_id=info['source_sample_id'],
                       status='queued', step='等待執行', created=time.time(), updated=time.time(),
                       requested_by=username, parent_job_id=parent_job_id, plan=plan,
-                      pipeline_run_id=prior['pipeline_run_id'] if prior else 'ui_prs_'+jid)
+                      pipeline_run_id=prior['pipeline_run_id'] if prior else 'ui_prs_'+jid,
+                      locations=default_paths.snapshot())
         prs.atomic_json(directory/'state.json', record)
         prs.atomic_json(directory/'config.json', effective)
         if not launch:

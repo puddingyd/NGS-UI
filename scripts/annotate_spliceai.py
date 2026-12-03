@@ -30,7 +30,7 @@ from app.services import snv_review, spliceai_lookup  # noqa: E402
 from app.services.parallel_tsv import fork_map  # noqa: E402
 
 DEFAULT_REF_DIR = str(default_paths.ref_dir())
-DEFAULT_VEP_SIF = "/home/pipeline/nextflow_containers/vep_115.sif"
+DEFAULT_VEP_SIF = str(default_paths.container("vep_115.sif"))
 DEFAULT_SPLICEAI_SNV, DEFAULT_SPLICEAI_INDEL = (str(p) for p in spliceai_lookup.default_paths())
 TSV_COL_SPLICEAI = "SPLICEAI_MAX"
 

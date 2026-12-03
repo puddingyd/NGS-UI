@@ -17,9 +17,8 @@ import gzip
 import os
 from pathlib import Path
 
-from ..config import BIOTOOLS_DIR
+from .. import config
 
-_DEFAULT_VCF = BIOTOOLS_DIR / "clinvar" / "clinvar_mito.vcf.gz"
 
 # Map ClinVar CLNREVSTAT → review-status star count (NCBI convention).
 # Same table as scripts/annotate_clinvar.py; keep in sync if NCBI adds
@@ -53,7 +52,7 @@ def _parse_info(info: str) -> dict[str, str]:
 
 
 def _vcf_path() -> Path:
-    return Path(os.environ.get("CLINVAR_MITO_VCF", str(_DEFAULT_VCF)))
+    return Path(os.environ.get("CLINVAR_MITO_VCF") or config.BIOTOOLS_DIR / "clinvar" / "clinvar_mito.vcf.gz")
 
 
 # (pos, ref, alt) → {CLNSIG, stars, CLNDN, CLNSIGCONF}

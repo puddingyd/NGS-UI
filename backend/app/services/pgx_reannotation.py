@@ -21,8 +21,8 @@ import uuid
 from collections import Counter
 from contextlib import contextmanager
 
-from .. import config
-from . import host_paths, sample_layout
+from .. import config, default_paths
+from . import sample_layout
 
 VERSION = "3.2.0"
 DATA_VERSION = "2026-02-09-10-28"
@@ -206,7 +206,7 @@ def project(sid, pgx, review):
 
 def _launch(jid):
     directory = job_dir(jid)
-    env = os.environ.copy()
+    env = default_paths.job_env()
     env["PYTHONPATH"] = str(config.REPO_ROOT / "backend") + os.pathsep + env.get("PYTHONPATH", "")
     with (directory / "worker.log").open("ab") as log:
         subprocess.Popen([sys.executable, "-m", "app.workers.pgx_reannotate", jid],
@@ -304,12 +304,9 @@ def runtime():
     jar = Path(os.environ.get("NGS_UI_PGX_PHARMCAT_JAR", config.BIOTOOLS_DIR / "pharmcat" / f"pharmcat-{VERSION}-all.jar"))
     image = os.environ.get("NGS_UI_PGX_PHARMCAT_IMAGE", "")
     if not jar.is_file() and not image:
-        for base in (host_paths.host_default("/datalake_Intermediate/pipeline/nextflow_containers"),
-                     "/home/pipeline/nextflow_containers"):
-            candidate = Path(base) / f"pharmcat_{VERSION}.sif"
-            if candidate.is_file():
-                image = str(candidate)
-                break
+        candidate = default_paths.container(f"pharmcat_{VERSION}.sif")
+        if candidate.is_file():
+            image = str(candidate)
     if jar.is_file():
         sha256 = hashlib.sha256(jar.read_bytes()).hexdigest()
         engine = {"jar": str(jar.resolve()), "image": image, "sha256": sha256, "jar_on_host": True}

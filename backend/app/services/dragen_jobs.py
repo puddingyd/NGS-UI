@@ -26,14 +26,25 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .. import config
+from .. import config, default_paths
 from ..config import (DRAGEN_VCF_ROOTS, INHOUSE_VCF_ROOTS,
                        LEGACY_DRAGEN_JOBS_DIR, TERTIARY_JOBS_DIR,
                        PIPELINE_VCF_INDEX_PATH,
                        PIPELINE_VCF_INDEX_TTL_HOURS, PIPELINE_OUT_ROOT,
-                       LEGACY_PIPELINE_OUT_ROOT, REPO_ROOT,
-                       TERTIARY_NF_WORK_ROOT)
+                       LEGACY_PIPELINE_OUT_ROOT, REPO_ROOT)
 from . import sample_layout, nextflow_work, category_store
+
+def __getattr__(name):
+    # Host-specific Nextflow work root, resolved on each access (settings page).
+    if name == "TERTIARY_NF_WORK_ROOT":
+        return config.TERTIARY_NF_WORK_ROOT
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _nf_work_root() -> Path:
+    value = globals().get("TERTIARY_NF_WORK_ROOT")
+    return Path(value if value is not None else config.TERTIARY_NF_WORK_ROOT)
+
 
 # Final pipeline steps, in order — the worker writes the current one
 # into state.json so the UI can show progress.
@@ -627,7 +638,7 @@ def cleanup_nf_work() -> dict:
             except BlockingIOError:
                 busy.add(scope)
         return nextflow_work.cleanup(
-            TERTIARY_NF_WORK_ROOT, tertiary=True, busy_scopes=busy,
+            _nf_work_root(), tertiary=True, busy_scopes=busy,
             output_roots=(PIPELINE_OUT_ROOT, LEGACY_PIPELINE_OUT_ROOT),
             preserve_paths=(config.PRS_WORK_ROOT,))
     finally:
@@ -1020,7 +1031,11 @@ def start_job(
         prs_jobs.settings()  # Fail early on missing resources, before a long tertiary run.
 
     scope = "dragen" if mode == "dragen" else "nckuh"
-    with nextflow_work.acquire_lease(TERTIARY_NF_WORK_ROOT, scope) as work_lease:
+    # Locations in force now (settings page); the whole job uses this set.
+    job_env = default_paths.job_env()
+    work_root = _nf_work_root()
+    job_env["NGS_UI_TERTIARY_NF_WORK_ROOT"] = str(work_root)
+    with nextflow_work.acquire_lease(work_root, scope) as work_lease:
         job_id = f"{int(time.time())}-{uuid.uuid4().hex[:8]}"
         jdir = _job_dir(job_id)
         jdir.mkdir(parents=True, exist_ok=True)
@@ -1052,6 +1067,7 @@ def start_job(
             "step_started_at": created_at,
             "step_history":   [{"step": "queued", "started_at": created_at}],
             "nextflow_step_history": [],
+            "paths":          default_paths.snapshot_of(job_env),
         })
 
         log_fh = _log_path(job_id).open("w", buffering=1)
@@ -1074,10 +1090,10 @@ def start_job(
             cmd.append("--without-pgx")
         if mito_vcf: cmd += ["--mito-vcf", mito_vcf]
 
-        env = os.environ.copy()
+        env = dict(job_env)
         env.setdefault("PYTHONPATH", str(REPO_ROOT / "backend"))
 
-        env.update(nextflow_work.lease_env(TERTIARY_NF_WORK_ROOT, scope, work_lease))
+        env.update(nextflow_work.lease_env(work_root, scope, work_lease))
         proc = subprocess.Popen(
             cmd,
             stdout=log_fh, stderr=subprocess.STDOUT,

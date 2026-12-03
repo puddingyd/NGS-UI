@@ -54,11 +54,25 @@ import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .. import config
 from ..config import (NGS_UI_HOME, PIPELINE_OUT_ROOT, REPO_ROOT,
-                       TERTIARY_JOBS_DIR, TERTIARY_NF_WORK_ROOT)
+                       TERTIARY_JOBS_DIR)
 from ..services import dragen_jobs, mitomap_mito, roh, sample_layout, dragen_cnv_rescue, gba, specialized
 from ..services import nextflow_work, tertiary_workspace, postprocessing_log, tertiary_progress
 from ..services import parallel_tsv, category_store
+
+
+def __getattr__(name):
+    # Host-specific Nextflow work root, resolved on each access (settings page).
+    if name == "TERTIARY_NF_WORK_ROOT":
+        return config.TERTIARY_NF_WORK_ROOT
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _nf_work_root() -> Path:
+    value = globals().get("TERTIARY_NF_WORK_ROOT")
+    return Path(value if value is not None else config.TERTIARY_NF_WORK_ROOT)
+
 
 TERTIARY_NEXTFLOW_CONFIG = Path(os.environ.get(
     "NGS_UI_TERTIARY_CONFIG",
@@ -608,7 +622,7 @@ def _nextflow_context(samples: list[dict]) -> tuple[Path, Path]:
     """
     mode = str(samples[0].get("mode") or "") if samples else ""
     scope = "dragen" if mode == "dragen" else "nckuh"
-    context = TERTIARY_NF_WORK_ROOT / "contexts" / f"shared-{scope}"
+    context = _nf_work_root() / "contexts" / f"shared-{scope}"
     launch_dir = context / "launch"
     work_dir = context / "work"
     pointer = context / "work-dir.txt"
@@ -664,10 +678,10 @@ def _validated_nf_work_path(
         return None
     path = Path(raw)
     if not path.is_absolute():
-        path = (relative_to or TERTIARY_NF_WORK_ROOT) / path
+        path = (relative_to or _nf_work_root()) / path
     try:
         resolved = path.resolve()
-        work_root = TERTIARY_NF_WORK_ROOT.resolve()
+        work_root = _nf_work_root().resolve()
         if not resolved.is_relative_to(work_root):
             return None
         if require_exists and not resolved.is_dir():
@@ -713,7 +727,7 @@ def _seed_shared_nextflow_context(
         if value
     }
     candidate_nf_roots: list[Path] = [REPO_ROOT / ".nextflow"]
-    contexts = TERTIARY_NF_WORK_ROOT / "contexts"
+    contexts = _nf_work_root() / "contexts"
     if contexts.is_dir():
         for candidate_launch in sorted(contexts.glob("*/launch")):
             candidate_nf = candidate_launch / ".nextflow"
@@ -873,7 +887,7 @@ def _release_sample_locks(handles: list[object]) -> None:
 def _prepare_job_staging(job_id: str, scope: str) -> tuple[Path, Path, Path]:
     # Compute on the work disk. Publication and rollback must stay together
     # on the destination disk, where os.replace remains atomic.
-    staging_root = tertiary_workspace.runtime_paths(TERTIARY_NF_WORK_ROOT, scope, job_id)['stage']
+    staging_root = tertiary_workspace.runtime_paths(_nf_work_root(), scope, job_id)['stage']
     publication_root = PIPELINE_OUT_ROOT / '.staging' / job_id
     rollback_root = PIPELINE_OUT_ROOT / '.rollback' / job_id
     paths = (staging_root, publication_root, rollback_root)
@@ -1732,8 +1746,8 @@ def main() -> int:
 
     scripts = REPO_ROOT / "scripts"
     pipeline_type = "dragen" if mode == "dragen" else "nckuh"
-    work_lease = nextflow_work.acquire_lease(TERTIARY_NF_WORK_ROOT, pipeline_type)
-    os.environ.update(nextflow_work.lease_env(TERTIARY_NF_WORK_ROOT, pipeline_type, work_lease))
+    work_lease = nextflow_work.acquire_lease(_nf_work_root(), pipeline_type)
+    os.environ.update(nextflow_work.lease_env(_nf_work_root(), pipeline_type, work_lease))
     nf_launch, nf_work = _nextflow_context(samples)
     lock_handles: list[object] = []
     nextflow_cache_lock: object | None = None
@@ -1793,11 +1807,11 @@ def main() -> int:
         )
         staging_root, publication_root, rollback_root = _prepare_job_staging(job_id, pipeline_type)
         runtime_job = staging_root.parent
-        runtime_env = tertiary_workspace.environment(TERTIARY_NF_WORK_ROOT, pipeline_type, job_id)
+        runtime_env = tertiary_workspace.environment(_nf_work_root(), pipeline_type, job_id)
         previous_environment = {key: os.environ.get(key) for key in runtime_env}
         os.environ.update(runtime_env)
         nf_config = tertiary_workspace.nextflow_config(
-            TERTIARY_NEXTFLOW_CONFIG, TERTIARY_NF_WORK_ROOT, pipeline_type, job_id,
+            TERTIARY_NEXTFLOW_CONFIG, _nf_work_root(), pipeline_type, job_id,
         )
         _log(f'[workspace] staging={staging_root}; tmp={runtime_env["TMPDIR"]}; publication={publication_root}')
         nf_launch.mkdir(parents=True, exist_ok=True)
@@ -1967,7 +1981,7 @@ def main() -> int:
                 nextflow_run_label = "2b/4 nextflow v3.x"
 
                 nextflow_run_cmd = tertiary_workspace.nextflow_command(
-                    nextflow_cmd, TERTIARY_NF_WORK_ROOT, pipeline_type, job_id,
+                    nextflow_cmd, _nf_work_root(), pipeline_type, job_id,
                     os.environ.get('NGS_UI_TERTIARY_ENV_SCRIPT',
                                    '/home/pipeline/pipeline_code/NGS2ndAnalysis_env.sh'),
                     sys.executable, REPO_ROOT / 'backend',

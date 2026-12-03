@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import uuid
 
-from .. import config
+from .. import config, default_paths
 from . import prs, prs_presentation
 
 calculator = importlib.import_module(prs._package+'.multi')
@@ -23,7 +23,7 @@ def bundle():
 def check_model(summary):
     path = Path(os.environ.get('NGS_UI_PRS_CONFIG', config.DATA_ROOT/'prs_config.json'))
     cfg, _ = prs.read_json(path)
-    model_dir = cfg.get('multi_model_dir')
+    model_dir = default_paths.expand(cfg.get('multi_model_dir'))
     if not model_dir: raise prs.NotReady('尚未設定六疾病參考計分模型')
     manifest, digest = prs.read_json(Path(model_dir)/'manifest.json')
     if summary.get('model_manifest_sha256') != digest:

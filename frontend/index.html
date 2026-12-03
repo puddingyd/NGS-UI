@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="./hpo_graph.css" />
   <link rel="stylesheet" href="./prs.css" />
   <link rel="stylesheet" href="./files.css" />
+  <link rel="stylesheet" href="./host_settings.css" />
 </head>
 <body>
   <header class="topbar">
@@ -29,6 +30,7 @@
       <a id="btn-omim-capture" class="btn btn-ghost" href="/omim/" target="_blank" rel="noopener" hidden title="OMIM：查詢基因、待補清單、擷取與更新清單">OMIM</a>
       <button id="btn-upload-list" class="btn btn-ghost" type="button" hidden title="上傳未完成報告清單 xlsx（建立 LIS_ID ↔ MRN ↔ 姓名 對應）">上傳個案清單</button>
       <input id="upload-list-file" type="file" accept=".xlsx,.xlsm" multiple hidden />
+      <button id="btn-host-settings" class="btn btn-ghost" type="button" hidden title="各主機的平台 reference 與 Nextflow 工作目錄（儲存後立即生效）">設定</button>
     </div>
   </header>
 

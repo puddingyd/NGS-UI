@@ -32,13 +32,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, TextIO
 
-from ..config import (
-    LITVAR2_BULK_PATH,
-    LITVAR2_BULK_URL,
-    LITVAR2_DB,
-    LITVAR2_DIR,
-    LITVAR2_MANIFEST_PATH,
-)
+from .. import config
+from ..config import LITVAR2_BULK_URL
+
+_LIVE = ("LITVAR2_BULK_PATH", "LITVAR2_DB", "LITVAR2_DIR", "LITVAR2_MANIFEST_PATH")
+
+
+def __getattr__(name):
+    # Host-specific locations, resolved on each access (settings page).
+    if name in _LIVE:
+        return getattr(config, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _live(name: str) -> Path:
+    value = globals().get(name)
+    return Path(value if value is not None else getattr(config, name))
 
 
 SCHEMA_VERSION = "2"
@@ -292,11 +301,11 @@ def _database_meta(conn: sqlite3.Connection) -> dict[str, str]:
 
 
 def database_metadata(
-    path: Path = LITVAR2_DB,
+    path: Path | None = None,
     *,
     verify: bool = False,
 ) -> dict[str, object]:
-    path = Path(path)
+    path = Path(path) if path is not None else _live("LITVAR2_DB")
     if not path.is_file():
         return {"available": False, "path": str(path)}
     try:
@@ -594,10 +603,10 @@ def _sha256_file(path: Path) -> str:
 
 def update_database(
     *,
-    directory: Path = LITVAR2_DIR,
-    bulk_path: Path = LITVAR2_BULK_PATH,
-    db_path: Path = LITVAR2_DB,
-    manifest_path: Path = LITVAR2_MANIFEST_PATH,
+    directory: Path | None = None,
+    bulk_path: Path | None = None,
+    db_path: Path | None = None,
+    manifest_path: Path | None = None,
     source_url: str = LITVAR2_BULK_URL,
     local_bulk: Path | None = None,
     dataset_date: str = "",
@@ -605,10 +614,10 @@ def update_database(
     progress: Progress | None = None,
 ) -> dict[str, object]:
     """Download/check the official bulk export and atomically publish SQLite."""
-    directory = Path(directory)
-    bulk_path = Path(bulk_path)
-    db_path = Path(db_path)
-    manifest_path = Path(manifest_path)
+    directory = Path(directory) if directory is not None else _live("LITVAR2_DIR")
+    bulk_path = Path(bulk_path) if bulk_path is not None else _live("LITVAR2_BULK_PATH")
+    db_path = Path(db_path) if db_path is not None else _live("LITVAR2_DB")
+    manifest_path = Path(manifest_path) if manifest_path is not None else _live("LITVAR2_MANIFEST_PATH")
     directory.mkdir(parents=True, exist_ok=True)
 
     remote: dict[str, object]
@@ -717,8 +726,8 @@ def update_database(
     return {**result, "action": "updated"}
 
 
-def open_readonly(path: Path = LITVAR2_DB) -> sqlite3.Connection:
-    path = Path(path)
+def open_readonly(path: Path | None = None) -> sqlite3.Connection:
+    path = Path(path) if path is not None else _live("LITVAR2_DB")
     meta = database_metadata(path)
     if not meta.get("available"):
         raise LitVar2Error(f"LitVar2 database unavailable: {meta}")

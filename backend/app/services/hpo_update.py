@@ -25,6 +25,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .. import default_paths
 from ..config import JOBS_DIR, PHENO_DATA_DIR, REPO_ROOT
 from . import hpo_gene_table as H
 
@@ -304,7 +305,7 @@ def start_background(release: str = "latest", user: str = "") -> dict:
         _write_state({"run_id": run_id, "state": "queued", "step": "準備中", "release": release, "user": user,
                       "created_at": _now(), "started_at": None, "finished_at": None, "pid": None,
                       "error": None, "log": []})
-        env = os.environ.copy()
+        env = default_paths.job_env()
         backend = str(REPO_ROOT / "backend")
         env["PYTHONPATH"] = backend + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
         with LOG_PATH.open("a", buffering=1, encoding="utf-8") as log:

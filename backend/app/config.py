@@ -42,18 +42,13 @@ def _env_int(name: str, default: int, *, minimum: int | None = None) -> int:
 # NGS_UI/NGS-UI checkout. A standalone checkout named NGS-UI (for
 # example ~/Desktop/NGS-UI) must fall back to the repo itself; otherwise
 # startup tries to create runtime dirs beside the checkout.
-if "NGS_UI_HOME" in os.environ:
-    NGS_UI_HOME = Path(os.environ["NGS_UI_HOME"])
-elif REPO_ROOT.name == "NGS-UI" and REPO_ROOT.parent.name == "NGS_UI":
-    NGS_UI_HOME = REPO_ROOT.parent
-else:
-    NGS_UI_HOME = REPO_ROOT
+NGS_UI_HOME = default_paths.ngs_ui_home()
 
-# Host-local reference tree (same path on every host): the pipeline reference
-# and, below it, the platform's databases and tools (formerly NGS_UI_HOME/
-# biotools).  Reading these from the datalake made post-processing 3x slower.
-REF_DIR = default_paths.ref_dir()
-BIOTOOLS_DIR = default_paths.biotools_dir()
+# Host-specific locations (platform reference REF_DIR with BIOTOOLS_DIR =
+# REF_DIR/ngs_ui below it, and the Nextflow work root) come from the per-host
+# settings page (data/host_settings.json, app.default_paths) and are resolved on
+# every access, so a change applies without a restart.  They and every path
+# derived from them are served by __getattr__ at the end of this module.
 
 # Custom gene panels created in the UI.  Kept under NGS_UI_HOME (shared by all
 # hosts) rather than in the repo, so each host may run its own checkout.
@@ -69,12 +64,12 @@ USER_CUSTOM_PANELS_DIR = Path(os.environ.get(
 # The systemd unit should always set it explicitly (deploy/hosts/*.env); an
 # unset value keeps the historical single-host behaviour (dgm) and is reported
 # by /api/host and the startup log.
-HOST_ROLES = ("dgm", "dgx")
+HOST_ROLES = ("dgm", "dgx")          # known roles; other names (e.g. b200) are allowed
 HOST_ROLE_EXPLICIT = bool((os.environ.get("NGS_UI_HOST") or "").strip())
-HOST_ROLE = (os.environ.get("NGS_UI_HOST") or "dgm").strip().lower()
-if HOST_ROLE not in HOST_ROLES:
+HOST_ROLE = default_paths.host_name()
+if not default_paths.HOST_RE.match(HOST_ROLE):
     raise RuntimeError(
-        f"NGS_UI_HOST must be one of {', '.join(HOST_ROLES)}; got {HOST_ROLE!r}"
+        f"NGS_UI_HOST must be a short lower-case name such as dgm or dgx; got {HOST_ROLE!r}"
     )
 
 # Legacy UI-owned per-sample directory.  New samples keep both pipeline output
@@ -87,10 +82,6 @@ LEGACY_TERTIARY_OUTPUT_ROOT = Path(os.environ.get(
 ))
 TERTIARY_OUTPUT_ROOT = LEGACY_TERTIARY_OUTPUT_ROOT
 
-TERTIARY_NF_WORK_ROOT = Path(os.environ.get(
-    "NGS_UI_TERTIARY_NF_WORK_ROOT",
-    NGS_UI_HOME / "nf_work",
-))
 
 # Generated docx reports — every export saves a copy here so reviewers
 # can re-download or audit past versions without re-running the report.
@@ -100,10 +91,6 @@ REPORT_OUTPUT_DIR = Path(os.environ.get(
 ))
 REPORT_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-# External research parameter bundle; never substitute a synthetic fixture.
-PRS_BUNDLE = Path(os.environ.get(
-    "NGS_UI_PRS_BUNDLE", BIOTOOLS_DIR / "prs/tw_chd_v1/bundle.json",
-))
 
 # Unified tertiary root. Nextflow writes 00-07 below each sample and NGS-UI
 # writes derived/reviewer state to 08_postprocessing. NGS_UI_TERTIARY_ROOT is
@@ -116,11 +103,6 @@ PIPELINE_OUT_ROOT = Path(os.environ.get(
     ),
 ))
 
-# PRS reconstruction/Nextflow work is separate from published tertiary results.
-# Never inherit the original research project's output root from its config.
-PRS_WORK_ROOT = Path(os.environ.get(
-    "NGS_UI_PRS_WORK_ROOT", TERTIARY_NF_WORK_ROOT / "prs",
-))
 
 # Previous Nextflow output root, read-only during migration.
 LEGACY_PIPELINE_OUT_ROOT = Path(os.environ.get(
@@ -225,112 +207,17 @@ NGS_PANEL_DEADZONE_DIR = Path(os.environ.get(
 ))
 
 
-# Fixed GRCh38 GPN-MSA pre-computed score table.  The upstream dataset is a
-# static, tabix-indexed five-column BGZF file (chrom/pos/ref/alt/score), so it
-# intentionally has one stable path rather than an update/release hierarchy.
-GPN_MSA_DB = Path(os.environ.get(
-    "NGS_UI_GPN_MSA_DB",
-    BIOTOOLS_DIR / "gpn_msa" / "scores.tsv.bgz",
-))
-
-# Fixed canonical hg38 GPN-Star V/M chromosome Parquet bundles (per-model manifest last).
-GPN_STAR_DIR = Path(os.environ.get(
-    "NGS_UI_GPN_STAR_DIR", BIOTOOLS_DIR / "gpn_star",
-))
-
-# GIAB / GA4GH genome-stratification BEDs (homopolymers, tandem repeats,
-# segdups, low mappability, GC extremes, other difficult regions). Used by
-# scripts/annotate_giab_strata.py to flag variants in difficult regions and
-# by the variant card to badge them. BEDs are large and not committed; place
-# them (plus strata_manifest.json) under this dir via download_giab_strata.sh.
-GIAB_STRAT_DIR = Path(os.environ.get(
-    "NGS_UI_GIAB_STRAT_DIR",
-    BIOTOOLS_DIR / "giab_stratification",
-))
-
-# Local GeneBe ACMG database (bgzip TSV + lazy SQLite cache). It is always
-# queried first; review-filtered misses can use the optional live API fallback.
-# Large, not committed; placed under biotools.
-GENEBE_DB = Path(os.environ.get(
-    "NGS_UI_GENEBE_DB",
-    BIOTOOLS_DIR / "genebe" / "genebe_hg38.tsv.gz",
-))
-GENEBE_API_CACHE = Path(os.environ.get(
-    "NGS_UI_GENEBE_API_CACHE",
-    GENEBE_DB.parent / "genebe_api_cache.sqlite",
-))
-GENEBE_API_PENDING_DIR = Path(os.environ.get(
-    "NGS_UI_GENEBE_API_PENDING_DIR",
-    GENEBE_DB.parent / "api_pending",
-))
-
-# Local LitVar2 literature database.  The official bulk JSON stays beside a
-# slim SQLite index so tertiary post-processing never sends patient variants
-# to an external lookup API.  A monthly systemd timer and the manual button in
-# the tertiary modal both run the same atomic updater.
-LITVAR2_DIR = Path(os.environ.get(
-    "NGS_UI_LITVAR2_DIR",
-    BIOTOOLS_DIR / "litvar2",
-))
-LITVAR2_BULK_PATH = Path(os.environ.get(
-    "NGS_UI_LITVAR2_BULK_PATH",
-    LITVAR2_DIR / "litvar2_variants.json.gz",
-))
-LITVAR2_DB = Path(os.environ.get(
-    "NGS_UI_LITVAR2_DB",
-    LITVAR2_DIR / "litvar2.sqlite",
-))
 LITVAR2_BULK_URL = os.environ.get(
     "NGS_UI_LITVAR2_BULK_URL",
     "https://ftp.ncbi.nlm.nih.gov/pub/lu/LitVar/litvar2_variants.json.gz",
 )
-LITVAR2_MANIFEST_PATH = LITVAR2_DIR / "litvar2_manifest.json"
-LITVAR2_UPDATE_STATE_PATH = LITVAR2_DIR / "update_state.json"
-LITVAR2_UPDATE_LOG_PATH = LITVAR2_DIR / "update.log"
-
-# Latest public ClinVar short-variant snapshot used only by the NGS-UI
-# post-processing comparison layer.  The immutable Nextflow annotation stays
-# pinned to the clinical report release (2026-07-20); this database is refreshed
-# weekly and may update the classifications shown in the reviewer UI.
-CLINVAR_LATEST_DIR = Path(os.environ.get(
-    "NGS_UI_CLINVAR_LATEST_DIR",
-    BIOTOOLS_DIR / "clinvar_latest",
-))
-CLINVAR_LATEST_DB = Path(os.environ.get(
-    "NGS_UI_CLINVAR_LATEST_DB",
-    CLINVAR_LATEST_DIR / "clinvar_latest.sqlite",
-))
-CLINVAR_LATEST_VCF = Path(os.environ.get(
-    "NGS_UI_CLINVAR_LATEST_VCF",
-    CLINVAR_LATEST_DIR / "clinvar.vcf.gz",
-))
 CLINVAR_LATEST_URL = os.environ.get(
     "NGS_UI_CLINVAR_LATEST_URL",
     "https://ftp.ncbi.nlm.nih.gov/pub/clinvar/vcf_GRCh38/clinvar.vcf.gz",
 )
-CLINVAR_LATEST_MANIFEST_PATH = CLINVAR_LATEST_DIR / "clinvar_latest_manifest.json"
-CLINVAR_LATEST_LOCK_PATH = CLINVAR_LATEST_DIR / ".update.lock"
+# Reference databases below BIOTOOLS_DIR (GPN-MSA/Star, GIAB strata, GeneBe,
+# LitVar2, ClinVar latest, in-house AF, ACMG engine tables): see _LAZY below.
 
-# In-house allele frequency sites VCF (built from our own WGS cohort by
-# scripts/inhouse_af/publish_af.py). scripts/annotate_inhouse_af.py joins its
-# INHOUSE_AC/AN/AF into snv_indel.annotated.tsv for the SNV card. The backend
-# also queries and caches the indexed chrM slice at runtime for Mitochondria
-# cards (where AC/AN/AF mean carrier count/callable mito genomes/carrier
-# frequency). Large + patient-derived, not committed; deploy under biotools via
-# scripts/inhouse_af/deploy_inhouse_af_db.sh. Missing file = silently off.
-INHOUSE_AF_DB = Path(os.environ.get(
-    "NGS_UI_INHOUSE_AF_DB",
-    BIOTOOLS_DIR / "inhouse_af" / "inhouse_af.hg38.vcf.gz",
-))
-
-# ACMG rule engine (docs/research/NGS_Integrated_Prioritization_Plan_v3.md
-# §5.2). Reference tables built by scripts/acmg_engine/build_references.py
-# (ClinVar variant_summary + ClinGen HI + MANE); the WES recurrence table is
-# patient-derived server state, updated incrementally per WES case.
-ACMG_REFS_DIR = Path(os.environ.get(
-    "NGS_UI_ACMG_REFS_DIR",
-    BIOTOOLS_DIR / "acmg_refs",
-))
 ACMG_WES_RECURRENCE_DB = Path(os.environ.get(
     "NGS_UI_ACMG_WES_RECURRENCE_DB",
     DATA_ROOT / "acmg_wes_recurrence.sqlite",
@@ -368,37 +255,7 @@ FRONTEND_DIR = Path(os.environ.get(
     REPO_ROOT / "frontend",
 ))
 
-# ---- Bioinformatics tool paths (override via env on the server) ----
-
-EXOMISER_HOME = Path(os.environ.get(
-    "EXOMISER_HOME",
-    BIOTOOLS_DIR / "exomiser-cli-14.1.0",
-))
-EXOMISER_JAR  = Path(os.environ.get(
-    "EXOMISER_JAR",
-    EXOMISER_HOME / "exomiser-cli-14.1.0.jar",
-))
-EXOMISER_PROPS = Path(os.environ.get(
-    "EXOMISER_PROPS",
-    EXOMISER_HOME / "application.properties",
-))
-EXOMISER_DATA_HG38 = Path(os.environ.get(
-    "EXOMISER_DATA_HG38",
-    EXOMISER_HOME / "data" / "2508_hg38",
-))
-EXOMISER_DATA_HG19 = Path(os.environ.get(
-    "EXOMISER_DATA_HG19",
-    EXOMISER_HOME / "data" / "2508_hg19",
-))
-
-LIRICAL_HOME = Path(os.environ.get(
-    "LIRICAL_HOME",
-    BIOTOOLS_DIR / "lirical-cli-2.2.1",
-))
-LIRICAL_JAR  = Path(os.environ.get(
-    "LIRICAL_JAR",
-    LIRICAL_HOME / "lirical-cli-2.2.1.jar",
-))
+# ---- Bioinformatics tool paths: EXOMISER_* / LIRICAL_* in _LAZY below ----
 
 JAVA_BIN  = os.environ.get("JAVA_BIN",  "java")
 JAVA_OPTS = os.environ.get("JAVA_OPTS", "-Xms4g -Xmx16g")
@@ -514,3 +371,74 @@ SECONDARY_FASTQ_INDEX_TTL_HOURS = int(os.environ.get(
     "NGS_UI_SECONDARY_FASTQ_INDEX_TTL_HOURS",
     "24",
 ))
+
+
+# ---------------------------------------------------------------- host-specific paths
+def _env(name: str):
+    value = (os.environ.get(name) or "").strip()
+    return Path(value) if value else None
+
+
+def _get(name: str):
+    """A host-specific value; honours a value set on the module (tests)."""
+    value = globals().get(name)
+    return value if value is not None else __getattr__(name)
+
+
+_LAZY = {
+    "REF_DIR": lambda: default_paths.ref_dir(),
+    "BIOTOOLS_DIR": lambda: default_paths.biotools_dir(),
+    "CONTAINERS_DIR": lambda: default_paths.containers_dir(),
+    "PRS_RESOURCES_DIR": lambda: default_paths.prs_dir(),
+    "TERTIARY_NF_WORK_ROOT": lambda: default_paths.nf_work_root(),
+    # PRS reconstruction/Nextflow work is separate from published results.
+    # Never inherit the original research project's output root from its config.
+    "PRS_WORK_ROOT": lambda: _env("NGS_UI_PRS_WORK_ROOT") or _get("TERTIARY_NF_WORK_ROOT") / "prs",
+    # External research parameter bundle; never substitute a synthetic fixture.
+    "PRS_BUNDLE": lambda: _env("NGS_UI_PRS_BUNDLE") or _get("BIOTOOLS_DIR") / "prs/tw_chd_v1/bundle.json",
+    # Fixed GRCh38 GPN-MSA score table (tabix BGZF) and GPN-Star V/M Parquet bundles.
+    "GPN_MSA_DB": lambda: _env("NGS_UI_GPN_MSA_DB") or _get("BIOTOOLS_DIR") / "gpn_msa" / "scores.tsv.bgz",
+    "GPN_STAR_DIR": lambda: _env("NGS_UI_GPN_STAR_DIR") or _get("BIOTOOLS_DIR") / "gpn_star",
+    # GIAB genome-stratification BEDs + strata_manifest.json.
+    "GIAB_STRAT_DIR": lambda: _env("NGS_UI_GIAB_STRAT_DIR") or _get("BIOTOOLS_DIR") / "giab_stratification",
+    # Local GeneBe ACMG database (bgzip TSV + lazy SQLite cache) and API cache.
+    "GENEBE_DB": lambda: _env("NGS_UI_GENEBE_DB") or _get("BIOTOOLS_DIR") / "genebe" / "genebe_hg38.tsv.gz",
+    "GENEBE_API_CACHE": lambda: _env("NGS_UI_GENEBE_API_CACHE") or _get("GENEBE_DB").parent / "genebe_api_cache.sqlite",
+    "GENEBE_API_PENDING_DIR": lambda: _env("NGS_UI_GENEBE_API_PENDING_DIR") or _get("GENEBE_DB").parent / "api_pending",
+    # Local LitVar2 literature database (bulk JSON + slim SQLite).
+    "LITVAR2_DIR": lambda: _env("NGS_UI_LITVAR2_DIR") or _get("BIOTOOLS_DIR") / "litvar2",
+    "LITVAR2_BULK_PATH": lambda: _env("NGS_UI_LITVAR2_BULK_PATH") or _get("LITVAR2_DIR") / "litvar2_variants.json.gz",
+    "LITVAR2_DB": lambda: _env("NGS_UI_LITVAR2_DB") or _get("LITVAR2_DIR") / "litvar2.sqlite",
+    "LITVAR2_MANIFEST_PATH": lambda: _get("LITVAR2_DIR") / "litvar2_manifest.json",
+    "LITVAR2_UPDATE_STATE_PATH": lambda: _get("LITVAR2_DIR") / "update_state.json",
+    "LITVAR2_UPDATE_LOG_PATH": lambda: _get("LITVAR2_DIR") / "update.log",
+    # Weekly ClinVar snapshot for the UI comparison layer (report stays 2026-07-20).
+    "CLINVAR_LATEST_DIR": lambda: _env("NGS_UI_CLINVAR_LATEST_DIR") or _get("BIOTOOLS_DIR") / "clinvar_latest",
+    "CLINVAR_LATEST_DB": lambda: _env("NGS_UI_CLINVAR_LATEST_DB") or _get("CLINVAR_LATEST_DIR") / "clinvar_latest.sqlite",
+    "CLINVAR_LATEST_VCF": lambda: _env("NGS_UI_CLINVAR_LATEST_VCF") or _get("CLINVAR_LATEST_DIR") / "clinvar.vcf.gz",
+    "CLINVAR_LATEST_MANIFEST_PATH": lambda: _get("CLINVAR_LATEST_DIR") / "clinvar_latest_manifest.json",
+    "CLINVAR_LATEST_LOCK_PATH": lambda: _get("CLINVAR_LATEST_DIR") / ".update.lock",
+    # In-house AF sites VCF (missing file = silently off).
+    "INHOUSE_AF_DB": lambda: _env("NGS_UI_INHOUSE_AF_DB") or _get("BIOTOOLS_DIR") / "inhouse_af" / "inhouse_af.hg38.vcf.gz",
+    # ACMG rule engine reference tables.
+    "ACMG_REFS_DIR": lambda: _env("NGS_UI_ACMG_REFS_DIR") or _get("BIOTOOLS_DIR") / "acmg_refs",
+    "EXOMISER_HOME": lambda: _env("EXOMISER_HOME") or _get("BIOTOOLS_DIR") / "exomiser-cli-14.1.0",
+    "EXOMISER_JAR": lambda: _env("EXOMISER_JAR") or _get("EXOMISER_HOME") / "exomiser-cli-14.1.0.jar",
+    "EXOMISER_PROPS": lambda: _env("EXOMISER_PROPS") or _get("EXOMISER_HOME") / "application.properties",
+    "EXOMISER_DATA_HG38": lambda: _env("EXOMISER_DATA_HG38") or _get("EXOMISER_HOME") / "data" / "2508_hg38",
+    "EXOMISER_DATA_HG19": lambda: _env("EXOMISER_DATA_HG19") or _get("EXOMISER_HOME") / "data" / "2508_hg19",
+    "LIRICAL_HOME": lambda: _env("LIRICAL_HOME") or _get("BIOTOOLS_DIR") / "lirical-cli-2.2.1",
+    "LIRICAL_JAR": lambda: _env("LIRICAL_JAR") or _get("LIRICAL_HOME") / "lirical-cli-2.2.1.jar",
+}
+
+
+def __getattr__(name: str):
+    try:
+        factory = _LAZY[name]
+    except KeyError:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from None
+    return factory()
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_LAZY))

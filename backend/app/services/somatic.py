@@ -20,7 +20,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from .. import config
+from .. import config, default_paths
 from . import panel_deadzone, sample_layout
 
 ACTIVE = {"queued", "running", "cancelling"}
@@ -181,7 +181,8 @@ def settings() -> dict:
     path = Path(os.environ.get("NGS_UI_SOMATIC_CONFIG", config.DATA_ROOT / "somatic_config.json"))
     if not path.is_file():
         raise ValueError("尚未設定 Somatic 執行環境：請設定 NGS_UI_SOMATIC_CONFIG")
-    cfg = read_json(path)
+    # ${ref_dir}, ${biotools_dir}, ${containers_dir}, ${binds}: this host's locations.
+    cfg = default_paths.expand(read_json(path))
     if cfg.get("assembly") != "GRCh38":
         raise ValueError("Somatic reference assembly 必須為 GRCh38")
     for key in ("reference", "gene_regions", "vep_cache", "germline_resource", "clinvar_vcf"):
@@ -401,7 +402,7 @@ def start(sid: str, payload: dict, username: str = "") -> dict:
                   "request": {k: payload.get(k, "") for k in ("genes", "positions", "region_mode")}}
         atomic_json(directory / "state.json", record)
         atomic_json(directory / "config.json", cfg)
-        env = dict(os.environ, PYTHONPATH=str(config.REPO_ROOT / "backend"))
+        env = dict(default_paths.job_env(), PYTHONPATH=str(config.REPO_ROOT / "backend"))
         try:
             with (directory / "log.txt").open("a") as log:
                 subprocess.Popen([sys.executable, "-m", "app.workers.somatic_run", run_id],

@@ -398,13 +398,16 @@ DGM 步驟（指令同時寫在對話中）：
 
 **步驟 C 結果（2026-12-03）**：DGM fstab 加兩行 bind，inode 兩兩相同（Intermediate 8179832272、Raw Novaseq 7893029563）；7 個 unit 改為 `/datalake_Intermediate/...`（`WorkingDirectory`、`NGS_UI_HOME`、`EnvironmentFile`、`RequiresMountsFor`，備份 `*.bak-20261203-080241`）。切換後開 23WE0079 時 review 被重建且少了 overlay 註解：overlay／gene index 的 `is_current` 比對了 meta 裡的原始 TSV 路徑，已修正為不看路徑（0d723c4）；更新後重開又重建一次並帶回註解，再 `build_engine_results.py --sample 23WE0079-nckuh` 重算 In-house。檔案清單更新後路徑已是 `/datalake_*`。之後 git 操作在 `/datalake_Intermediate/pipeline/NGS_UI/NGS-UI`。
 
-**步驟 D：DGX（之後 B200）本機 reference**
+**步驟 D：DGX、B200（改用設定頁，v10.99）**
 
-1. 建 `/raid/DGM/reference/hg38`，`/etc/fstab` bind 到 `/home/pipeline/reference/hg38`。
-2. 第一次從母本完整複製整個 `hg38`（pipeline reference＋`ngs_ui/`），以 rsync `-a`，約 1 TB，在 DGX 本機執行，不影響 DGM。
-3. 裝 `ngs-ui-reference-pull.timer`。
-4. pipeline 維護者評估把 `dgx` profile 的 `ref_dir` 改成本機 `/home/pipeline/reference/hg38`，三級 Nextflow 也不必從 NFS 讀 VEP cache 等。這屬於 pipeline 設定，不在 NGS-UI repo。
-5. 步驟 C 完成後，DGX 的 `/home/datalake_*` bind 可在觀察期後拆除。B200 不需要 `/home/datalake_*`。
+使用者決定（2026-12-03）：DGX 是備援，**先直接讀 datalake 母本**（慢沒關係），不複製到本機；B200 也要能跑 UI，且**沒有 sudo**（不能 bind mount、不能改 fstab），帳號與路徑也還不確定。所以各主機的路徑不再靠「每台同一個路徑」，改由右上角「設定」頁指定（見第 0.6.5 節）：
+
+1. DGX：設定頁新增 `dgx`，平台 reference＝`/datalake_Intermediate/pipeline/reference/hg38`（母本），Nextflow 工作目錄＝`/raid/DGM/ngs_ui_nf_work`，機器名稱填 DGX 的 hostname。不需要建 `/home/pipeline/reference/hg38` 或 bind。
+2. 日後 DGX 若要改用本機副本：複製母本到 `/raid/DGM/reference/hg38`，再到設定頁把平台 reference 改成那裡即可（不必 bind、不必重啟）。`sync --pull --local /raid/DGM/reference/hg38/ngs_ui` 之後保持更新。
+3. B200：同上，只要兩個路徑；服務由 `install_ngs_ui_service.py --host b200 --user-unit`（之後再做；無 sudo 時用 systemd user unit 或 tmux）。
+4. pipeline 維護者評估把 `dgx` profile 的 `ref_dir` 改成本機副本（屬於 pipeline 設定，不在 NGS-UI repo）。
+5. DGX 的 `/home/datalake_*` bind 可在觀察期後拆除。B200 不需要 `/home/datalake_*`。
+6. DGX 二級 config 有 4 個容器檔名拼錯（指向不存在的檔案），請轉告 pipeline 維護者 n101569。
 
 **B-0 盤點結果（2026-12-03）**：
 
@@ -433,6 +436,64 @@ echo "== datalake reference"; ls -ld /home/datalake_Intermediate/pipeline/refere
 ```
 
 ---
+
+
+### 0.6.5 各主機設定頁、PRS 與容器搬進平台 reference（v10.99，2026-12-03）
+
+**決定（使用者）**：
+- 主畫面右上角加「設定」，設定每台主機的兩個路徑：**平台 reference**（其下 `ngs_ui/` 放平台資料庫、容器、PRS 資源）與 **Nextflow 工作目錄**。存在 `NGS_UI_HOME/data/host_settings.json`（各主機共用），程式執行時讀它。
+- **改了設定不需重啟服務**：每次用到路徑時讀設定（0.5 秒快取、檔案有變才重讀）。工作開始時把當時的路徑寫進工作的環境變數，所以跑到一半改設定不會讓同一個工作用到兩套路徑；這台有工作在跑時，不能改這台的路徑（其他主機的可以）。
+- **PRS 資源與 NGS-UI 用的容器都搬進平台 reference**，這樣每台只要設定上面兩個路徑：
+  - PRS：`ngs_ui/prs/intervene/`（原 `/home/n102968/2026_INTERVENE_PRS` 的 `pipeline/PGS004879_integrated_v2`、`sensitivity/canonical_v0`、`resources/{config,containers,dbsnp157,reference_panels,scorefiles}`，約 47G；`common3_v0` 不用）。
+  - 容器：`ngs_ui/containers/`（annotsv、automap、bcftools、gatk、pharmcat、samtools、vep_115，約 5.4G）。沒放進去前，程式暫時沿用舊的 `nextflow_containers`。
+- **PRS 不限帳號、不限路徑**：model lock（SHA256 `a3b2bb7a…`，記錄的是 DGM 的絕對路徑）不改、凍結的計分核心不改。平台改為依內容檢查：lock 本身、模型檔、Model A／B、原始 scorefile 的 SHA256 都照舊比對，只有「路徑必須等於 lock 記錄的路徑」改成「等於記錄的路徑，或依 lock 所在位置換算後的路徑」（`research/prs/model_lock.py`，PRS 工作透過 `PYTHONPATH` 的 `platform_site/sitecustomize.py` 套用到凍結程式與其子程序）。模型內容一樣，所以結果相同。
+
+**程式（v10.99）**：
+- `backend/app/default_paths.py`：主機＝`NGS_UI_HOST`，沒設時以機器名稱（hostname）比對設定，都沒有則 `dgm`。路徑優先順序：環境變數 > 設定頁 > 預設值。`config.BIOTOOLS_DIR`、`TERTIARY_NF_WORK_ROOT`、`GENEBE_DB` 等改為每次讀取時計算。
+- 設定檔裡的路徑可寫成 `${ref_dir}`、`${biotools_dir}`、`${prs_dir}`、`${containers_dir}`、`${nf_work_root}`、`${binds}`（`data/prs_config.json`、`data/somatic_config.json`）；Nextflow config 用 `@NGS_UI_PRS_DIR@`、`@NGS_UI_REF_DIR@`、`@NGS_UI_BIOTOOLS_DIR@`（Groovy 自己會用 `${...}`），PRS 工作時換成這台的路徑。
+- 容器掛載：平台 reference、Nextflow 工作目錄與 datalake 掛載點自動加入 `--bind`（PRS 的 runOptions 與 `APPTAINER_BINDPATH`、Somatic 的 `${binds}`），reference 不在 `/home` 底下的主機也能用。
+- `scripts/ngs_ui_reference.py`：
+  - `import-prs [--from DIR] [--apply]`：把 PRS 資源搬進 `ngs_ui/prs/intervene/`（同檔案系統 rename，否則複製並保留原檔）；`resources/config/*.config` 的路徑改成 `@NGS_UI_*@`（原檔留 `.before-ngs-ui`）；`data/prs_config.json` 改成 `${prs_dir}/…`（留 `.bak-import-prs-*`）。`prs_config.json` 有不在搬移範圍的檔案時，什麼都不動並列出。可重複執行。
+  - `import-containers [--apply]`：複製 7 個容器到 `ngs_ui/containers/`，`data/somatic_config.json` 的容器路徑改成 `${containers_dir}/…`、reference 改 `${ref_dir}/…`、`/home:/home` 改 `/home:/home,${binds}`（留 `.bak-import-containers-*`）。
+  - `check` 多列出容器、PRS 資源與設定檔中還寫死的路徑。
+- 設定頁 API：`GET/PUT /api/host/settings`、`POST /api/host/settings/check`（只能檢查目前這台；列出 reference、FASTA、tertiary、各資料庫、容器、PRS 資源（含 lock SHA256）、工作目錄可否寫入、是否在網路檔案系統）。修改紀錄保留最近 200 筆。
+- 服務啟動時若 `NGS_UI_HOST` 有設定且設定頁沒有這台，自動以目前實際路徑登錄（不會改變現行路徑）。
+- `deploy/hosts/*.env.example` 不再寫 `NGS_UI_TERTIARY_NF_WORK_ROOT`（改由設定頁）；env 檔裡若還有，會蓋過設定頁，設定頁會提示。
+
+**步驟 E：DGM 套用（使用者執行）**
+
+E-1 更新、重啟一次（之後改設定都不必重啟）：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI && git pull
+sudo systemctl restart ngs-ui
+```
+
+E-2 開右上角「設定」：應該已有 `dgm`（平台 reference `/home/pipeline/reference/hg38`、工作目錄 `/home/n102968/NGS_UI/nf_work`），按「檢查」。若上方提示 env 檔有 `NGS_UI_TERTIARY_NF_WORK_ROOT`，可先不管（值相同）；之後要改由設定頁管理時，從 `hosts/dgm.env` 刪掉那行並重啟一次。
+
+E-3 PRS 資源（先預覽，沒有 PRS 工作在跑時再 `--apply`；同一個 `/home` 檔案系統，是 rename，瞬間完成）：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI
+python3 scripts/ngs_ui_reference.py import-prs
+python3 scripts/ngs_ui_reference.py import-prs --apply
+```
+
+E-4 容器：
+
+```bash
+python3 scripts/ngs_ui_reference.py import-containers
+python3 scripts/ngs_ui_reference.py import-containers --apply
+python3 scripts/ngs_ui_reference.py check
+```
+
+E-5 測試：開一個有 PRS 的個案按「重新計算」或補跑 PRS、跑一次 Somatic、一例三級。PRS 會開新 run（資源路徑改變），分數應與舊 run 相同。
+
+E-6 更新母本：`python3 scripts/ngs_ui_reference.py sync --push`（預覽）→ 加 `--apply`。
+
+E-7 設定頁新增 `dgx`（見步驟 D）。DGX 上的 NGS-UI 服務開起來後，在 DGX 的設定頁按「檢查」。
+
+**還原**：PRS——把 `ngs_ui/prs/intervene/` 下 7 項 `mv` 回原專案、`resources/config/*.before-ngs-ui` 複製回原檔名、`data/prs_config.json.bak-import-prs-*` 複製回去。容器——`data/somatic_config.json.bak-import-containers-*` 複製回去即可（舊容器沒刪）。設定頁——改回原值，或刪掉 `data/host_settings.json`（回到預設值）。
 
 ## 1. 現況盤點（從 repo 與說明文件找到的路徑）
 

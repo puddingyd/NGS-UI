@@ -28,17 +28,8 @@ from pathlib import Path
 
 import yaml
 
-from ..config import (
-    EXOMISER_DATA_HG19,
-    EXOMISER_DATA_HG38,
-    EXOMISER_HOME,
-    EXOMISER_JAR,
-    EXOMISER_PROPS,
-    JAVA_BIN,
-    JAVA_OPTS,
-    LIRICAL_JAR,
-    REPO_ROOT,
-)
+from .. import config
+from ..config import JAVA_BIN, JAVA_OPTS, REPO_ROOT
 from ..services import analyses_store, job_store, sample_layout, vcf_writer
 from .results_parser import parse_exomiser_variants_tsv, parse_lirical_variant_tsv
 
@@ -283,11 +274,11 @@ def run_exomiser_lirical(job_id: str, sample_id: str) -> dict:
     job_store.update(job_id, {"step": "exomiser:run"})
     exo_cmd = [
         JAVA_BIN, *shlex.split(JAVA_OPTS),
-        f"-Dspring.config.location={EXOMISER_PROPS}",
-        "-jar", str(EXOMISER_JAR),
+        f"-Dspring.config.location={config.EXOMISER_PROPS}",
+        "-jar", str(config.EXOMISER_JAR),
         "--analysis", str(exo_yml),
     ]
-    rc = _run(exo_cmd, log_path, cwd=EXOMISER_HOME, timeout=2 * 60 * 60)
+    rc = _run(exo_cmd, log_path, cwd=config.EXOMISER_HOME, timeout=2 * 60 * 60)
     if rc != 0:
         job_store.update(job_id, {"status": "failed", "step": "exomiser:run", "exit_code": rc})
         raise RuntimeError(f"Exomiser exited {rc}; see {log_path}")
@@ -308,7 +299,7 @@ def run_exomiser_lirical(job_id: str, sample_id: str) -> dict:
         raise
 
     job_store.update(job_id, {"step": "lirical:run"})
-    ed_dir = EXOMISER_DATA_HG38 if assembly == "hg38" else EXOMISER_DATA_HG19
+    ed_dir = config.EXOMISER_DATA_HG38 if assembly == "hg38" else config.EXOMISER_DATA_HG19
     ed_flag = "-ed38" if assembly == "hg38" else "-ed19"
     lir_out_dir = work_dir / "analysis_files" / "lirical"
     lir_out_dir.mkdir(parents=True, exist_ok=True)
@@ -320,7 +311,7 @@ def run_exomiser_lirical(job_id: str, sample_id: str) -> dict:
     )
     lir_cmd = [
         JAVA_BIN, *shlex.split(JAVA_OPTS),
-        "-jar", str(LIRICAL_JAR),
+        "-jar", str(config.LIRICAL_JAR),
         "yaml",
         "-y", str(lir_yaml),
         "--assembly", assembly,
