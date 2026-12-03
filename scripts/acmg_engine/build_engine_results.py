@@ -95,9 +95,12 @@ def backfill(sample_ids, *, force: bool, dry_run: bool, refs, recurrence) -> dic
         try:
             stats = runner.build_case(review_tsv=case["review"], out=case["out"], sample_id=sid,
                                       test_type=case["test_type"], refs=refs,
-                                      recurrence=recurrence, mrn=case["mrn"])
+                                      recurrence=recurrence, mrn=case["mrn"],
+                                      spliceai_fill=case["research_only"])
             report["built"].append(sid)
-            print(f"  {sid}: {stats['variants']} variants, {stats['seconds']}s", file=sys.stderr, flush=True)
+            filled = stats.get("spliceai_filled")
+            extra = f", SpliceAI 補 {filled} 列" if filled else ""
+            print(f"  {sid}: {stats['variants']} variants, {stats['seconds']}s{extra}", file=sys.stderr, flush=True)
         except Exception as exc:  # noqa: BLE001 — report and continue with the next case
             report["failed"][sid] = f"{type(exc).__name__}: {exc}"
         finally:
@@ -113,6 +116,8 @@ def main(argv=None) -> int:
     ap.add_argument("--all", action="store_true", help="every published case")
     ap.add_argument("--test-type", default="", help="WES or WGS (with --review)")
     ap.add_argument("--mrn", default="", help="patient MRN (with --review; used to exclude the patient)")
+    ap.add_argument("--research-only", action="store_true",
+                    help="with --review: look up SpliceAI for rows without SPLICEAI_MAX")
     ap.add_argument("--refs-dir", type=Path, default=None)
     ap.add_argument("--recurrence-db", type=Path, default=None)
     ap.add_argument("--force", action="store_true")
@@ -137,7 +142,8 @@ def main(argv=None) -> int:
                 ap.error("--review needs --out and exactly one --sample")
             test_type = "WGS" if args.test_type.upper() in ("WGS", "TITAN-WGS") else "WES"
             stats = runner.build_case(review_tsv=args.review, out=args.out, sample_id=args.sample[0],
-                                      test_type=test_type, refs=refs, recurrence=recurrence, mrn=args.mrn)
+                                      test_type=test_type, refs=refs, recurrence=recurrence, mrn=args.mrn,
+                                      spliceai_fill=args.research_only)
             print(f"[acmg-engine] sample={stats['sample_id']} variants={stats['variants']} "
                   f"seconds={stats['seconds']} tables={','.join(stats['reference_tables']) or 'none'} "
                   f"omim={stats['omim']} "

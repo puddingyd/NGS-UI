@@ -391,7 +391,8 @@ def sample_tail(args: argparse.Namespace, s: dict, env: dict, raw_log_lock: thre
         steps.append(("acmg-engine", [sys.executable, str(SCRIPT_DIR / "acmg_engine" / "build_engine_results.py"),
                                       "--review", str(post / f"{sid}.snv_indel.review.tsv"),
                                       "--out", str(post / f"{sid}.snv_acmg_engine.sqlite"),
-                                      "--sample", sid, "--test-type", s["seq"]]))
+                                      "--sample", sid, "--test-type", s["seq"],
+                                      *(["--research-only"] if args.research_only and not args.skip_spliceai else [])]))
     for name, cmd in steps:
         if name == "acmg-engine":
             # New rule engine: never block publication of the case.

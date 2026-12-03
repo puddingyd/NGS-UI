@@ -2,8 +2,12 @@
 """Backfill only SpliceAI onto a tertiary SNV working TSV.
 
 dbNSFP annotation belongs to the v3.6 Nextflow pipeline.  This post-processing
-step deliberately invokes VEP with only the SpliceAI plugin and writes one
-derived column, ``SPLICEAI_MAX``.
+step writes one derived column, ``SPLICEAI_MAX``, by reading Illumina's
+precomputed SpliceAI files directly (``services/spliceai_lookup``).  Until
+2026-12 it ran the VEP SpliceAI plugin, which only returns a score when the
+file's 2019 gene symbol equals VEP's current symbol: renamed genes (histones
+HIST1H4E→H4C5, C*orf*, KIAA*…) got no score.  The VEP options are still
+accepted but unused.
 """
 from __future__ import annotations
 
@@ -21,7 +25,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "backend"))
 
-from app.services import snv_review  # noqa: E402
+from app.services import snv_review, spliceai_lookup  # noqa: E402
 from app.services.parallel_tsv import fork_map  # noqa: E402
 
 DEFAULT_REF_DIR = "/home/pipeline/reference/hg38"
@@ -80,8 +84,18 @@ def collect_sites(
     candidate_bed: snv_review.BedIndex | None,
 ) -> tuple[list[tuple[str, int, str, str]], int]:
     """Unique (chrom, pos, ref, alt) sites kept by the final review rule."""
-    seen: set[tuple[str, str, str, str]] = set()
-    rows: list[tuple[str, int, str, str]] = []
+    sites, dropped_review = collect_site_genes(tsv_in, test_type=test_type, candidate_bed=candidate_bed)
+    return list(sites), dropped_review
+
+
+def collect_site_genes(
+    tsv_in: Path,
+    *,
+    test_type: str,
+    candidate_bed: snv_review.BedIndex | None,
+) -> tuple[dict[tuple[str, int, str, str], set], int]:
+    """Sites kept by the final review rule → gene symbols of their rows."""
+    sites: dict[tuple[str, int, str, str], set] = {}
     dropped_review = 0
     with tsv_in.open("r", encoding="utf-8", newline="") as source:
         for row in csv.DictReader(source, delimiter="\t"):
@@ -91,8 +105,15 @@ def collect_sites(
             )
             if not all((chrom, pos, ref, alt)) or "*" in {ref, alt}:
                 continue
-            key = (chrom, pos, ref, alt)
-            if key in seen:
+            try:
+                numeric_pos = int(pos)
+            except ValueError:
+                continue
+            key = (chrom, numeric_pos, ref, alt)
+            gene = str(row.get("GENE") or "").strip()
+            if key in sites:
+                if gene:
+                    sites[key].add(gene)
                 continue
             if not snv_review.is_review_retained(
                 row,
@@ -101,124 +122,8 @@ def collect_sites(
             ):
                 dropped_review += 1
                 continue
-            try:
-                numeric_pos = int(pos)
-            except ValueError:
-                continue
-            seen.add(key)
-            rows.append((chrom, numeric_pos, ref, alt))
-    return rows, dropped_review
-
-
-def _parse_csq_format(vcf_path: Path) -> list[str]:
-    pattern = re.compile(
-        r'##INFO=<ID=CSQ,.*Description="[^"]*Format:\s*([^"]+)"',
-        re.IGNORECASE,
-    )
-    with _open_vcf(vcf_path) as handle:
-        for line in handle:
-            if not line.startswith("#"):
-                break
-            match = pattern.match(line.rstrip("\n"))
-            if match:
-                return match.group(1).split("|")
-    return []
-
-
-def run_vep(args: argparse.Namespace, sites: Path, vep_out: Path) -> None:
-    binds = [
-        args.ref_dir,
-        str(sites.parent),
-        str(Path(args.spliceai_snv).parent),
-        str(Path(args.spliceai_indel).parent),
-    ]
-    binds = list(dict.fromkeys(binds))
-    cmd = [
-        "apptainer", "exec",
-        "--bind", ",".join(binds),
-        args.vep_sif,
-        "vep",
-        "--input_file", str(sites),
-        "--output_file", str(vep_out),
-        "--vcf", "--compress_output", "bgzip",
-        "--offline", "--cache",
-        "--dir_cache", args.vep_cache,
-        "--dir_plugins", "/opt/vep/Plugins",
-        "--assembly", "GRCh38",
-        "--fasta", args.ref_fasta,
-        "--fork", str(args.fork),
-        "--symbol", "--canonical", "--biotype", "--mane", "--flag_pick",
-        "--pick_order",
-        "mane_select,mane_plus_clinical,canonical,appris,tsl,biotype,ccds,rank,length",
-        "--plugin", f"SpliceAI,snv={args.spliceai_snv},indel={args.spliceai_indel}",
-        "--force_overwrite", "--no_stats", "--safe",
-    ]
-    print(f"[spliceai] running VEP on {sites.name}", file=sys.stderr)
-    proc = subprocess.run(cmd, check=False, stderr=subprocess.PIPE, text=True)
-    if proc.stderr:
-        noisy = re.compile(
-            r"(Use of uninitialized value \$alt_allele in string eq at /plugins/SpliceAI\.pm|"
-            r"^WARNING: \d+ : Use of uninitialized value \$alt_allele)"
-        )
-        for line in proc.stderr.splitlines():
-            if not noisy.search(line):
-                print(line, file=sys.stderr)
-    if proc.returncode != 0:
-        raise subprocess.CalledProcessError(proc.returncode, cmd)
-
-
-def parse_vep_vcf(vep_vcf: Path) -> dict[tuple[str, str, str, str], str]:
-    """Return the maximum absolute SpliceAI delta score for each site."""
-    fields = _parse_csq_format(vep_vcf)
-    if not fields:
-        return {}
-    indexes = [
-        fields.index(name)
-        for name in (
-            "SpliceAI_pred_DS_AG",
-            "SpliceAI_pred_DS_AL",
-            "SpliceAI_pred_DS_DG",
-            "SpliceAI_pred_DS_DL",
-        )
-        if name in fields
-    ]
-    pick_index = fields.index("PICK") if "PICK" in fields else -1
-    csq_re = re.compile(r"(?:^|;)CSQ=([^;]+)")
-    out: dict[tuple[str, str, str, str], str] = {}
-    with _open_vcf(vep_vcf) as handle:
-        for line in handle:
-            if line.startswith("#"):
-                continue
-            cols = line.rstrip("\n").split("\t")
-            if len(cols) < 8:
-                continue
-            match = csq_re.search(cols[7])
-            if not match:
-                continue
-            entries = [entry.split("|") for entry in match.group(1).split(",")]
-            picked = next(
-                (
-                    values for values in entries
-                    if pick_index >= 0
-                    and pick_index < len(values)
-                    and values[pick_index] == "1"
-                ),
-                entries[0],
-            )
-            scores: list[float] = []
-            for index in indexes:
-                if index >= len(picked):
-                    continue
-                for token in picked[index].split("&"):
-                    try:
-                        scores.append(abs(float(token)))
-                    except ValueError:
-                        pass
-            if not scores:
-                continue
-            for alt in cols[4].split(","):
-                out[(cols[0], cols[1], cols[3], alt)] = f"{max(scores):.4f}"
-    return out
+            sites[key] = {gene} if gene else set()
+    return sites, dropped_review
 
 
 def merge_into_tsv(
@@ -329,10 +234,10 @@ def main() -> int:
 
 
 def annotate_items(items: list[dict], args: argparse.Namespace, *, candidate_bed) -> int:
-    """Collect review sites from every TSV, run VEP once, merge each TSV.
+    """Collect review sites from every TSV, look them up once, merge each TSV.
 
-    SpliceAI is a per-site plugin lookup, so one VEP run on the union of sites
-    yields the same score per site as one run per sample.
+    SpliceAI is a per-site lookup, so one lookup of the union of sites yields
+    the same score per site as one lookup per sample.
     """
     if args.workdir:
         workdir = Path(args.workdir)
@@ -343,27 +248,31 @@ def annotate_items(items: list[dict], args: argparse.Namespace, *, candidate_bed
         workdir = Path(temp_context.name)
 
     try:
-        sites = workdir / "sites.vcf"
-        vep_vcf = workdir / "sites.vep.vcf.gz"
-        union: set[tuple[str, int, str, str]] = set()
+        union: dict[tuple[str, int, str, str], set] = {}
         collected = fork_map(
-            lambda item: collect_sites(item["in"], test_type=item["test_type"], candidate_bed=candidate_bed),
+            lambda item: collect_site_genes(item["in"], test_type=item["test_type"], candidate_bed=candidate_bed),
             items,
         )
-        for item, (rows, dropped_review) in zip(items, collected):
+        for item, (sites, dropped_review) in zip(items, collected):
             tag = f"{item['label']}: " if item["label"] else ""
             print(
-                f"[spliceai] {tag}{len(rows)} final-review sites (review filtered {dropped_review})",
+                f"[spliceai] {tag}{len(sites)} final-review sites (review filtered {dropped_review})",
                 file=sys.stderr,
             )
-            union.update(rows)
+            for key, genes in sites.items():
+                union.setdefault(key, set()).update(genes)
         if len(items) > 1:
             print(f"[spliceai] batch of {len(items)} TSVs → {len(union)} unique sites",
                   file=sys.stderr)
         if union:
-            write_sites(union, sites)
-            run_vep(args, sites, vep_vcf)
-            annotations = parse_vep_vcf(vep_vcf)
+            print(f"[spliceai] direct lookup of {len(union)} sites", file=sys.stderr)
+            scores = spliceai_lookup.lookup(
+                {(chrom, str(pos), ref, alt): genes for (chrom, pos, ref, alt), genes in union.items()},
+                snv=Path(args.spliceai_snv), indel=Path(args.spliceai_indel),
+                workdir=workdir,
+            )
+            annotations = {key: f"{score:.4f}" for key, score in scores.items()}
+            print(f"[spliceai] scored {len(annotations)}/{len(union)} sites", file=sys.stderr)
         else:
             annotations = {}
         merged = fork_map(lambda item: merge_into_tsv(item["in"], item["out"], annotations), items)

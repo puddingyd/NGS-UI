@@ -33,12 +33,13 @@ from .ref_store import SqliteReferences, load_ba1_exceptions
 from .refs import References
 
 RESULTS_NAME = "snv_acmg_engine.sqlite"
-FORMAT_VERSION = 7          # 2: CaseRecurrence delegates the missense window / gene count lookups
+FORMAT_VERSION = 8          # 2: CaseRecurrence delegates the missense window / gene count lookups
                             # 3: CaseRecurrence delegates the collagen Gly-X-Y lookup
                             # 4: CaseRecurrence answers PS4 lookups (in-house probands, ClinVar cases)
                             # 5: omim_moi also reads each OMIM disease line; CaseRecurrence.cds_exons
                             # 6: inheritance looked up for the primary (MANE) row's gene, not rows[0]
                             # 7: CaseRecurrence answers the ClinVar functional-study (PS3) lookup
+                            # 8: Research-only cases look up missing SPLICEAI_MAX directly (fill_spliceai)
 _PACKAGE_DIR = Path(__file__).resolve().parent
 
 
@@ -583,6 +584,56 @@ def iter_results(path: Path, *, detail: bool = True):
         conn.close()
 
 
+def fill_spliceai(groups: dict[str, list[dict]]) -> int:
+    """Give rows without ``SPLICEAI_MAX`` the precomputed SpliceAI score.
+
+    The VEP SpliceAI plugin used by post-processing before 2026-12 dropped
+    every gene renamed since 2019 (HIST1H4E→H4C5 …), so BP7 / splice BP4 /
+    PP3 of those variants stayed "not evaluated".  Used for Research-only
+    cases only (the ones that get SpliceAI at all).  Returns rows filled;
+    the files or tabix missing → 0.
+    """
+    from .. import spliceai_lookup
+
+    def key(row):
+        return tuple(str(row.get(name) or "").strip() for name in ("CHROM", "POS", "REF", "ALT"))
+
+    need: dict[tuple, set] = {}
+    for rows in groups.values():
+        for row in rows:
+            if P.max_abs(row.get("SPLICEAI_MAX")) is not None:
+                continue
+            k = key(row)
+            if all(k):
+                need.setdefault(k, set()).add(str(row.get("GENE") or "").strip())
+    if not need or not spliceai_lookup.available():
+        return 0
+    try:
+        scores = spliceai_lookup.lookup(need)
+    except Exception:  # noqa: BLE001 — a failed lookup leaves the rows as they were
+        return 0
+    filled = 0
+    for rows in groups.values():
+        for row in rows:
+            if P.max_abs(row.get("SPLICEAI_MAX")) is not None:
+                continue
+            score = scores.get(key(row))
+            if score is not None:
+                row["SPLICEAI_MAX"] = f"{score:.4f}"
+                filled += 1
+    return filled
+
+
+def case_research_only(sample_id: str) -> bool:
+    """Whether the case's tertiary run had Research-only checked."""
+    from .. import sample_layout
+    source = _load_json(sample_layout.state_file(sample_id, "pipeline_source.json"))
+    if "research_only" in source:
+        return bool(source.get("research_only"))
+    manifest = _load_json(sample_layout.review_manifest(sample_id))
+    return manifest.get("gpn_star_research_only") is True
+
+
 def _load_json(path: Path) -> dict:
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -608,6 +659,8 @@ def case_inputs(sample_id: str) -> dict:
         "existing": sample_layout.state_file(sample_id, RESULTS_NAME),
         "test_type": "WGS" if test_types.is_wgs_type(test_type) else "WES",
         "mrn": str(meta.get("mrn") or "").strip(),
+        "research_only": bool(source.get("research_only")) if "research_only" in source
+        else manifest.get("gpn_star_research_only") is True,
     }
 
 
@@ -644,8 +697,12 @@ def case_patient(store, sample_id: str, mrn: str = "") -> str:
 
 def build_case(*, review_tsv: Path, out: Path, sample_id: str, test_type: str,
                refs: SqliteReferences | None = None, recurrence=None, mrn: str = "",
-               moi_fn=omim_moi, probands=None) -> dict:
-    """Evaluate every variant in ``review_tsv`` and write ``out``; returns stats."""
+               moi_fn=omim_moi, probands=None, spliceai_fill: bool = False) -> dict:
+    """Evaluate every variant in ``review_tsv`` and write ``out``; returns stats.
+
+    ``spliceai_fill`` (Research-only cases): rows without SpliceAI get the
+    precomputed score first (:func:`fill_spliceai`).
+    """
     started = time.time()
     refs = refs if refs is not None else open_references()
     test_type = (test_type or "WES").upper()
@@ -654,6 +711,7 @@ def build_case(*, review_tsv: Path, out: Path, sample_id: str, test_type: str,
                                sample_id, case_patient(recurrence, sample_id, mrn), probands)
     with open(review_tsv, encoding="utf-8", errors="replace", newline="") as handle:
         groups = group_variant_rows(csv.DictReader(handle, delimiter="\t"))
+    spliceai_filled = fill_spliceai(groups) if spliceai_fill else None
     classes: dict[str, int] = {}
 
     def _results():
@@ -670,10 +728,12 @@ def build_case(*, review_tsv: Path, out: Path, sample_id: str, test_type: str,
         "reference_tables": sorted(refs.available),
         "omim": omim,
         "probands": probands.signature() if probands is not None else None,
+        "spliceai_filled": spliceai_filled,
     }
     count = write_results(out, _results(), manifest)
     return {"sample_id": sample_id, "variants": count, "classes": classes, "omim": omim,
-            "seconds": round(time.time() - started, 1), "reference_tables": sorted(refs.available)}
+            "seconds": round(time.time() - started, 1), "reference_tables": sorted(refs.available),
+            "spliceai_filled": spliceai_filled}
 
 
 # ── web side: attach results to UI payloads ────────────────────────────────
@@ -754,6 +814,18 @@ def attach(variants: dict, *, results_path: Path, review_tsv: Path, rows=None,
     probands = shared_probands()
     test_type = "WGS" if str(test_type).upper() in ("WGS", "TITAN-WGS") else "WES"
     _case_refs = []
+    _fill = []
+
+    def prepared(groups):
+        # same rows the stored results were computed from (fill_spliceai in build_case)
+        if not _fill:
+            try:
+                _fill.append(bool(sample_id) and case_research_only(sample_id))
+            except Exception:  # noqa: BLE001
+                _fill.append(False)
+        if _fill[0]:
+            fill_spliceai(groups)
+        return groups
 
     def case_refs():
         if not _case_refs:
@@ -775,7 +847,7 @@ def attach(variants: dict, *, results_path: Path, review_tsv: Path, rows=None,
                        if value.get("ps4_inhouse") is not None
                        and probands.count(vid, sample_id) != value.get("ps4_inhouse")}
             if changed:
-                groups = group_variant_rows(_review_rows(review_tsv, changed))
+                groups = prepared(group_variant_rows(_review_rows(review_tsv, changed)))
                 for vid, result in evaluate_rows(groups, test_type=test_type, refs=case_refs(),
                                                  moi_fn=lambda gene: omim_moi(gene)):
                     variants[vid]["engine_acmg"] = dict(summary(result), status=status, ps4_refreshed=True)
@@ -784,6 +856,7 @@ def attach(variants: dict, *, results_path: Path, review_tsv: Path, rows=None,
         wanted = {vid for vid in missing if vid not in stored}
         groups = {vid: grp for vid, grp in group_variant_rows(rows).items() if vid in wanted}
         if groups:
+            prepared(groups)
             for vid, result in evaluate_rows(groups, test_type=test_type, refs=case_refs()):
                 variants[vid]["engine_acmg"] = dict(summary(result), status="on_demand")
                 counts["on_demand"] = counts.get("on_demand", 0) + 1
