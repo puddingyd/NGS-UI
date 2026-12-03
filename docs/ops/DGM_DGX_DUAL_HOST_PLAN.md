@@ -415,6 +415,13 @@ DGM 步驟（指令同時寫在對話中）：
    - `withName:GATK_POSTPROCESS_CNV` → `gatk_4.6.2.0.si`（少 `f`）
    - `withName:MITO_SORT_INDEX_SHIFTED` → `gatk_4.6.2.0sif`（少 `.`）
 
+   **2026-12-04 查證**：4 個 process 都存在（`MITO_SORT_INDEX_SHIFTED` 是 include 別名），且 DGX 7–9 月多批 WES 的 execution trace 都是 COMPLETED／CACHED，所以實際用的容器檔是存在的；先前看到的拼錯很可能是複製終端機長行時漏字，不是設定檔本身錯。用下面「所有容器檔是否存在」的指令直接確認，沒有 MISSING 就不必轉告。
+
+   ```bash
+   source /datalake_Intermediate/pipeline/pipeline_code/NGS2ndAnalysis_env.sh >/dev/null 2>&1
+   for p in dgx dgx_single; do nextflow -c "$PIPELINE_CONFIG" config "$PIPELINE_CODE" -profile $p -flat 2>/dev/null | grep '\.container = ' | sed "s/.*= '//; s/'\$//" | sort -u | while read f; do [ -e "$f" ] || echo "MISSING ($p) $f"; done; echo "checked $p"; done
+   ```
+
    影響：只有 process 名稱真的符合這 4 個選擇器、而且這次有執行到時才會出錯（Apptainer 找不到映像檔，該 task 失敗）。DGX 目前照常完成二級，可能是這幾個選擇器沒有套到實際的 process（名稱不同，或被其他選擇器取代），也可能是那些步驟沒有執行到；尚未在 DGX 查證。在 DGX 查（唯讀）：
 
    ```bash
