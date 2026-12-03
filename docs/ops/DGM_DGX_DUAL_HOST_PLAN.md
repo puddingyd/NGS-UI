@@ -2,6 +2,8 @@
 
 **狀態：規劃稿（2026-11-30），尚未實作任何程式或搬移。**
 
+**2026-12-03 更新**：階段 0、1 已完成。biotools 改放各主機本機 `/home/pipeline/reference/hg38/ngs_ui/`、datalake 改掛在 `/` 的新規劃見第 0.6 節（取代第 0.1 節第 2 點與第 3 節 B1／B2）。
+
 目標：
 
 1. 程式與資料從 `/home/n102968/NGS_UI/` 搬到共用的 `datalake_Intermediate/pipeline/NGS_UI/`
@@ -201,6 +203,164 @@ DGX 當備援時（DGM 停機），在 DGX 上就直接本機啟動二級，不�
   - `strchive/strchive_thresholds.json`：0 bytes 的空檔，可忽略。
 - DGX 有另一個 sudo 帳號，可以執行 `usermod`。
 
+## 0.6 架構調整（2026-12-03，使用者決定）：biotools 移到本機 reference、datalake 改掛在 `/`
+
+本節取代第 0.1 節第 2 點「平台內部一律使用 `/home/datalake_*`」與第 3 節的 biotools B1／B2 比較。
+第 1–11 節其餘內容仍有效，但凡是提到 `/home/datalake_*` 為平台內部路徑、或 biotools 放在 `NGS_UI_HOME` 底下的地方，以本節為準。
+
+### 0.6.1 起因與量測
+
+切到 datalake 後的第一例 WES（23WE0053，Nextflow 全部 cached）：
+
+| 後處理步驟 | biotools 在 datalake | biotools 改回 DGM 本機 |
+|---|---|---|
+| clinvar-latest | 163 秒 | 2 秒 |
+| genebe | 476 秒 | 3 秒 |
+| spliceai | 245 秒 | 31 秒 |
+| litvar2 | 251 秒 | 3 秒 |
+| gpn-prefetch | 411 秒 | 364 秒 |
+| acmg-engine | 327 秒 | 127 秒 |
+| **後處理合計** | **1,928 秒** | **577 秒** |
+
+結論：
+- 參考資料庫（SQLite、tabix、parquet）放在 NFS 會讓後處理慢 3 倍以上，**一律放各主機本機**，datalake 只放用來複製的母本。B1 不採用。
+- gpn-prefetch 放本機也只快一點，瓶頸是 GPN-Star 逐條染色體掃描 parquet，之後另外優化。
+- acmg-engine 仍有一部分時間花在讀 `data/` 裡的出現次數表與人工 ACMG 資料庫。這兩個是兩台共用、會被寫入的狀態，只能留在 datalake。
+- `git pull` 變慢（repo 在 NFS）屬預期：每開關一次檔案都要經網路往返，平台只在啟動時載入程式，執行中不受影響。之後若要改成各主機各放一份 repo，要先把 custom panel 目錄（UI 會寫入 repo 內 `phenotype_data/custom_panels/`）移到 `NGS_UI_HOME`。
+
+### 0.6.2 決定
+
+1. **整個 biotools 搬到 `/home/pipeline/reference/hg38/ngs_ui/`**：工具與資料庫不再分開。Exomiser／LIRICAL 的 H2 資料庫、AnnotSV 註解同樣大量讀取，放本機也比較快。
+   - `NGS_UI_BIOTOOLS_DIR` 的預設值改成這個路徑。
+   - 程式裡寫死 `NGS_UI_HOME/biotools`、`~/NGS_UI/biotools` 的地方全部改成跟著 `NGS_UI_BIOTOOLS_DIR`。目前這些地方即使設了 env 仍讀舊位置。
+2. **每台主機都用同一個路徑** `/home/pipeline/reference/hg38/`（pipeline 的 reference）加上 `ngs_ui/`（平台資料）。
+   - 母本放在 `/datalake_Intermediate/pipeline/reference/hg38/`，結構相同。它也是目前 DGX `dgx` profile 的 `ref_dir`。
+   - 另開 `ngs_ui/` 子目錄，不混進 `tertiary/`，原因有三：
+     - 名稱會撞，例如 clinvar 與 clinvar_latest、gnomad。
+     - 更新方式不同：`tertiary/` 跟 pipeline 版本綁定（ClinVar 固定 2026-07-20），`ngs_ui/` 由平台每週／每月更新。
+     - 整包一起同步、比對版本比較單純。
+3. **datalake 一律用 `/datalake_Intermediate`、`/datalake_Raw` 這兩個路徑**（掛在 `/` 下）。之後加入的 B200 與 DGX 一樣不連網、datalake 也掛在 `/`。
+   - `/datalake_Raw` 是 Raw 的根目錄（`/ifs/Genomics/Raw`）。DGM 舊的 `/home/datalake_Raw/X` 對應 `/datalake_Raw/datalake_Raw/X`。
+   - `NGS_UI_HOME` 改成 `/datalake_Intermediate/pipeline/NGS_UI`。
+   - DGM／DGX 的 `/home/datalake_*` 先保留，觀察一段時間後再拆。
+4. **只有 DGM 能上網**：
+   - ClinVar 每週、LitVar2 每月、ACMG 參考表、ClinVar 病例表、院內 AF、GPN 等下載或建置，以及 GeneBe 線上查詢，都只在 DGM 做。
+   - DGX／B200 透過 datalake 母本取得更新。它們查不到 GeneBe 線上 API 時照現行規則只會警告、照常完成。
+
+### 0.6.3 目標配置
+
+```
+各主機本機（DGM、DGX、B200 路徑相同）
+/home/pipeline/reference/hg38/
+├── Homo_sapiens_assembly38.fasta …、tertiary/ …   ← pipeline（由 pipeline 維護者管理）
+└── ngs_ui/                                       ← 原 biotools 全部內容（NGS_UI_BIOTOOLS_DIR）
+    ├── genebe/ gpn_msa/ gpn_star/ spliceai/ litvar2/ clinvar_latest/ clinvar/
+    ├── inhouse_af/ acmg_refs/ giab_stratification/ gnomad/ prs/ glnexus/
+    ├── exomiser-cli-14.1.0/ lirical-cli-2.2.1/ AnnotSV/ genebe.sif
+    └── MANE…summary.txt.gz、cds_combined.bed、gene_body.protein_coding.bed、gencode.v50…
+
+datalake（所有主機都掛在 /datalake_Intermediate）
+/datalake_Intermediate/pipeline/reference/hg38/   ← 母本（pipeline reference＋ngs_ui/），只用來複製
+/datalake_Intermediate/pipeline/NGS_UI/           ← NGS_UI_HOME：repo、data、patient_*、OMIM、phenotype_data、hosts（兩台共用、會被寫入的狀態）
+```
+
+- **不搬、之後刪**：本機 biotools 裡的 `dbnsfp/`（47G，只有已退役的 `annotate_extra_vep.py` 用）、`hg38_gnomad41_genome.txt`（96G，只有舊轉檔腳本用）及其 `.idx`。
+- **DGX**：本機沒有 `/home/pipeline`，`/home` 只剩約 304G。改在 `/raid` 建 `/raid/DGM/reference/hg38`，bind mount 到 `/home/pipeline/reference/hg38`，用 bind 不用 symlink。B200 依其磁碟比照辦理。
+- **同步一律保留修改時間**（rsync `-a`）：各台檔案的大小／時間相同，review 與 ACMG 結果簽章（v10.89 起不看路徑）一致，個案在哪台開都不會重建。
+
+### 0.6.4 執行步驟
+
+依序做，每一步都可單獨回退。步驟 B、C 各需一次停機（約 10–20 分鐘）。
+
+**步驟 A：程式修改（不搬檔，由 Claude 實作）**
+
+1. `config.BIOTOOLS_DIR` 預設改成 `/home/pipeline/reference/hg38/ngs_ui`（env `NGS_UI_BIOTOOLS_DIR` 仍可覆寫）。`NGS_UI_PRS_BUNDLE` 等預設改從 `BIOTOOLS_DIR` 推導。
+2. 清除寫死的舊位置，改成跟著 `NGS_UI_BIOTOOLS_DIR`：
+   - 後端：`spliceai_lookup.py`、`clinvar_mito.py`、`acmg_engine/ref_store.py`、`dragen_cnv_rescue.py`。
+   - 腳本：`postprocess_batch.py`、`annotate_acmg_genebe.py`（含 `genebe.sif`）、`export_genebe_api_cache.py`、`annotate_spliceai.py`、`annotate_inhouse_af.py`、`annotate_giab_strata.py`、`annotate_mane_refseq.py`、`setup_prs_multi.py`、`acmg_engine/check_prerequisites.py`、`compare_genebe_spliceai_coverage.py`。
+   - shell 與說明：`download_giab_strata.sh`、`download_gpn_msa_scores.sh`、`deploy_genebe_db.sh`、`inhouse_af/*`。
+   - 不 import 後端的腳本共用一個標準函式庫小函式：env → 預設值。
+3. 新增 `scripts/ngs_ui_reference.py`（標準函式庫，系統 python3 可執行），每個子命令預設都只預覽：
+   - `check`：
+     - 列出每個資源目前讀的路徑與是否存在。
+     - 找出仍指向舊 biotools 的設定：`hosts/*.env`、`data/prs_config.json`、`secrets.env` 只列變數名稱不印值。
+     - 抽幾個個案確認 review／ACMG 簽章不會因搬移而過期。
+   - `relocate --from OLD --to NEW --apply`：
+     - 要求服務與工作都已停止。
+     - 要求同一個檔案系統：逐項 rename，瞬間完成、修改時間不變；不同檔案系統就拒絕並提示改用 rsync。
+     - 略過 `dbnsfp/`、`hg38_gnomad41_genome.txt*`。
+     - `data/prs_config.json` 的舊路徑改寫並留備份。
+     - 寫紀錄檔，可用 `--rollback` 搬回。
+   - `sync --push`（DGM：本機 → 母本）、`sync --pull`（DGX／B200：母本 → 本機）：
+     - 以 rsync `-a --delay-updates` 只傳差異。
+     - 會被寫入的 SQLite（如 `genebe/genebe_api_cache.sqlite`）先用 SQLite backup 做快照再傳，避免複製到寫一半的檔。
+     - 排除建置用的工作目錄（如 `inhouse_af` 的建置暫存，依盤點結果決定）。
+     - pull 時若有三級工作在跑就拒絕（`--force` 例外）。
+4. 排程：
+   - DGM `ngs-ui-reference-push.timer`：每天一次，在 ClinVar／LitVar2 更新之後。
+   - DGX／B200 `ngs-ui-reference-pull.timer`：每天一次，在 push 之後。
+   - ClinVar／LitVar2 更新器完成後也立即 push 一次（best-effort）。
+5. 測試：路徑推導、relocate（同／不同檔案系統、回退）、sync 排除與 SQLite 快照、check 的舊路徑偵測。
+
+**步驟 B：DGM 整理 biotools（停機一次）**
+
+1. 唯讀盤點：見下方 B-0 指令。確認舊 biotools 與 `/home/pipeline/reference` 是否同一個檔案系統、`/home/pipeline/reference/hg38` 的擁有者與權限、各項大小、`inhouse_af` 內哪些是建置暫存、AnnotSV 註解是否與 pipeline `tertiary/annotsv_annotations` 重複。
+2. `git pull`（取得步驟 A）。
+3. 停排程與服務：
+   - 排程：`ngs-ui-file-index-update.timer`、`ngs-ui-litvar2-update.timer`、`ngs-ui-clinvar-update.timer`。
+   - 服務：`ngs-ui`、`ngs-ui-worker`。
+4. 建 `/home/pipeline/reference/hg38/ngs_ui`：擁有者 n102968、群組可寫、setgid。
+5. 搬移：先 `ngs_ui_reference.py relocate --from /home/n102968/NGS_UI/biotools --to /home/pipeline/reference/hg38/ngs_ui` 預覽，再加 `--apply`。
+6. 刪掉 `hosts/dgm.env` 裡暫時加的 `NGS_UI_BIOTOOLS_DIR=/home/n102968/NGS_UI/biotools`，改用新的預設值。
+7. `ngs_ui_reference.py check` 沒有舊路徑後，啟動服務與排程。
+8. 驗證：
+   - 開一個舊個案，journal 沒有 `rebuild_start`。
+   - 重跑 23WE0053，後處理約 577 秒。
+9. 建母本（服務照常運作即可）：
+   - `mv /home/datalake_Intermediate/pipeline/NGS_UI/biotools /home/datalake_Intermediate/pipeline/reference/hg38/ngs_ui`：同一個 NFS export，伺服器端 rename，瞬間完成。要先確認 `reference/hg38` 可寫。
+   - 再 `ngs_ui_reference.py sync --push` 補上切換後 DGM 本機新增的內容。
+10. 回退：`relocate --rollback`，並把 `NGS_UI_BIOTOOLS_DIR` 指回舊位置。
+
+**步驟 C：DGM 改用 `/datalake_*` 路徑（另一次停機）**
+
+1. 程式（Claude 實作）：
+   - `config` 中所有 datalake 預設路徑改成 `/datalake_*`；`secondary_analysis` 的 DGM／DGX 路徑對應簡化。
+   - 新增 `services/host_paths.localize()`：讀取既有個案記錄的舊路徑（`pipeline_source.json`、job 狀態、PRS、檔案清單）時，把 `/home/datalake_Intermediate/` 換成 `/datalake_Intermediate/`、`/home/datalake_Raw/` 換成 `/datalake_Raw/datalake_Raw/`（完整路徑元件比對），舊資料不改寫。
+   - 三級產生的 Nextflow 設定補 bind `/datalake_Intermediate`、`/datalake_Raw`：`dgm` profile 只 bind `/home`。
+   - systemd 範本的 `RequiresMountsFor`、`deploy/hosts/*.env.example` 改用新路徑。
+2. 掛載試驗（唯讀，管理者）：先以唯讀試掛 `hlake:/ifs/Genomics/Raw` 到 `/mnt/rawtest`，確認 Isilon export 允許 DGM 掛 Raw 根目錄、inode 與 `/home/datalake_Raw` 一致，再卸載。
+3. DGM `/etc/fstab`（先備份）新增兩行：
+   - bind：`/home/datalake_Intermediate /datalake_Intermediate none bind,nofail,x-systemd.requires-mounts-for=/home/datalake_Intermediate 0 0`。和 DGX 方向相反，DGM 實體掛載仍在 `/home`，兩個路徑共用同一份 NFS 快取。
+   - Raw：`hlake:/ifs/Genomics/Raw /datalake_Raw nfs vers=4.2,<同現行 Raw 掛載選項> 0 0`。
+   - `findmnt --verify`、`mount -a`。
+4. 停服務 → `hosts/dgm.env` 的 `NGS_UI_HOME` 改成 `/datalake_Intermediate/pipeline/NGS_UI` → `install_ngs_ui_service.py --host dgm --timers --install` → 啟動。
+5. 影響：
+   - 個案清單、未登錄清單、檔案清單、三級 VCF 索引會重建一次，數秒到數分鐘。
+   - review／ACMG 結果不重建。
+   - **既有個案第一次重跑三級時，Nextflow 會整個重算一次**：輸入檔的絕對路徑變了，`-resume` 快取以路徑計算。
+6. 回退：`dgm.env` 改回舊 `NGS_UI_HOME`、重新 install；`/home/datalake_*` 掛載未動。
+
+**步驟 D：DGX（之後 B200）本機 reference**
+
+1. 建 `/raid/DGM/reference/hg38`，`/etc/fstab` bind 到 `/home/pipeline/reference/hg38`。
+2. 第一次從母本完整複製整個 `hg38`（pipeline reference＋`ngs_ui/`），以 rsync `-a`，約 1 TB，在 DGX 本機執行，不影響 DGM。
+3. 裝 `ngs-ui-reference-pull.timer`。
+4. pipeline 維護者評估把 `dgx` profile 的 `ref_dir` 改成本機 `/home/pipeline/reference/hg38`，三級 Nextflow 也不必從 NFS 讀 VEP cache 等。這屬於 pipeline 設定，不在 NGS-UI repo。
+5. 步驟 C 完成後，DGX 的 `/home/datalake_*` bind 可在觀察期後拆除。B200 不需要 `/home/datalake_*`。
+
+**B-0 盤點指令（DGM，唯讀）**
+
+```bash
+B=/home/n102968/NGS_UI/biotools; R=/home/pipeline/reference/hg38
+echo "== df"; df -h / /home/pipeline/reference $B | cat
+echo "== same filesystem? / owner"; stat -c '%d %U:%G %a %n' $B $R /home/pipeline/reference; ls -A $B
+echo "== biotools sizes"; du -sh $B/* 2>/dev/null | sort -h
+for d in gnomad clinvar prs acmg_refs inhouse_af genebe glnexus; do echo "-- $d"; ls -la $B/$d 2>&1 | head -15; done
+echo "== pipeline reference"; ls $R; ls $R/tertiary; du -sh $R/tertiary/* 2>/dev/null | sort -h
+echo "== possible duplicates"; ls $R/tertiary/annotsv_annotations 2>&1 | head; find $R -maxdepth 4 \( -iname '*spliceai*' -o -iname 'MANE*' -o -iname '*giab*' \) 2>/dev/null | head
+echo "== datalake reference"; ls -ld /home/datalake_Intermediate/pipeline/reference/hg38; ls /home/datalake_Intermediate/pipeline/reference/hg38 /home/datalake_Intermediate/pipeline/reference/hg38/tertiary
+```
+
 ---
 
 ## 1. 現況盤點（從 repo 與說明文件找到的路徑）
@@ -301,6 +461,8 @@ datalake_Intermediate/pipeline/NGS_UI/        ← NGS_UI_HOME（兩台共用）
 | B2 同路徑各一份 | 兩台都把本機磁碟上的 biotools 掛在**同一個路徑**（例如 `/opt/ngs_biotools`），DGM 更新後 `rsync -a`（保留 mtime）到 DGX | 本機速度 | 要維護同步；只要大小／mtime 不同，review 簽章就不同，DGX 開個案會重建 GPN 欄位 |
 
 建議先用 B1，在階段 1 量一次 WES／WGS 後處理時間；太慢再只把 GeneBe SQLite 與院內 AF 改成 B2。
+
+**（2026-12-03）已量測並決定：不採 B1。整個 biotools 放各主機本機 `/home/pipeline/reference/hg38/ngs_ui/`，datalake 只放母本，見第 0.6 節。**
 
 ---
 
