@@ -10,7 +10,7 @@ where GeneBe has/misses a SpliceAI max score compared with VEP.
 Typical server run:
 
     scripts/compare_genebe_spliceai_coverage.py \
-      --genebe-db /home/n102968/NGS_UI/biotools/genebe/genebe_hg38.tsv.gz \
+      --genebe-db $NGS_UI_BIOTOOLS_DIR/genebe/genebe_hg38.tsv.gz \
       --max-sites 100000 \
       --sample-mode chrom-balanced \
       --out-dir /home/n102968/NGS_UI/tmp/genebe_spliceai_check
@@ -33,8 +33,10 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+from app.default_paths import biotools_dir  # noqa: E402  (stdlib only)
 
-DEFAULT_GENEBE_DB = "/home/n102968/NGS_UI/biotools/genebe/genebe_hg38.tsv.gz"
+DEFAULT_GENEBE_DB = str(biotools_dir() / "genebe" / "genebe_hg38.tsv.gz")
 DEFAULT_REF_DIR = "/home/pipeline/reference/hg38"
 DEFAULT_VEP_SIF = "/home/pipeline/nextflow_containers/vep_115.sif"
 CANONICAL_CHROMS = [*(f"chr{i}" for i in range(1, 23)), "chrX", "chrY"]
@@ -561,9 +563,9 @@ def main() -> int:
     ap.add_argument("--ref-fasta", default=None,
                     help="default $REF_DIR/Homo_sapiens_assembly38.fasta")
     ap.add_argument("--spliceai-snv",
-                    default="$HOME/NGS_UI/biotools/spliceai/spliceai_scores.raw.snv.hg38.vcf.gz")
+                    default=str(biotools_dir() / "spliceai/spliceai_scores.raw.snv.hg38.vcf.gz"))
     ap.add_argument("--spliceai-indel",
-                    default="$HOME/NGS_UI/biotools/spliceai/spliceai_scores.raw.indel.hg38.vcf.gz")
+                    default=str(biotools_dir() / "spliceai/spliceai_scores.raw.indel.hg38.vcf.gz"))
     ap.add_argument("--fork", type=int, default=4)
     args = ap.parse_args()
 

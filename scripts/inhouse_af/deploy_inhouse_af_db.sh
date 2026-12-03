@@ -19,13 +19,13 @@
 #
 #   SRC   來源 inhouse_af.hg38.vcf.gz（會一併找同名 .tbi）
 #   DEST  預設 $NGS_UI_INHOUSE_AF_DB，否則
-#         $NGS_UI_HOME/biotools/inhouse_af/inhouse_af.hg38.vcf.gz，
-#         否則 $HOME/NGS_UI/biotools/inhouse_af/inhouse_af.hg38.vcf.gz
+#         $NGS_UI_BIOTOOLS_DIR/inhouse_af/inhouse_af.hg38.vcf.gz
+#         （NGS_UI_BIOTOOLS_DIR 預設 /home/pipeline/reference/hg38/ngs_ui）
 # =========================================================
 set -euo pipefail
 
-NGS_UI_HOME="${NGS_UI_HOME:-$HOME/NGS_UI}"
-DEST="${NGS_UI_INHOUSE_AF_DB:-$NGS_UI_HOME/biotools/inhouse_af/inhouse_af.hg38.vcf.gz}"
+BIOTOOLS_DEFAULT="${NGS_UI_BIOTOOLS_DIR:-${NGS_UI_REF_DIR:-/home/pipeline/reference/hg38}/ngs_ui}"
+DEST="${NGS_UI_INHOUSE_AF_DB:-$BIOTOOLS_DEFAULT/inhouse_af/inhouse_af.hg38.vcf.gz}"
 SRC=""
 PROBE_REGION="chr1:10146-10146"   # 早期常見位點，用來確認索引可查
 

@@ -15,7 +15,8 @@ Loaded once at startup:
     phenotype_data/hpo_kb/active.json (hpo_gene_table.py, plan §10.7), or
     phenotype_data/phenotype_to_genes.txt (~1M rows, 65 MB) when none is active
   - repo phenotype_data/gene_panels/*.txt  (fixed panels, versioned in git)
-  - repo phenotype_data/custom_panels/*.txt  (custom panels, versioned in git)
+  - repo phenotype_data/custom_panels/*.txt  (custom panels shipped with the code, in git)
+  - NGS_UI_HOME/custom_panels/*.txt          (panels created in the UI; panel_metadata.tsv alongside)
 
 A reload happens on demand via reload_db() (no auto-watch).
 """
@@ -36,13 +37,19 @@ from ..config import (
     FIXED_PANELS_DIR,
     GENE_PANELS_DIR,
     PHENO_DATA_DIR,
+    USER_CUSTOM_PANELS_DIR,
 )
 from . import hpo_gene_table, panel_deadzone
 
 PHENO_TO_GENES_PATH = PHENO_DATA_DIR / "phenotype_to_genes.txt"
 PANELS_DIR = GENE_PANELS_DIR
+# Panels shipped with the code (repo, versioned in git) …
 CUSTOM_PANELS_DIR = CUSTOM_GENE_PANELS_DIR
 CUSTOM_PANEL_METADATA_PATH = CUSTOM_PANELS_DIR / "panel_metadata.tsv"
+# … and panels created in the UI (NGS_UI_HOME, shared by every host).  New
+# panels are written here only, so the repo checkout stays clean.
+USER_PANELS_DIR = USER_CUSTOM_PANELS_DIR
+USER_PANEL_METADATA_PATH = USER_PANELS_DIR / "panel_metadata.tsv"
 
 # Keep phenotype files saved before the fixed-panel rename usable. Aliases are
 # lookup-only: they do not reappear in panel pickers or gene memberships.
@@ -251,7 +258,9 @@ def normalize_panel_entries(entries: Iterable = ()) -> list:
     return normalized
 
 
-def _load_panels(panel_dirs: Iterable[Path] = (PANELS_DIR, CUSTOM_PANELS_DIR)) -> dict[str, set[str]]:
+def _load_panels(panel_dirs: Iterable[Path] | None = None) -> dict[str, set[str]]:
+    if panel_dirs is None:
+        panel_dirs = (PANELS_DIR, CUSTOM_PANELS_DIR, USER_PANELS_DIR)
     out: dict[str, set[str]] = {}
     meta: dict[str, dict[str, str]] = {}
     for panel_dir in panel_dirs:
@@ -261,9 +270,10 @@ def _load_panels(panel_dirs: Iterable[Path] = (PANELS_DIR, CUSTOM_PANELS_DIR)) -
         meta.update(panel_meta)
     _PANEL_META.clear()
     _PANEL_META.update(meta)
-    for name, panel_meta in _load_custom_panel_metadata().items():
-        if name in out:
-            _PANEL_META.setdefault(name, {}).update(panel_meta)
+    for metadata_path in (CUSTOM_PANEL_METADATA_PATH, USER_PANEL_METADATA_PATH):
+        for name, panel_meta in _load_custom_panel_metadata(metadata_path).items():
+            if name in out:
+                _PANEL_META.setdefault(name, {}).update(panel_meta)
     _FIXED_PANEL_OUTPUT_NAMES.clear()
     _FIXED_PANEL_OUTPUT_NAMES.update(_load_fixed_panel_output_names())
     return out
@@ -274,12 +284,19 @@ _SIG_CHECKED = 0.0
 SIGNATURE_INTERVAL = 30.0     # seconds between checks for an HPO update
 
 
-def _table_signature(table: hpo_gene_table.ActiveTable) -> tuple:
+def _stat_or_none(path: Path) -> tuple | None:
     try:
-        st = table.gene_table.stat()
-        return table.table_id, st.st_mtime_ns, st.st_size
+        st = path.stat()
+        return st.st_mtime_ns, st.st_size
     except OSError:
-        return table.table_id, None, None
+        return None
+
+
+def _table_signature(table: hpo_gene_table.ActiveTable) -> tuple:
+    """Active HPO table plus the UI-created panels (another host may add one)."""
+    gene_table = _stat_or_none(table.gene_table) or (None, None)
+    return (table.table_id, *gene_table,
+            _stat_or_none(USER_PANELS_DIR), _stat_or_none(USER_PANEL_METADATA_PATH))
 
 
 def _table_changed(force: bool = False) -> bool:
@@ -386,24 +403,24 @@ def register_custom_panel(name: str, genes: Iterable[str], source: str = "") -> 
     if not ordered:
         raise ValueError("沒有可用的基因（清空後為空）")
 
-    CUSTOM_PANELS_DIR.mkdir(parents=True, exist_ok=True)
-    out = CUSTOM_PANELS_DIR / f"{clean}.txt"
+    USER_PANELS_DIR.mkdir(parents=True, exist_ok=True)
+    out = USER_PANELS_DIR / f"{clean}.txt"
     # Defence in depth: clean is [A-Za-z0-9_-]{1,64} so this can't
     # escape, but resolve-and-check anyway.
-    if out.resolve().parent != CUSTOM_PANELS_DIR.resolve():
+    if out.resolve().parent != USER_PANELS_DIR.resolve():
         raise ValueError("panel 檔名不合法")
     safe_source = " ".join(str(source or "").strip().split())
     header = f"#source: {safe_source}\n" if safe_source else "#source:\n"
     out.write_text(header + "\n".join(ordered) + "\n", encoding="utf-8")
 
-    metadata_exists = CUSTOM_PANEL_METADATA_PATH.is_file()
-    metadata_empty = not metadata_exists or CUSTOM_PANEL_METADATA_PATH.stat().st_size == 0
+    metadata_exists = USER_PANEL_METADATA_PATH.is_file()
+    metadata_empty = not metadata_exists or USER_PANEL_METADATA_PATH.stat().st_size == 0
     metadata_needs_newline = (
         metadata_exists
         and not metadata_empty
-        and CUSTOM_PANEL_METADATA_PATH.read_bytes()[-1:] not in {b"\n", b"\r"}
+        and USER_PANEL_METADATA_PATH.read_bytes()[-1:] not in {b"\n", b"\r"}
     )
-    with CUSTOM_PANEL_METADATA_PATH.open("a", encoding="utf-8", newline="") as handle:
+    with USER_PANEL_METADATA_PATH.open("a", encoding="utf-8", newline="") as handle:
         if metadata_needs_newline:
             handle.write("\n")
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")

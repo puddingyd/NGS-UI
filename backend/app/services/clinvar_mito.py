@@ -1,7 +1,7 @@
 """Mito ClinVar lookup — runtime join from chrM-only ClinVar VCF.
 
 Sits on top of `scripts/build_mito_clinvar_vcf.sh`'s output (default
-$NGS_UI_HOME/biotools/clinvar/clinvar_mito.vcf.gz; override via env
+$NGS_UI_BIOTOOLS_DIR/clinvar/clinvar_mito.vcf.gz; override via env
 CLINVAR_MITO_VCF). Loaded once on first call into a (POS, REF, ALT)-
 keyed dict and shared across requests.
 
@@ -17,9 +17,9 @@ import gzip
 import os
 from pathlib import Path
 
-from ..config import NGS_UI_HOME
+from ..config import BIOTOOLS_DIR
 
-_DEFAULT_VCF = NGS_UI_HOME / "biotools" / "clinvar" / "clinvar_mito.vcf.gz"
+_DEFAULT_VCF = BIOTOOLS_DIR / "clinvar" / "clinvar_mito.vcf.gz"
 
 # Map ClinVar CLNREVSTAT → review-status star count (NCBI convention).
 # Same table as scripts/annotate_clinvar.py; keep in sync if NCBI adds

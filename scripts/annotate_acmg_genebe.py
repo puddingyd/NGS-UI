@@ -51,7 +51,7 @@ Score → class mapping (GeneBe acmg_score → 5-tier label):
 
 DB path (flag / env):
     --genebe-db   NGS_UI_GENEBE_DB   (default
-                  $HOME/NGS_UI/biotools/genebe/genebe_hg38.tsv.gz)
+                  $NGS_UI_BIOTOOLS_DIR/genebe/genebe_hg38.tsv.gz)
 
 Live API (optional; active when credentials + SIF are available):
     GENEBE_USER / GENEBE_API_KEY
@@ -78,6 +78,8 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+from app.default_paths import biotools_dir  # noqa: E402  (stdlib only)
 
 try:
     import fcntl
@@ -1198,8 +1200,7 @@ def main() -> int:
     ap.add_argument("--genebe-db",
                     default=os.environ.get(
                         "NGS_UI_GENEBE_DB",
-                        str(Path.home() / "NGS_UI" / "biotools" / "genebe"
-                            / "genebe_hg38.tsv.gz")),
+                        str(biotools_dir() / "genebe" / "genebe_hg38.tsv.gz")),
                     help="local GeneBe DB (bgzip TSV); env NGS_UI_GENEBE_DB")
     ap.add_argument("--sqlite-db",
                     help="derived SQLite cache path (default: beside "
@@ -1239,7 +1240,7 @@ def main() -> int:
     ap.add_argument("--api-sif",
                     default=os.environ.get(
                         "GENEBE_SIF",
-                        str(Path.home() / "NGS_UI" / "biotools" / "genebe.sif")),
+                        str(biotools_dir() / "genebe.sif")),
                     help="pre-provisioned pygenebe Apptainer SIF")
     ap.add_argument("--api-batch-size", type=int,
                     default=_env_int("NGS_UI_GENEBE_API_BATCH_SIZE", 500, minimum=1))

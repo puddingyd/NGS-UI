@@ -176,7 +176,8 @@ def check_environment(args) -> dict:
     else:
         show("ngs-ui 服務的路徑設定", "沒有讀到（使用預設值）")
     home = os.path.expanduser(args.home or env.get("NGS_UI_HOME") or os.environ.get("NGS_UI_HOME") or "~/NGS_UI")
-    biotools = resolve(env, "NGS_UI_BIOTOOLS_DIR", os.path.join(home, "biotools"))
+    ref_dir = resolve(env, "NGS_UI_REF_DIR", "/home/pipeline/reference/hg38")
+    biotools = resolve(env, "NGS_UI_BIOTOOLS_DIR", os.path.join(ref_dir, "ngs_ui"))
     paths = {
         "home": home,
         "biotools": biotools,

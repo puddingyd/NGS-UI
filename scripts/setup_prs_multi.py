@@ -88,7 +88,7 @@ def activate(config_path, original_digest, output):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--config', type=Path, default=Path(os.environ.get('NGS_UI_PRS_CONFIG', config.DATA_ROOT/'prs_config.json')))
-    p.add_argument('--output', type=Path, default=config.NGS_UI_HOME/'biotools/prs/multi_v1')
+    p.add_argument('--output', type=Path, default=config.BIOTOOLS_DIR/'prs/multi_v1')
     p.add_argument('--workspace', type=Path, default=config.PRS_WORK_ROOT/'_reference_prepare_v1')
     p.add_argument('--reference-pfile', type=Path)
     p.add_argument('--activate', action='store_true')

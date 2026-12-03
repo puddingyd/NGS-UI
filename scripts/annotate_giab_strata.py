@@ -52,11 +52,13 @@ import re
 import sys
 import tempfile
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+from app.default_paths import biotools_dir  # noqa: E402  (stdlib only)
 
 # Under the biotools tree like cds_combined.bed / spliceai; env / flag override.
 DEFAULT_STRAT_DIR = os.environ.get(
     "NGS_UI_GIAB_STRAT_DIR",
-    str(Path.home() / "NGS_UI" / "biotools" / "giab_stratification"),
+    str(biotools_dir() / "giab_stratification"),
 )
 DEFAULT_COLUMN = "GIAB_STRATA"
 MANIFEST_NAME = "strata_manifest.json"

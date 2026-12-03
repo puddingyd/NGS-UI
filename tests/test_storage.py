@@ -109,10 +109,12 @@ def test_service_template_renders_without_placeholders():
     text = module.render({
         "HOST": "dgx", "USER": "n102968", "REPO": "/r/NGS-UI", "NGS_UI_HOME": "/r",
         "ENV_FILE": "/r/hosts/dgx.env", "PYTHON": "/r/venv/bin/python", "PORT": "8765",
+        "BIOTOOLS_DIR": "/home/pipeline/reference/hg38/ngs_ui",
     })
     assert "@" not in text
     assert "EnvironmentFile=/r/hosts/dgx.env" in text
     assert "KillMode=process" in text and "UMask=0002" in text
+    assert "RequiresMountsFor=/r /home/pipeline/reference/hg38/ngs_ui" in text
     env = module.env_file_text("dgm", "abc123")
     assert "NGS_UI_HOST=dgm" in env and "NGS_UI_EMR_CLIENT_ID=abc123" in env
     assert "NGS_UI_HOST=dgx" in module.env_file_text("dgx", "")
@@ -208,7 +210,8 @@ def test_every_unit_template_renders_and_timers_point_at_their_service(monkeypat
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     values = {"HOST": "dgx", "USER": "n102968", "REPO": "/r/NGS-UI", "NGS_UI_HOME": "/r",
-              "ENV_FILE": "/r/hosts/dgx.env", "PYTHON": "/r/venv/bin/python", "PORT": "8765"}
+              "ENV_FILE": "/r/hosts/dgx.env", "PYTHON": "/r/venv/bin/python", "PORT": "8765",
+              "BIOTOOLS_DIR": "/ref/ngs_ui"}
     for task in module.TASKS:
         service = module.render(values, module.UNIT_DIR / f"{task}.service.in")
         assert "@" not in service and "/home/n102968" not in service
@@ -230,7 +233,7 @@ def test_worker_template_and_python_from_host_file(tmp_path):
     spec.loader.exec_module(module)
     worker = module.render({"HOST": "dgm", "USER": "u", "REPO": "/r/NGS-UI", "NGS_UI_HOME": "/r",
                             "ENV_FILE": "/r/hosts/dgm.env", "PYTHON": "/v/bin/python", "PORT": "8765",
-                            "VENV_BIN": "/v/bin"}, module.UNIT_DIR / "ngs-ui-worker.service.in")
+                            "VENV_BIN": "/v/bin", "BIOTOOLS_DIR": "/ref/ngs_ui"}, module.UNIT_DIR / "ngs-ui-worker.service.in")
     assert "ExecStart=/v/bin/rq worker --url redis://127.0.0.1:6379/0 ngs-ui" in worker
     assert "EnvironmentFile=/r/hosts/dgm.env" in worker and "@" not in worker
     env = tmp_path / "dgm.env"

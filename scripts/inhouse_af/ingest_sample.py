@@ -27,7 +27,7 @@ Usage:
     --gvcf  /home/datalake_Raw/Novaseq/<run>/other/<id>/<id>.hard-filtered.gvcf.gz \
     --ploidy-csv .../<id>.ploidy_estimation_metrics.csv \
     --ref   /home/datalake_Intermediate/pipeline/reference/hg38/Homo_sapiens_assembly38.fasta \
-    --out-dir $NGS_UI_HOME/biotools/inhouse_af/per_sample
+    --out-dir $NGS_UI_BIOTOOLS_DIR/inhouse_af/per_sample
 
   scripts/inhouse_af/ingest_sample.py --selftest   # run unit checks, no I/O
 """

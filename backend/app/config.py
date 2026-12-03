@@ -3,7 +3,6 @@
 Layout (production):
     NGS_UI/                    ← NGS_UI_HOME
     ├── NGS-UI/                ← REPO_ROOT (this git checkout)
-    ├── biotools/              ← Exomiser + LIRICAL CLIs
     ├── vcf/                   ← per-sample VCFs
     ├── tertiary_output/       ← legacy per-sample UI tree during migration
     └── data/                  ← server runtime state (users.db, jobs/, …)
@@ -11,9 +10,15 @@ Layout (production):
 New tertiary output is unified under /home/datalake_Intermediate/pipeline/
 tertiary_output (overridable independently); other runtime paths remain
 derived from NGS_UI_HOME.
+
+Reference databases and tools (the former NGS_UI_HOME/biotools) live on each
+host's local disk under NGS_UI_BIOTOOLS_DIR, by default
+/home/pipeline/reference/hg38/ngs_ui (see app.default_paths).
 """
 import os
 from pathlib import Path
+
+from . import default_paths
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -40,6 +45,20 @@ elif REPO_ROOT.name == "NGS-UI" and REPO_ROOT.parent.name == "NGS_UI":
     NGS_UI_HOME = REPO_ROOT.parent
 else:
     NGS_UI_HOME = REPO_ROOT
+
+# Host-local reference tree (same path on every host): the pipeline reference
+# and, below it, the platform's databases and tools (formerly NGS_UI_HOME/
+# biotools).  Reading these from the datalake made post-processing 3x slower.
+REF_DIR = default_paths.ref_dir()
+BIOTOOLS_DIR = default_paths.biotools_dir()
+
+# Custom gene panels created in the UI.  Kept under NGS_UI_HOME (shared by all
+# hosts) rather than in the repo, so each host may run its own checkout.
+# Panels shipped with the code stay in CUSTOM_GENE_PANELS_DIR (repo).
+USER_CUSTOM_PANELS_DIR = Path(os.environ.get(
+    "NGS_UI_USER_CUSTOM_PANELS_DIR",
+    NGS_UI_HOME / "custom_panels",
+))
 
 # Which server this process runs on.  DGM is the primary host (review, tertiary
 # analysis); DGX is the standby host and runs secondary analysis.  Features that
@@ -80,7 +99,7 @@ REPORT_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # External research parameter bundle; never substitute a synthetic fixture.
 PRS_BUNDLE = Path(os.environ.get(
-    "NGS_UI_PRS_BUNDLE", NGS_UI_HOME / "biotools/prs/tw_chd_v1/bundle.json",
+    "NGS_UI_PRS_BUNDLE", BIOTOOLS_DIR / "prs/tw_chd_v1/bundle.json",
 ))
 
 # Unified tertiary root. Nextflow writes 00-07 below each sample and NGS-UI
@@ -202,10 +221,6 @@ NGS_PANEL_DEADZONE_DIR = Path(os.environ.get(
     REPO_ROOT / "ngs_panel_deadzone",
 ))
 
-BIOTOOLS_DIR = Path(os.environ.get(
-    "NGS_UI_BIOTOOLS_DIR",
-    NGS_UI_HOME / "biotools",
-))
 
 # Fixed GRCh38 GPN-MSA pre-computed score table.  The upstream dataset is a
 # static, tabix-indexed five-column BGZF file (chrom/pos/ref/alt/score), so it

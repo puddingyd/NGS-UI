@@ -20,6 +20,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
+from .. import default_paths
 from ..auth import current_user
 from ..services import sample_layout
 
@@ -50,7 +51,7 @@ _ALL_BAM_ROOTS = tuple(dict.fromkeys([*_INHOUSE_BAM_ROOTS, *_DRAGEN_BAM_ROOTS]))
 # igv.js hg38 config points at AWS S3, which is firewalled here.
 _REF_DIR = Path(os.environ.get(
     "NGS_UI_IGV_REF_DIR",
-    "/home/pipeline/reference/hg38")).resolve()
+    str(default_paths.ref_dir()))).resolve()
 
 _SID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _ALLOWED_SUFFIXES = (".bam", ".bai", ".cram", ".crai",

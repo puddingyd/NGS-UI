@@ -4,7 +4,7 @@
 Description=Update the local NGS-UI LitVar2 bulk database (@HOST@)
 Wants=network-online.target
 After=network-online.target remote-fs.target
-RequiresMountsFor=@NGS_UI_HOME@
+RequiresMountsFor=@NGS_UI_HOME@ @BIOTOOLS_DIR@
 
 [Service]
 Type=oneshot

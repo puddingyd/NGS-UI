@@ -40,7 +40,9 @@ _EMPTY_MM = {
 
 
 def _mitomap_dir() -> Path:
-    ref_dir = os.environ.get("REF_DIR", "/home/pipeline/reference/hg38")
+    from ..default_paths import ref_dir as default_ref_dir  # noqa: PLC0415
+
+    ref_dir = os.environ.get("REF_DIR") or str(default_ref_dir())
     return Path(os.environ.get("MITOMAP_DIR", f"{ref_dir}/tertiary/mitomap"))
 
 

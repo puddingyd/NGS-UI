@@ -265,17 +265,19 @@ def validate_annotations(annotated: Path, selected: list[dict],
     return {"annotated_events": len(full_seen)}
 
 
-def annotsv_command(vcf: Path, output: Path, ngs_home: Path) -> list[str]:
-    """Use an explicit/local AnnotSV or the same 3.5.10 image as tertiary."""
+def annotsv_command(vcf: Path, output: Path, ngs_home: Path | None = None) -> list[str]:
+    """Run the same AnnotSV 3.5.10 image and annotations as tertiary.
+
+    ``ANNOTSV_BIN`` still selects an explicit local install.  The platform no
+    longer ships its own AnnotSV copy (formerly NGS_UI_HOME/biotools/AnnotSV,
+    whose annotations duplicated the pipeline's); ``ngs_home`` is unused and
+    kept for callers.
+    """
+    from ..default_paths import annotsv_annotations_dir  # noqa: PLC0415
+
     binary = os.environ.get("ANNOTSV_BIN")
-    local = ngs_home / "biotools/AnnotSV/bin/AnnotSV"
-    if not binary and local.is_file():
-        binary = str(local)
     annotation_env = os.environ.get("ANNOTSV_ANNOTATIONS")
-    candidates = [Path(annotation_env)] if annotation_env else [
-        Path("/home/pipeline/reference/hg38/tertiary/annotsv_annotations/share/AnnotSV"),
-        ngs_home / "biotools/AnnotSV/share/AnnotSV",
-    ]
+    candidates = [Path(annotation_env)] if annotation_env else [annotsv_annotations_dir()]
     annotations = next((p for p in candidates if p.is_dir()), None)
     if annotations is None:
         raise FileNotFoundError("AnnotSV annotations missing; set ANNOTSV_ANNOTATIONS")

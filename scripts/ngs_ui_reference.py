@@ -1,0 +1,490 @@
+#!/usr/bin/env python3
+"""Host-local NGS-UI reference tree: check, move and keep hosts in sync.
+
+Plan: docs/ops/DGM_DGX_DUAL_HOST_PLAN.md section 0.6.  Every host keeps the
+platform's databases and tools (the former NGS_UI_HOME/biotools) on its own
+disk at the same path, NGS_UI_BIOTOOLS_DIR (default
+/home/pipeline/reference/hg38/ngs_ui).  The datalake keeps a master copy that
+offline hosts (DGX, B200) copy from.  Standard library only; run with the
+system python3 as the service account.  Nothing changes without --apply.
+
+  check                     Where every resource is read from, whether it
+                            exists, and settings that still name an old
+                            biotools location.
+  relocate --from OLD [--to NEW] [--apply]
+                            Move the contents of OLD into NEW by renaming (same
+                            filesystem only: instant, modification times kept,
+                            so no case is rebuilt).  Services and jobs must be
+                            stopped.  Retired items stay in OLD.  data/prs_config.json
+                            is rewritten (backup kept).  --rollback moves back.
+  sync --push [--apply]     DGM: local tree → datalake master.
+  sync --pull [--apply]     DGX/B200: datalake master → local tree.
+                            rsync -a (times kept) with --delete; build work
+                            directories and temporary files are not copied;
+                            the GeneBe API cache (written while the service
+                            runs) is copied as an SQLite snapshot.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+DEFAULT_REF_DIR = "/home/pipeline/reference/hg38"
+SUBDIR = "ngs_ui"
+MARKER = ".ngs_ui_reference"            # in every tree a sync may write to
+RECORD = ".ngs_ui_relocate.json"        # written by relocate, used by --rollback
+MASTER_CANDIDATES = ("/datalake_Intermediate/pipeline/reference/hg38",
+                     "/home/datalake_Intermediate/pipeline/reference/hg38")
+
+# Not moved by relocate (unused; deleted later together with the old directory).
+RETIRED = ("dbnsfp", "hg38_gnomad41_genome.txt", "hg38_gnomad41_genome.txt.idx",
+           "gnomad", "AnnotSV")
+
+# Never sent and never deleted on the receiving side: bookkeeping, the live
+# SQLite (copied as a snapshot instead) and files a process may be using.
+KEEP = (f"/{MARKER}", f"/{RECORD}", "/genebe/genebe_api_cache.sqlite",
+        "*.tmp", ".*.tmp", "*.lock", "*-wal", "*-shm", "*-journal")
+# rsync filter rules for sync (order matters; used with --delete-excluded, so
+# "-" items are also removed from the receiving side).  inhouse_af keeps only
+# the published VCF; its build work directories stay on DGM.
+SYNC_FILTERS = (
+    *(f"H {pattern}" for pattern in KEEP),
+    *(f"P {pattern}" for pattern in KEEP),
+    "+ /inhouse_af/", "+ /inhouse_af/inhouse_af.hg38.vcf.gz", "+ /inhouse_af/inhouse_af.hg38.vcf.gz.tbi",
+    "- /inhouse_af/**",
+    "- /genebe/api_pending/", "- *.backup",
+    *(f"- /{name}" for name in RETIRED),
+)
+LIVE_SQLITE = ("genebe/genebe_api_cache.sqlite",)   # written in place while the service runs
+
+# What check() looks for, relative to the biotools tree.
+RESOURCES = (
+    ("GeneBe main DB", "genebe/genebe_hg38.tsv.gz"),
+    ("GeneBe SQLite cache", "genebe/genebe_hg38.sqlite"),
+    ("GeneBe API cache", "genebe/genebe_api_cache.sqlite"),
+    ("GeneBe API image", "genebe.sif"),
+    ("GPN-MSA", "gpn_msa/scores.tsv.bgz"),
+    ("GPN-Star M", "gpn_star/manifest.json"),
+    ("GPN-Star V", "gpn_star/manifest.v.json"),
+    ("SpliceAI SNV", "spliceai/spliceai_scores.raw.snv.hg38.vcf.gz"),
+    ("SpliceAI indel", "spliceai/spliceai_scores.raw.indel.hg38.vcf.gz"),
+    ("LitVar2", "litvar2/litvar2.sqlite"),
+    ("ClinVar latest", "clinvar_latest/clinvar_latest.sqlite"),
+    ("ClinVar chrM", "clinvar/clinvar_mito.vcf.gz"),
+    ("In-house AF", "inhouse_af/inhouse_af.hg38.vcf.gz"),
+    ("ACMG reference tables", "acmg_refs/acmg_refs.sqlite"),
+    ("ClinVar case table", "acmg_refs/clinvar_cases.sqlite"),
+    ("Gene AF table", "acmg_refs/gene_af.sqlite"),
+    ("GIAB stratification", "giab_stratification/strata_manifest.json"),
+    ("MANE summary", "MANE.GRCh38.v1.5.summary.txt.gz"),
+    ("CDS candidate BED", "cds_combined.bed"),
+    ("Exomiser", "exomiser-cli-14.1.0"),
+    ("LIRICAL", "lirical-cli-2.2.1"),
+    ("PRS CHD bundle", "prs/tw_chd_v1/bundle.json"),
+    ("PRS multi-disease", "prs/multi_v1"),
+)
+# Per-resource overrides; any of them pointing outside the tree is reported.
+OVERRIDE_VARS = ("NGS_UI_BIOTOOLS_DIR", "NGS_UI_REF_DIR", "NGS_UI_GENEBE_DB", "NGS_UI_GENEBE_API_CACHE",
+                 "NGS_UI_GPN_MSA_DB", "NGS_UI_GPN_STAR_DIR", "NGS_UI_GIAB_STRAT_DIR", "NGS_UI_LITVAR2_DIR",
+                 "NGS_UI_LITVAR2_DB", "NGS_UI_CLINVAR_LATEST_DIR", "NGS_UI_INHOUSE_AF_DB",
+                 "NGS_UI_ACMG_REFS_DIR", "NGS_UI_MANE_SUMMARY", "NGS_UI_CDS_CANDIDATE_BED",
+                 "NGS_UI_PRS_BUNDLE", "CLINVAR_MITO_VCF", "GENEBE_SIF", "EXOMISER_HOME", "LIRICAL_HOME")
+JOB_PATTERNS = ("dragen_run", "postprocess_batch", "somatic_run", "prs_run", "pgx_reannotate",
+                "build_engine_results", "hpo_update", "litvar2_update", "clinvar_latest",
+                "exomiser-cli", "lirical-cli")
+
+
+def say(text: str = "") -> None:
+    print(text, flush=True)
+
+
+def die(text: str) -> None:
+    print("ERROR: " + text, file=sys.stderr, flush=True)
+    sys.exit(1)
+
+
+def default_home() -> Path:
+    if os.environ.get("NGS_UI_HOME"):
+        return Path(os.environ["NGS_UI_HOME"])
+    repo = Path(__file__).resolve().parents[1]
+    return repo.parent if repo.name == "NGS-UI" and repo.parent.name == "NGS_UI" else repo
+
+
+def env_files(home: Path) -> dict[Path, dict[str, str]]:
+    out = {}
+    for path in sorted((home / "hosts").glob("*.env")):
+        values = {}
+        try:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                key, sep, value = line.strip().partition("=")
+                if sep and not key.startswith("#"):
+                    values[key.strip()] = value.strip().strip('"').strip("'")
+        except OSError:
+            continue
+        out[path] = values
+    return out
+
+
+def host_env(home: Path) -> dict[str, str]:
+    """Settings of this host: its hosts/<NGS_UI_HOST>.env, then the environment."""
+    host = (os.environ.get("NGS_UI_HOST") or "").strip()
+    files = env_files(home)
+    values = {}
+    if host and home / "hosts" / f"{host}.env" in files:
+        values.update(files[home / "hosts" / f"{host}.env"])
+    elif len(files) == 1:
+        values.update(next(iter(files.values())))
+    for key in OVERRIDE_VARS:
+        if os.environ.get(key):
+            values[key] = os.environ[key]
+    return values
+
+
+def biotools_dir(env: dict[str, str]) -> Path:
+    if env.get("NGS_UI_BIOTOOLS_DIR"):
+        return Path(env["NGS_UI_BIOTOOLS_DIR"])
+    return Path(env.get("NGS_UI_REF_DIR") or DEFAULT_REF_DIR) / SUBDIR
+
+
+def default_master() -> Path:
+    for base in MASTER_CANDIDATES:
+        if Path(base).is_dir():
+            return Path(base) / SUBDIR
+    return Path(MASTER_CANDIDATES[-1]) / SUBDIR
+
+
+def size_text(path: Path) -> str:
+    try:
+        if path.is_dir():
+            return "dir"
+        size = path.stat().st_size
+    except OSError:
+        return ""
+    for unit in ("B", "K", "M", "G", "T"):
+        if size < 1024 or unit == "T":
+            return f"{size:.0f}{unit}" if unit == "B" else f"{size:.1f}{unit}"
+        size /= 1024
+    return ""
+
+
+def old_location(path: str, tree: Path) -> bool:
+    """A biotools-looking path that is not inside the current tree."""
+    return "/biotools" in path and not (path == str(tree) or path.startswith(str(tree) + "/"))
+
+
+# ---------------------------------------------------------------- check
+def check(home: Path) -> int:
+    env = host_env(home)
+    tree = biotools_dir(env)
+    say(f"NGS_UI_HOME  {home}")
+    say(f"biotools     {tree}  ({'exists' if tree.is_dir() else 'MISSING'})")
+    problems = 0
+    say("\nResources")
+    for label, rel in RESOURCES:
+        path = tree / rel
+        mark = "ok " if path.exists() else "-- "
+        say(f"  {mark} {label:<24} {rel}  {size_text(path) if path.exists() else '(missing)'}")
+    annotsv = Path(env.get("NGS_UI_REF_DIR") or DEFAULT_REF_DIR) / "tertiary/annotsv_annotations/share/AnnotSV"
+    say(f"  {'ok ' if annotsv.is_dir() else '-- '} {'AnnotSV annotations':<24} {annotsv}")
+    for name in RETIRED:
+        if (tree / name).exists():
+            say(f"  note: retired item still in the tree: {name}")
+
+    say("\nSettings that name a biotools path")
+    for path, values in env_files(home).items():
+        for key, value in sorted(values.items()):
+            if key in OVERRIDE_VARS or "biotools" in value:
+                old = old_location(value, tree) or (key == "NGS_UI_BIOTOOLS_DIR" and Path(value) != tree)
+                problems += old
+                say(f"  {'OLD' if old else 'ok '} {path.name}: {key}={value}")
+    prs = home / "data" / "prs_config.json"
+    for value in json_strings(prs):
+        if "/biotools" in value or value.startswith(str(tree)):
+            old = old_location(value, tree)
+            problems += old
+            say(f"  {'OLD' if old else 'ok '} {prs.relative_to(home)}: {value}")
+    secrets = home / "secrets.env"
+    if secrets.is_file():
+        try:
+            names = [line.split("=", 1)[0] for line in secrets.read_text(encoding="utf-8").splitlines()
+                     if "=" in line and "biotools" in line.split("=", 1)[1]]
+        except OSError:
+            names = []
+        for name in names:
+            problems += 1
+            say(f"  OLD secrets.env: {name}=… (value not shown)")
+    say("\n" + ("No old biotools location in the settings." if not problems
+                else f"{problems} setting(s) still name an old biotools location."))
+    return 1 if problems else 0
+
+
+def json_strings(path: Path) -> list[str]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    out = []
+
+    def walk(value):
+        if isinstance(value, str):
+            out.append(value)
+        elif isinstance(value, dict):
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+    walk(data)
+    return out
+
+
+# ---------------------------------------------------------------- guards
+def active_services() -> list[str]:
+    try:
+        out = subprocess.run(["systemctl", "list-units", "--state=active,activating", "--no-legend",
+                              "--plain", "ngs-ui*.service"], text=True, capture_output=True,
+                             check=False).stdout
+    except OSError:
+        return []
+    return [line.split()[0] for line in out.splitlines() if line.strip()]
+
+
+def running_jobs() -> list[str]:
+    hits = []
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit() or proc.name == str(os.getpid()):
+            continue
+        try:
+            cmd = (proc / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+        except OSError:
+            continue
+        if any(p in cmd for p in JOB_PATTERNS) and "ngs_ui_reference" not in cmd:
+            hits.append(f"pid {proc.name}: {cmd[:160]}")
+    return hits
+
+
+def ensure_quiet(force: bool, need_services_stopped: bool) -> None:
+    blockers = running_jobs()
+    if need_services_stopped:
+        blockers = [f"service running: {u}" for u in active_services()] + blockers
+    if blockers and not force:
+        for line in blockers:
+            say("  " + line)
+        die("stop the services / wait for the jobs above first (or pass --force)")
+
+
+# ---------------------------------------------------------------- relocate
+def rewrite_prs_config(home: Path, prefixes: list[str], target: Path, apply: bool) -> Path | None:
+    path = home / "data" / "prs_config.json"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    new = text
+    for prefix in prefixes:
+        new = re.sub(re.escape(prefix.rstrip("/")) + r'(?=[/"])', str(target), new)
+    if new == text:
+        return None
+    say(f"  data/prs_config.json: biotools paths → {target}")
+    if not apply:
+        return path
+    backup = path.with_name(path.name + ".bak-relocate-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    shutil.copy2(path, backup)
+    tmp = path.with_name("." + path.name + ".tmp")
+    tmp.write_text(new, encoding="utf-8")
+    os.replace(tmp, path)
+    return backup
+
+
+def relocate(home: Path, source: Path, target: Path, apply: bool, force: bool) -> int:
+    if not source.is_dir():
+        die(f"{source} is not a directory")
+    if (target / RECORD).exists():
+        die(f"{target} already has {RECORD}; it was relocated before (use --rollback to undo)")
+    parent = target if target.exists() else target.parent
+    if not parent.is_dir():
+        die(f"{parent} does not exist")
+    if os.stat(source).st_dev != os.stat(parent).st_dev:
+        die(f"{source} and {target} are on different filesystems; copy with rsync -a instead")
+    entries = sorted(p for p in source.iterdir() if p.name not in RETIRED)
+    retired = sorted(p.name for p in source.iterdir() if p.name in RETIRED)
+    clash = [p.name for p in entries if (target / p.name).exists()]
+    if clash:
+        die(f"already in {target}: {', '.join(clash)}")
+    say(f"move {len(entries)} item(s): {source} → {target}")
+    for p in entries:
+        say(f"   {p.name}")
+    if retired:
+        say(f"left in {source} (retired): {', '.join(retired)}")
+    rewrite_prs_config(home, [str(source), str(home / 'biotools')], target, apply=False)
+    if not apply:
+        say("Preview only. Stop the services, then run again with --apply.")
+        return 0
+    ensure_quiet(force, need_services_stopped=True)
+    if not target.exists():
+        target.mkdir()
+        os.chmod(target, 0o2775)
+    moved = []
+    record = {"from": str(source), "to": str(target), "items": moved,
+              "time": datetime.datetime.now().isoformat(timespec="seconds"), "prs_backup": None}
+    try:
+        for p in entries:
+            os.rename(p, target / p.name)
+            moved.append(p.name)
+    finally:
+        (target / RECORD).write_text(json.dumps(record, indent=1), encoding="utf-8")
+    backup = rewrite_prs_config(home, [str(source), str(home / 'biotools')], target, apply=True)
+    record["prs_backup"] = str(backup) if backup else None
+    (target / RECORD).write_text(json.dumps(record, indent=1), encoding="utf-8")
+    (target / MARKER).touch()
+    say(f"Moved {len(moved)} item(s). Undo: {Path(__file__).name} relocate --to {target} --rollback --apply")
+    return 0
+
+
+def rollback(target: Path, apply: bool, force: bool) -> int:
+    try:
+        record = json.loads((target / RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        die(f"no {RECORD} in {target}")
+    source = Path(record["from"])
+    say(f"move back {len(record['items'])} item(s): {target} → {source}")
+    if record.get("prs_backup"):
+        say(f"restore data/prs_config.json from {record['prs_backup']}")
+    if not apply:
+        say("Preview only. Run again with --apply.")
+        return 0
+    ensure_quiet(force, need_services_stopped=True)
+    for name in record["items"]:
+        if (target / name).exists() and not (source / name).exists():
+            os.rename(target / name, source / name)
+    if record.get("prs_backup"):
+        backup = Path(record["prs_backup"])
+        shutil.copy2(backup, backup.parent / "prs_config.json")
+    (target / RECORD).rename(target / (RECORD + ".rolled-back"))
+    say("Rolled back.")
+    return 0
+
+
+# ---------------------------------------------------------------- sync
+def snapshot_sqlite(src: Path, dst: Path, apply: bool) -> None:
+    if not src.is_file():
+        return
+    try:
+        if dst.is_file() and dst.stat().st_mtime_ns == src.stat().st_mtime_ns \
+                and dst.stat().st_size == src.stat().st_size:
+            return
+    except OSError:
+        pass
+    say(f"  snapshot {src.name}")
+    if not apply:
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name("." + dst.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    source = sqlite3.connect(f"file:{src}?mode=ro", uri=True, timeout=60)
+    try:
+        target = sqlite3.connect(tmp)
+        try:
+            source.backup(target)
+            target.execute("PRAGMA journal_mode=DELETE")
+        finally:
+            target.close()
+    finally:
+        source.close()
+    st = src.stat()
+    os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
+    os.replace(tmp, dst)
+
+
+def sync(source: Path, target: Path, apply: bool, force: bool, init: bool, pull: bool) -> int:
+    if not (source / MARKER).exists() and not (source / RECORD).exists():
+        die(f"{source} is not an NGS-UI reference tree (no {MARKER})")
+    if target.name != SUBDIR or source.name != SUBDIR:
+        die(f"both trees must be a directory named {SUBDIR}/ (got {source} and {target})")
+    if not (target / MARKER).exists():
+        if not init:
+            die(f"{target} has no {MARKER}; pass --init for the first copy (files that are "
+                f"not in {source} will be deleted from it)")
+    if pull:
+        ensure_quiet(force, need_services_stopped=False)
+    cmd = ["rsync", "-a", "--delete", "--delete-excluded", "--delay-updates", "--itemize-changes",
+           "--stats", "-h"]
+    cmd += [f"--filter={rule}" for rule in SYNC_FILTERS]
+    if not apply:
+        cmd.append("--dry-run")
+    cmd += [str(source) + "/", str(target) + "/"]
+    say(f"{'COPY' if apply else 'PREVIEW'}: {source} → {target}")
+    if apply:
+        if not target.exists():
+            target.mkdir(parents=True)
+            os.chmod(target, 0o2775)
+        (target / MARKER).touch()
+    result = subprocess.run(cmd, text=True, capture_output=True, check=False)
+    changes = [line for line in result.stdout.splitlines()
+               if line[:1] in "<>ch*" and not line.startswith(".d") and not line.endswith(MARKER)]
+    for line in changes[:40]:
+        say("  " + line)
+    if len(changes) > 40:
+        say(f"  … {len(changes) - 40} more")
+    for line in result.stdout.splitlines():
+        if line.startswith(("Number of regular files transferred", "Total transferred file size",
+                            "Number of deleted files")):
+            say("  " + line)
+    if result.returncode not in (0, 24):
+        say(result.stderr.strip())
+        die(f"rsync failed (exit {result.returncode})")
+    for rel in LIVE_SQLITE:
+        snapshot_sqlite(source / rel, target / rel, apply)
+    say("Done." if apply else "Preview only. Run again with --apply.")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    ap.add_argument("--home", type=Path, default=None, help="NGS_UI_HOME (default: from env or the repo)")
+    sub = ap.add_subparsers(dest="command", required=True)
+    sub.add_parser("check")
+    rel = sub.add_parser("relocate")
+    rel.add_argument("--from", dest="source", type=Path)
+    rel.add_argument("--to", dest="target", type=Path, help="default: NGS_UI_BIOTOOLS_DIR default")
+    rel.add_argument("--rollback", action="store_true")
+    rel.add_argument("--apply", action="store_true")
+    rel.add_argument("--force", action="store_true", help="skip the service / job check")
+    syn = sub.add_parser("sync")
+    way = syn.add_mutually_exclusive_group(required=True)
+    way.add_argument("--push", action="store_true", help="local tree → datalake master (DGM)")
+    way.add_argument("--pull", action="store_true", help="datalake master → local tree (DGX/B200)")
+    syn.add_argument("--local", type=Path, help="default: this host's NGS_UI_BIOTOOLS_DIR")
+    syn.add_argument("--master", type=Path, help=f"default: <datalake>/pipeline/reference/hg38/{SUBDIR}")
+    syn.add_argument("--init", action="store_true", help="first copy into an empty directory")
+    syn.add_argument("--apply", action="store_true")
+    syn.add_argument("--force", action="store_true", help="pull even while jobs run")
+    args = ap.parse_args()
+    home = args.home or default_home()
+    if args.command == "check":
+        return check(home)
+    if args.command == "relocate":
+        target = args.target or Path(DEFAULT_REF_DIR) / SUBDIR
+        if args.rollback:
+            return rollback(target, args.apply, args.force)
+        if not args.source:
+            die("relocate needs --from")
+        return relocate(home, args.source, target, args.apply, args.force)
+    local = args.local or biotools_dir(host_env(home))
+    master = args.master or default_master()
+    if args.push:
+        return sync(local, master, args.apply, args.force, args.init, pull=False)
+    return sync(master, local, args.apply, args.force, args.init, pull=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

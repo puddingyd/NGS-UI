@@ -3,7 +3,7 @@
 [Unit]
 Description=NGS-UI RQ worker (Exomiser + LIRICAL) (@HOST@)
 After=network.target remote-fs.target redis.service ngs-ui.service
-RequiresMountsFor=@NGS_UI_HOME@
+RequiresMountsFor=@NGS_UI_HOME@ @BIOTOOLS_DIR@
 
 [Service]
 Type=simple

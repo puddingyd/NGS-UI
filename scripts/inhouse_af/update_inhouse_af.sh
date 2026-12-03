@@ -23,7 +23,7 @@
 #
 # Usage:
 #   scripts/inhouse_af/update_inhouse_af.sh \
-#     --cohort-dir $NGS_UI_HOME/biotools/inhouse_af \
+#     --cohort-dir $NGS_UI_BIOTOOLS_DIR/inhouse_af \
 #     --new-sizes  new_batch_sizes.txt \
 #     [--exclude-range 'VAL-:37-54'] [--exclude-id-file controls.txt] \
 #     [--threads 32] [--mem-gbytes 192] \

@@ -62,6 +62,11 @@ TASKS = (
 )
 
 
+# Host-local reference tree (app.default_paths); NGS_UI_BIOTOOLS_DIR is its
+# ngs_ui/ subdirectory unless hosts/<host>.env says otherwise.
+DEFAULT_REF_DIR = "/home/pipeline/reference/hg38"
+
+
 def die(message: str) -> None:
     print("ERROR: " + message, file=sys.stderr)
     sys.exit(1)
@@ -213,8 +218,11 @@ def main() -> int:
     home = args.home or default_home()
     env_file = home / "hosts" / f"{host}.env"
     python = args.python or default_python(home, env_file)
+    biotools = (env_file_value(env_file, "NGS_UI_BIOTOOLS_DIR")
+                or str(Path(env_file_value(env_file, "NGS_UI_REF_DIR") or DEFAULT_REF_DIR) / "ngs_ui"))
     values = {
         "HOST": host, "USER": args.user, "REPO": str(REPO), "NGS_UI_HOME": str(home),
+        "BIOTOOLS_DIR": biotools,
         "ENV_FILE": str(env_file), "PYTHON": str(python), "PORT": str(args.port),
         "VENV_BIN": str(Path(python).parent),
     }

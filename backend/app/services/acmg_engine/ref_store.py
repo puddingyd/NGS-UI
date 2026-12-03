@@ -607,8 +607,8 @@ def default_refs_dir() -> Path:
         from ... import config  # noqa: WPS433 - lazy to keep the engine importable standalone
         return Path(config.ACMG_REFS_DIR)
     except Exception:  # pragma: no cover - fallback outside the app
-        home = Path(os.environ.get("NGS_UI_HOME") or Path.home() / "NGS_UI")
-        return Path(os.environ.get("NGS_UI_ACMG_REFS_DIR") or home / "biotools" / "acmg_refs")
+        from ...default_paths import biotools_dir  # noqa: PLC0415
+        return Path(os.environ.get("NGS_UI_ACMG_REFS_DIR") or biotools_dir() / "acmg_refs")
 
 
 def load_references(refs_dir: Path | None = None, recurrence=None) -> SqliteReferences:

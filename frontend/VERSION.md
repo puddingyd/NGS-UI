@@ -6,6 +6,11 @@
 
 ## 版本紀錄
 
+### v10.97 — 2026-12-03
+
+- 為多台主機做準備（畫面與判讀結果不變）：平台的參考資料庫與工具（GeneBe、GPN、SpliceAI、LitVar2、ClinVar 最新版、院內 AF、Exomiser／LIRICAL 等）改放各主機本機的 `/home/pipeline/reference/hg38/ngs_ui/`，放在 datalake 時後處理慢 3 倍以上；新增檢查、搬移與主機間同步的工具。
+- 在「輸入臨床表徵」新增的 custom panel 改存到平台資料夾（不再寫進程式目錄），各主機共用；CNV 整合註解改用與三級相同的 AnnotSV 容器。
+
 ### v10.96 — 2026-12-03
 
 - 修正 SpliceAI 分數漏給：2019 年後改過名的基因（例如組蛋白 H4C5、C*orf*、KIAA* 類）原本拿不到 SpliceAI，連帶 BP7 與剪接相關的 BP4／PP3 變成「未評估」。現在直接查 SpliceAI 預先計算檔並以新舊基因名對照配對。Research-only 個案在 In-house 重算時會自動補上，不必重跑三級；卡片上的 SpliceAI 欄位需重跑後處理才會顯示。

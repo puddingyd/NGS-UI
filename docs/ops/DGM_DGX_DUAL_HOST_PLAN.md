@@ -272,56 +272,88 @@ datalake（所有主機都掛在 /datalake_Intermediate）
 
 依序做，每一步都可單獨回退。步驟 B、C 各需一次停機（約 10–20 分鐘）。
 
-**步驟 A：程式修改（不搬檔，由 Claude 實作）**
+**步驟 A：程式修改（v10.97，2026-12-03 完成）**
 
-1. `config.BIOTOOLS_DIR` 預設改成 `/home/pipeline/reference/hg38/ngs_ui`（env `NGS_UI_BIOTOOLS_DIR` 仍可覆寫）。`NGS_UI_PRS_BUNDLE` 等預設改從 `BIOTOOLS_DIR` 推導。
-2. 清除寫死的舊位置，改成跟著 `NGS_UI_BIOTOOLS_DIR`：
-   - 後端：`spliceai_lookup.py`、`clinvar_mito.py`、`acmg_engine/ref_store.py`、`dragen_cnv_rescue.py`。
-   - 腳本：`postprocess_batch.py`、`annotate_acmg_genebe.py`（含 `genebe.sif`）、`export_genebe_api_cache.py`、`annotate_spliceai.py`、`annotate_inhouse_af.py`、`annotate_giab_strata.py`、`annotate_mane_refseq.py`、`setup_prs_multi.py`、`acmg_engine/check_prerequisites.py`、`compare_genebe_spliceai_coverage.py`。
-   - shell 與說明：`download_giab_strata.sh`、`download_gpn_msa_scores.sh`、`deploy_genebe_db.sh`、`inhouse_af/*`。
-   - 不 import 後端的腳本共用一個標準函式庫小函式：env → 預設值。
-3. 新增 `scripts/ngs_ui_reference.py`（標準函式庫，系統 python3 可執行），每個子命令預設都只預覽：
-   - `check`：
-     - 列出每個資源目前讀的路徑與是否存在。
-     - 找出仍指向舊 biotools 的設定：`hosts/*.env`、`data/prs_config.json`、`secrets.env` 只列變數名稱不印值。
-     - 抽幾個個案確認 review／ACMG 簽章不會因搬移而過期。
-   - `relocate --from OLD --to NEW --apply`：
-     - 要求服務與工作都已停止。
-     - 要求同一個檔案系統：逐項 rename，瞬間完成、修改時間不變；不同檔案系統就拒絕並提示改用 rsync。
-     - 略過 `dbnsfp/`、`hg38_gnomad41_genome.txt*`。
-     - `data/prs_config.json` 的舊路徑改寫並留備份。
-     - 寫紀錄檔，可用 `--rollback` 搬回。
-   - `sync --push`（DGM：本機 → 母本）、`sync --pull`（DGX／B200：母本 → 本機）：
-     - 以 rsync `-a --delay-updates` 只傳差異。
-     - 會被寫入的 SQLite（如 `genebe/genebe_api_cache.sqlite`）先用 SQLite backup 做快照再傳，避免複製到寫一半的檔。
-     - 排除建置用的工作目錄（如 `inhouse_af` 的建置暫存，依盤點結果決定）。
-     - pull 時若有三級工作在跑就拒絕（`--force` 例外）。
-4. 排程：
-   - DGM `ngs-ui-reference-push.timer`：每天一次，在 ClinVar／LitVar2 更新之後。
-   - DGX／B200 `ngs-ui-reference-pull.timer`：每天一次，在 push 之後。
-   - ClinVar／LitVar2 更新器完成後也立即 push 一次（best-effort）。
-5. 測試：路徑推導、relocate（同／不同檔案系統、回退）、sync 排除與 SQLite 快照、check 的舊路徑偵測。
+- `backend/app/default_paths.py`：`NGS_UI_REF_DIR`（預設 `/home/pipeline/reference/hg38`）與 `NGS_UI_BIOTOOLS_DIR`（預設 `$NGS_UI_REF_DIR/ngs_ui`）。`config` 與所有原本寫死 `NGS_UI_HOME/biotools`、`~/NGS_UI/biotools` 的後端、腳本、shell 都改用它，env 仍可覆寫。
+- 使用者決定省掉 biotools 的 AnnotSV（32G）：CNV rescue 改用 `annotsv_3.5.10.sif`（與三級相同）＋ pipeline `tertiary/annotsv_annotations`，`ANNOTSV_BIN` 仍可指定。relocate 不搬它。
+- 使用者決定把 custom panel 移出 repo：UI 新增的 panel 寫到 `NGS_UI_HOME/custom_panels/`（含自己的 `panel_metadata.tsv`），程式附帶的仍在 repo，兩處都讀；另一台主機新增的 panel 30 秒內生效。`scripts/move_user_custom_panels.py` 搬移 repo 內既有的（預設預覽）。
+- systemd 範本 `RequiresMountsFor` 加上 biotools 目錄（DGX 是 bind mount）。
+- `scripts/ngs_ui_reference.py`（系統 python3，預設只預覽）：
+  - `check`：列出各資源路徑與是否存在，以及 `hosts/*.env`、`data/prs_config.json`、`secrets.env`（只列變數名稱）中仍指向舊 biotools 的設定。沒有比對個案簽章，改在步驟 B 以 journal 確認沒有重建。
+  - `relocate --from OLD --to NEW [--apply]`：同一檔案系統逐項 rename；要求服務與工作都停止；`dbnsfp`、`hg38_gnomad41_genome.txt*`、`gnomad`、`AnnotSV` 留在舊處；`data/prs_config.json` 內舊 biotools 路徑（本機舊位置與 `NGS_UI_HOME/biotools`）改寫並留 `.bak-relocate-*`；可 `--rollback --apply` 搬回。
+  - `sync --push|--pull [--init] [--apply]`：只在名為 `ngs_ui/` 的目錄之間進行；目標沒有 `.ngs_ui_reference` 標記時要 `--init`。以 rsync `-a --delete --delete-excluded` 執行：
+    - 不送、且從目標刪除：inhouse_af 建置目錄（只送發布的 VCF＋tbi）、`genebe/api_pending/`、`*.backup`、退役項目。
+    - 兩端都保留、不送：`*.tmp`、`*.lock`、`-wal/-shm/-journal`。
+    - `genebe_api_cache.sqlite` 另以 SQLite backup 快照並保留修改時間。
+  - pull 時若有 NGS-UI 工作在跑會拒絕。
+- 排程（push／pull timer）尚未做，等步驟 D 再加。
 
-**步驟 B：DGM 整理 biotools（停機一次）**
+**步驟 B：DGM 整理 biotools（使用者執行）**
 
-1. 唯讀盤點：已完成，見下方 B-0 盤點結果。同一個檔案系統，可以直接 rename。
-   - 刪除前請先確認殘留檔：`genebe` 暫存 74G、`.backup` 2.1G、`inhouse_af` 部署暫存。
-   - 本機與 datalake 兩份都要刪。
-2. `git pull`（取得步驟 A）。
-3. 停排程與服務：
-   - 排程：`ngs-ui-file-index-update.timer`、`ngs-ui-litvar2-update.timer`、`ngs-ui-clinvar-update.timer`。
-   - 服務：`ngs-ui`、`ngs-ui-worker`。
-4. 建 `/home/pipeline/reference/hg38/ngs_ui`：擁有者 n102968、群組可寫、setgid。
-5. 搬移：先 `ngs_ui_reference.py relocate --from /home/n102968/NGS_UI/biotools --to /home/pipeline/reference/hg38/ngs_ui` 預覽，再加 `--apply`。
-6. 刪掉 `hosts/dgm.env` 裡暫時加的 `NGS_UI_BIOTOOLS_DIR=/home/n102968/NGS_UI/biotools`，改用新的預設值。
-7. `ngs_ui_reference.py check` 沒有舊路徑後，啟動服務與排程。
-8. 驗證：
-   - 開一個舊個案，journal 沒有 `rebuild_start`。
-   - 重跑 23WE0053，後處理約 577 秒。
-9. 建母本（服務照常運作即可）：
-   - `mv /home/datalake_Intermediate/pipeline/NGS_UI/biotools /home/datalake_Intermediate/pipeline/reference/hg38/ngs_ui`：同一個 NFS export，伺服器端 rename，瞬間完成。要先確認 `reference/hg38` 可寫。
-   - 再 `ngs_ui_reference.py sync --push` 補上切換後 DGM 本機新增的內容。
-10. 回退：`relocate --rollback`，並把 `NGS_UI_BIOTOOLS_DIR` 指回舊位置。
+B-1：更新程式、刪除殘留（服務照常運作即可）。殘留的 74G 暫存檔來自 9/21 中斷的程序（PID 1494183）；先確認該程序已不存在再刪。datalake 那份若沒有該檔，`rm -f` 會略過。
+
+```bash
+cd /home/datalake_Intermediate/pipeline/NGS_UI/NGS-UI && git pull
+ps -p 1494183 >/dev/null && echo "PID 1494183 still running: STOP" || for B in /home/n102968/NGS_UI/biotools /home/datalake_Intermediate/pipeline/NGS_UI/biotools; do rm -fv $B/genebe/.genebe_hg38.sqlite.1494183.tmp $B/genebe/genebe_hg38.tsv.gz.backup $B/genebe/genebe_hg38.tsv.gz.tbi.backup $B/inhouse_af/.inhouse_af_deploy.*; done
+ls -ld /home/pipeline/reference/hg38 /home/datalake_Intermediate/pipeline/reference/hg38
+```
+
+B-2：停機搬移（約 5 分鐘，確認沒有工作在跑）。先預覽：
+
+```bash
+cd /home/datalake_Intermediate/pipeline/NGS_UI/NGS-UI
+python3 scripts/ngs_ui_reference.py relocate --from /home/n102968/NGS_UI/biotools --to /home/pipeline/reference/hg38/ngs_ui
+python3 scripts/move_user_custom_panels.py
+```
+
+確認預覽後執行：
+
+```bash
+bash <<'EOF'
+set -e
+cd /home/datalake_Intermediate/pipeline/NGS_UI/NGS-UI
+sudo install -d -o n102968 -g dgm_nckuh -m 2775 /home/pipeline/reference/hg38/ngs_ui
+sudo systemctl stop ngs-ui-file-index-update.timer ngs-ui-litvar2-update.timer ngs-ui-clinvar-update.timer
+sudo systemctl stop ngs-ui ngs-ui-worker
+python3 scripts/ngs_ui_reference.py relocate --from /home/n102968/NGS_UI/biotools --to /home/pipeline/reference/hg38/ngs_ui --apply
+sed -i.bak-relocate '/^NGS_UI_BIOTOOLS_DIR=/d' /home/datalake_Intermediate/pipeline/NGS_UI/hosts/dgm.env
+python3 scripts/move_user_custom_panels.py --apply
+NGS_UI_HOST=dgm python3 scripts/ngs_ui_reference.py check
+python3 scripts/install_ngs_ui_service.py --host dgm --timers --install
+sudo systemctl start ngs-ui ngs-ui-worker
+sudo systemctl start ngs-ui-file-index-update.timer ngs-ui-litvar2-update.timer ngs-ui-clinvar-update.timer
+systemctl is-active ngs-ui ngs-ui-worker
+EOF
+```
+
+- `check` 若仍列出 `OLD`，先停下處理再啟動（`set -e` 會在 check 回傳非 0 時停止，服務維持停止狀態）。
+- installer 只會改 `RequiresMountsFor`。
+
+B-3：驗證。
+- 瀏覽器開一個舊個案，`journalctl -u ngs-ui --since "10 min ago" | grep -c rebuild_start` 應為 0。
+- 開「輸入臨床表徵」確認既有 custom panel 都還在。
+- 三級重跑 23WE0053，後處理約 577 秒。
+
+B-4：建 datalake 母本（服務照常）。datalake 的 `NGS_UI/biotools` 是 12/2 的副本，同一個 NFS export 內改名即可，不必重新複製 400G。再 push 一次補差異，同時刪掉 AnnotSV、gnomad、inhouse 建置目錄：
+
+```bash
+D=/home/datalake_Intermediate/pipeline
+mv $D/NGS_UI/biotools $D/reference/hg38/ngs_ui
+cd $D/NGS_UI/NGS-UI
+python3 scripts/ngs_ui_reference.py sync --push --master $D/reference/hg38/ngs_ui --init
+python3 scripts/ngs_ui_reference.py sync --push --master $D/reference/hg38/ngs_ui --init --apply
+```
+
+`mv` 需要對 `reference/hg38` 有寫入權限（B-1 的 `ls -ld` 會顯示）；沒有的話請擁有者代為 mv，或改用 `sudo mv` 再 `chown -R`。
+
+回退：
+
+```bash
+sudo systemctl stop ngs-ui ngs-ui-worker
+python3 scripts/ngs_ui_reference.py relocate --to /home/pipeline/reference/hg38/ngs_ui --rollback --apply
+```
+
+再把 `hosts/dgm.env.bak-relocate` 複製回 `dgm.env`，然後啟動服務。custom panel 搬移不必回退：程式維持新版，會讀 `NGS_UI_HOME/custom_panels/`。
 
 **步驟 C：DGM 改用 `/datalake_*` 路徑（另一次停機）**
 
