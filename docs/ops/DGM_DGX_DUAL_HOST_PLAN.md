@@ -504,6 +504,8 @@ python3 scripts/ngs_ui_reference.py import-containers --apply
 python3 scripts/ngs_ui_reference.py check
 ```
 
+（2026-12-03 DGM 已完成 E-3、E-4：7 項 PRS 資源 rename 到 `ngs_ui/prs/intervene/`，7 個容器複製到 `ngs_ui/containers/`，備份 `data/prs_config.json.bak-import-prs-20261203-144021`、`data/somatic_config.json.bak-import-containers-20261203-144153`；兩者都沒有警告。）
+
 E-5 測試：開一個有 PRS 的個案按「重新計算」或補跑 PRS、跑一次 Somatic、一例三級。PRS 會開新 run（資源路徑改變），分數應與舊 run 相同。
 
 E-6 更新母本：`python3 scripts/ngs_ui_reference.py sync --push`（預覽）→ 加 `--apply`。
