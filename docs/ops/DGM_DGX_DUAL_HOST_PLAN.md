@@ -413,7 +413,16 @@ DGM 步驟（指令同時寫在對話中）：
    - `withName:GATK_POSTPROCESS_CNV` → `gatk_4.6.2.0.si`（少 `f`）
    - `withName:MITO_SORT_INDEX_SHIFTED` → `gatk_4.6.2.0sif`（少 `.`）
 
-   影響：只有 process 名稱真的符合這 4 個選擇器、而且這次有執行到時才會出錯（Apptainer 找不到映像檔，該 task 失敗）。DGX 目前照常完成二級，可能是這幾個選擇器沒有套到實際的 process（名稱不同，或被其他選擇器取代），也可能是那些步驟沒有執行到；尚未在 DGX 查證。查證方法見下方指令。
+   影響：只有 process 名稱真的符合這 4 個選擇器、而且這次有執行到時才會出錯（Apptainer 找不到映像檔，該 task 失敗）。DGX 目前照常完成二級，可能是這幾個選擇器沒有套到實際的 process（名稱不同，或被其他選擇器取代），也可能是那些步驟沒有執行到；尚未在 DGX 查證。在 DGX 查（唯讀）：
+
+   ```bash
+   cd /datalake_Intermediate/pipeline/pipeline_code
+   grep -rhoE '^\s*process\s+[A-Za-z0-9_]+' main.nf modules | awk '{print $2}' | sort -u | grep -E 'EXPANSION|COMBINE_PHASED|POSTPROCESS_CNV|SORT_INDEX_SHIFTED'
+   ```
+
+   ```bash
+   for t in /datalake_Intermediate/pipeline/nextflow_output/*/pipeline_info/execution_trace*.txt; do awk -F'\t' -v f="$t" 'NR>1 && $4 ~ /EXPANSION|COMBINE_PHASED|POSTPROCESS_CNV|SORT_INDEX_SHIFTED/ {sub(/ \(.*/,"",$4); print f"\t"$4"\t"$5}' "$t"; done | sort | uniq -c | tail -40
+   ```
 
 **B-0 盤點結果（2026-12-03）**：
 
