@@ -17,7 +17,7 @@ import time
 import uuid
 
 from .. import config, default_paths
-from . import host_paths, prs, prs_paths, sample_layout, postprocessing_log, prs_presentation
+from . import host_paths, job_host, prs, prs_paths, sample_layout, postprocessing_log, prs_presentation
 
 ACTIVE = {'queued', 'running', 'cancelling'}
 SCORING = config.REPO_ROOT / 'research/prs/scoring_v211'
@@ -173,7 +173,8 @@ def validate_gvcf(path, source_id):
 
 def read_job(jid):
     value, _ = prs.read_json(job_dir(jid)/'state.json')
-    if value['status'] in ACTIVE and time.time()-value.get('updated', 0) > 30:
+    if (value['status'] in ACTIVE and not job_host.foreign(value)
+            and time.time()-value.get('updated', 0) > 30):
         pid = value.get('pid')
         if not pid:
             try: pid = int((job_dir(jid)/'pid').read_text())
@@ -259,7 +260,7 @@ def start(sid, candidate_id=None, username='', parent_job_id=None, new_run=False
                       status='queued', step='等待執行', created=time.time(), updated=time.time(),
                       requested_by=username, parent_job_id=parent_job_id, plan=plan,
                       pipeline_run_id=prior['pipeline_run_id'] if prior else 'ui_prs_'+jid,
-                      locations=default_paths.snapshot())
+                      locations=default_paths.snapshot(), host=job_host.current())
         prs.atomic_json(directory/'state.json', record)
         prs.atomic_json(directory/'config.json', effective)
         if not launch:

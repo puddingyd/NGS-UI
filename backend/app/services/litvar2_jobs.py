@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .. import config, default_paths
 from ..config import REPO_ROOT
-from . import litvar2_store
+from . import job_host, litvar2_store
 
 
 def _now() -> str:
@@ -22,6 +22,7 @@ def _now() -> str:
 
 
 def _atomic_state(payload: dict) -> None:
+    payload = job_host.stamp(dict(payload))
     config.LITVAR2_DIR.mkdir(parents=True, exist_ok=True)
     tmp = config.LITVAR2_UPDATE_STATE_PATH.with_suffix(".json.tmp")
     tmp.write_text(
@@ -65,11 +66,9 @@ def _exclusive_lock(path: Path, *, blocking: bool):
 
 def status() -> dict:
     state = _read_state()
-    running = (
-        state.get("state") in {"queued", "running"}
-        and _pid_alive(state.get("pid"))
-    )
-    if state.get("state") in {"queued", "running"} and not running:
+    active = state.get("state") in {"queued", "running"}
+    running = active and (job_host.foreign(state) or _pid_alive(state.get("pid")))
+    if active and not running:
         state = {
             **state,
             "state": "failed",

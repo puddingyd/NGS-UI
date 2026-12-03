@@ -2,6 +2,8 @@
 
 **狀態：規劃稿（2026-11-30），尚未實作任何程式或搬移。**
 
+**2026-12-04 更新**：DGM 已完成第 0.6.5 節步驟 E；階段 2（DGX 備援啟動）的程式見第 0.6.6 節（v10.101）。
+
 **2026-12-03 更新**：階段 0、1 已完成。biotools 改放各主機本機 `/home/pipeline/reference/hg38/ngs_ui/`、datalake 改掛在 `/` 的新規劃見第 0.6 節（取代第 0.1 節第 2 點與第 3 節 B1／B2）。
 
 目標：
@@ -532,6 +534,87 @@ E-6 更新母本：`python3 scripts/ngs_ui_reference.py sync --push`（預覽）
 E-7 設定頁新增 `dgx`（見步驟 D）。DGX 上的 NGS-UI 服務開起來後，在 DGX 的設定頁按「檢查」。
 
 **還原**：PRS——把 `ngs_ui/prs/intervene/` 下 7 項 `mv` 回原專案、`resources/config/*.before-ngs-ui` 複製回原檔名、`data/prs_config.json.bak-import-prs-*` 複製回去。容器——`data/somatic_config.json.bak-import-containers-*` 複製回去即可（舊容器沒刪）。設定頁——改回原值，或刪掉 `data/host_settings.json`（回到預設值）。
+
+### 0.6.6 階段 2：DGX 備援啟動（v10.101，2026-12-04）
+
+依第 0.3.1 節「同一時間只有一台跑完整 NGS-UI」。程式：
+
+1. **同一時間只有一台服務**（`services/active_host.py`）：共用的 `data/active_host.json` 記錄服務中的主機與每 30 秒的心跳。啟動時：沒有紀錄、是自己、對方已正常停止（停止服務時寫入）、或對方心跳超過 2 分鐘，才接手；否則這台以「暫停服務」啟動，所有頁面與 API 回 503 並說明哪台在服務（`/api/healthz`、`/api/host` 例外），且不寫任何共用資料（不刷新索引、不補建表徵檔、不登錄設定）。暫停的這台**不會自動接手**，要等對方停掉後重新啟動這台。服務中若被另一台接手，這台也轉為暫停。兩台時鐘要同步（NTP）。`scripts/active_host.py` 查看紀錄；`release --force` 只在對方確定已停、心跳卻還沒過 2 分鐘時用。`NGS_UI_ACTIVE_HOST_GUARD=0` 可關閉（測試用）。`/api/host` 多 `active_host`。
+2. **工作記錄主機**（`services/job_host.py`）：三級、PRS、Somatic、LitVar2、HPO 更新的工作狀態多 `host`。另一台主機的工作不用 PID 判斷（PID 在這台沒有意義），不會被標成失敗；三級的「終止」只能在原主機按（PRS、Somatic 本來就以 cancel 檔通知、PGx 以檔案鎖判斷，跨主機可用）。舊工作沒有 `host`，照舊當成本機。DGM 服務停了但 detached 的三級／PRS 還在跑時，DGX 接手不會把它們誤判成失敗。
+3. **三級依主機**：`NGS_UI_TERTIARY_CODE_DIR`（預設 `/home/pipeline/tertiary_code`，`main_tertiary.nf` 與 `nextflow_tertiary.config` 在此；`NGS_UI_TERTIARY_CONFIG` 仍可單獨指定 config）、`NGS_UI_TERTIARY_PROFILE`（預設 `dgm`）、`NGS_UI_TERTIARY_ENV_SCRIPT`（預設 `/home/pipeline/pipeline_code/NGS2ndAnalysis_env.sh`）。`deploy/hosts/dgx.env.example` 設為 `/datalake_Intermediate/pipeline/tertiary_code`、`dgx`、`/datalake_Intermediate/pipeline/pipeline_code/NGS2ndAnalysis_env.sh`。執行時 Log 多一行 `[pipeline] host=… code=… profile=…`。
+
+DGX 上不要裝排程（timer）：檔案清單、索引、LitVar2、ClinVar 的排程只在 DGM 跑（DGX 也沒有網路）。
+
+**步驟 F：DGX 備援測試（使用者執行）**
+
+F-1 DGM 更新（repo 兩台共用，DGX 不必另外 pull）：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI && git pull
+sudo systemctl restart ngs-ui
+python3 scripts/active_host.py
+```
+
+應顯示「主機：dgm … 狀態：服務中」。
+
+F-2 DGX 檢查（唯讀）：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI
+hostname; id; redis-cli ping
+ls -l /datalake_Intermediate/pipeline/tertiary_code/main_tertiary.nf /datalake_Intermediate/pipeline/tertiary_code/nextflow_tertiary.config /datalake_Intermediate/pipeline/pipeline_code/NGS2ndAnalysis_env.sh
+NGS_UI_HOME=/datalake_Intermediate/pipeline/NGS_UI NGS_UI_HOST=dgx PYTHONPATH=backend /datalake_Intermediate/pipeline/NGS_UI/venv/bin/python -c "import app.main; from app import config; print('import ok', config.HOST_ROLE, config.BIOTOOLS_DIR, config.TERTIARY_NF_WORK_ROOT)"
+bash -lc 'source /datalake_Intermediate/pipeline/pipeline_code/NGS2ndAnalysis_env.sh >/dev/null 2>&1; for t in nextflow apptainer bcftools samtools tabix; do printf "%-10s %s\n" $t "$(command -v $t || echo MISSING)"; done'
+```
+
+應看到 `PONG`、三個檔案、`import ok dgx /datalake_Intermediate/pipeline/reference/hg38/ngs_ui /raid/DGM/ngs_ui_nf_work`，五個工具都有路徑。
+
+F-3 DGX 安裝服務（只有 web 與 worker，不裝排程、不設開機啟動）：
+
+```bash
+mkdir -p /raid/DGM/ngs_ui_nf_work
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI
+python3 scripts/install_ngs_ui_service.py --host dgx --worker
+python3 scripts/install_ngs_ui_service.py --host dgx --worker --install
+```
+
+第一次會建立 `/datalake_Intermediate/pipeline/NGS_UI/hosts/dgx.env`（由 `deploy/hosts/dgx.env.example` 複製）。
+
+F-4 測試「不會兩台同時服務」（DGM 照常運作）：
+
+```bash
+sudo systemctl start ngs-ui
+sleep 5; curl -s http://localhost:8765/api/samples; echo
+journalctl -u ngs-ui --since "2 min ago" | grep "active host"
+sudo systemctl stop ngs-ui
+```
+
+應回 `{"detail":"NGS-UI 目前由 dgm（server）提供服務；這台（dgx）暫停服務…"}`。
+
+F-5 切換到 DGX（找沒有三級／PRS／Somatic 在跑的時段）：
+
+DGM：
+
+```bash
+sudo systemctl stop ngs-ui ngs-ui-worker
+```
+
+DGX：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI && python3 scripts/active_host.py
+sudo systemctl start ngs-ui ngs-ui-worker
+```
+
+`active_host.py` 應顯示 dgm「已正常停止」。用瀏覽器開 `http://10.11.33.75:8765`（若院內電腦連不到 DGX，在可連的電腦用 `ssh -L 8765:localhost:8765 n102968@10.11.33.75` 後開 `http://localhost:8765`）。檢查：右上角「設定」在 dgx 那列按「檢查」；開幾個 WES／WGS 個案；IGV；Documents；可選跑一例三級（DGX 的 Nextflow 快取是新的，整例重跑，reference 讀 datalake 母本會比較慢）。之後看 Log：
+
+```bash
+journalctl -u ngs-ui --since "30 min ago" | grep -E "rebuild_start|ERROR|Traceback|active host" | tail -30
+```
+
+F-6 切回 DGM：DGX `sudo systemctl stop ngs-ui ngs-ui-worker`，DGM `sudo systemctl start ngs-ui ngs-ui-worker`。
+
+DGX 沒有網路：GeneBe 只查本機、EMR／GC 紀錄停用；LitVar2、ClinVar、HPO 更新按鈕在 DGX 不要按。
 
 ## 1. 現況盤點（從 repo 與說明文件找到的路徑）
 

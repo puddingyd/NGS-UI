@@ -32,7 +32,7 @@ from ..config import (DRAGEN_VCF_ROOTS, INHOUSE_VCF_ROOTS,
                        PIPELINE_VCF_INDEX_PATH,
                        PIPELINE_VCF_INDEX_TTL_HOURS, PIPELINE_OUT_ROOT,
                        LEGACY_PIPELINE_OUT_ROOT, REPO_ROOT)
-from . import sample_layout, nextflow_work, category_store
+from . import sample_layout, nextflow_work, category_store, job_host
 
 def __getattr__(name):
     # Host-specific Nextflow work root, resolved on each access (settings page).
@@ -370,6 +370,9 @@ def is_running(job_id: str) -> bool:
     st = load_state(job_id)
     if st is None or st.get("state") in ("done", "failed", "cancelled"):
         return False
+    if job_host.foreign(st):
+        # Started on the other host: its PID means nothing here.
+        return True
     pid_file = _pid_path(job_id)
     if not pid_file.is_file():
         return False
@@ -1068,6 +1071,7 @@ def start_job(
             "step_history":   [{"step": "queued", "started_at": created_at}],
             "nextflow_step_history": [],
             "paths":          default_paths.snapshot_of(job_env),
+            "host":           job_host.current(),
         })
 
         log_fh = _log_path(job_id).open("w", buffering=1)
@@ -1108,6 +1112,7 @@ def start_job(
 
 def cancel_job(job_id: str) -> bool:
     """Best-effort: send SIGTERM to the worker process group."""
+    job_host.require_local(load_state(job_id))
     pid_file = _pid_path(job_id)
     if not pid_file.is_file():
         return False

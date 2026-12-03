@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .. import config, default_paths
-from . import panel_deadzone, sample_layout
+from . import job_host, panel_deadzone, sample_layout
 
 ACTIVE = {"queued", "running", "cancelling"}
 SID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -329,7 +329,8 @@ def sample_bams(sid: str) -> list[dict]:
 
 def read_job(run_id: str) -> dict:
     job = read_json(job_dir(run_id) / "state.json")
-    if job.get("status") in ACTIVE and time.time() - job.get("updated", 0) > 30:
+    if (job.get("status") in ACTIVE and not job_host.foreign(job)
+            and time.time() - job.get("updated", 0) > 30):
         pid = job.get("pid")
         try:
             if not pid:
@@ -397,6 +398,7 @@ def start(sid: str, payload: dict, username: str = "") -> dict:
         directory.mkdir()
         record = {"run_id": run_id, "sample_id": sid, "status": "queued", "step": "queued",
                   "created": time.time(), "updated": time.time(), "requested_by": username,
+                  "host": job_host.current(),
                   "targets": targets, "bam_path": bam, "bam_signature": signature(Path(bam)),
                   "raw_signature": signature(raw), "replace_run_id": replace,
                   "request": {k: payload.get(k, "") for k in ("genes", "positions", "region_mode")}}

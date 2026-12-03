@@ -76,7 +76,7 @@ def _nf_work_root() -> Path:
 
 TERTIARY_NEXTFLOW_CONFIG = Path(os.environ.get(
     "NGS_UI_TERTIARY_CONFIG",
-    "/home/pipeline/tertiary_code/nextflow_tertiary.config",
+    str(config.TERTIARY_CODE_DIR / "nextflow_tertiary.config"),
 ))
 PIPELINE_CLINVAR_RELEASE = "2026-07-20"
 
@@ -1812,7 +1812,10 @@ def main() -> int:
         os.environ.update(runtime_env)
         nf_config = tertiary_workspace.nextflow_config(
             TERTIARY_NEXTFLOW_CONFIG, _nf_work_root(), pipeline_type, job_id,
+            config.TERTIARY_PROFILE,
         )
+        _log(f'[pipeline] host={config.HOST_ROLE}; code={config.TERTIARY_CODE_DIR}; '
+             f'config={TERTIARY_NEXTFLOW_CONFIG}; profile={config.TERTIARY_PROFILE}')
         _log(f'[workspace] staging={staging_root}; tmp={runtime_env["TMPDIR"]}; publication={publication_root}')
         nf_launch.mkdir(parents=True, exist_ok=True)
         nf_work.mkdir(parents=True, exist_ok=True)
@@ -1961,8 +1964,8 @@ def main() -> int:
                 nextflow_cmd = [
                     "nextflow",
                     "-c", str(nf_config),
-                    "run", "/home/pipeline/tertiary_code/main_tertiary.nf",
-                    "-profile", "dgm",
+                    "run", str(config.TERTIARY_CODE_DIR / "main_tertiary.nf"),
+                    "-profile", config.TERTIARY_PROFILE,
                     "-work-dir", str(nf_work),
                     "--pipeline_type", pipeline_type,
                     "--samplesheet", str(samplesheet),
@@ -1982,8 +1985,7 @@ def main() -> int:
 
                 nextflow_run_cmd = tertiary_workspace.nextflow_command(
                     nextflow_cmd, _nf_work_root(), pipeline_type, job_id,
-                    os.environ.get('NGS_UI_TERTIARY_ENV_SCRIPT',
-                                   '/home/pipeline/pipeline_code/NGS2ndAnalysis_env.sh'),
+                    config.TERTIARY_ENV_SCRIPT,
                     sys.executable, REPO_ROOT / 'backend',
                 )
 

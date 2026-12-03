@@ -357,6 +357,13 @@ SECONDARY_DGX_WORK_ROOT = Path(os.environ.get(
     "NGS_UI_SECONDARY_DGX_WORK_ROOT",
     "/raid/DGM/work",
 ))
+# Tertiary Nextflow pipeline this host runs (code, -profile, environment
+# script).  DGM: /home/pipeline/tertiary_code with -profile dgm; DGX sets
+# these in hosts/dgx.env (deploy/hosts/dgx.env.example).
+TERTIARY_CODE_DIR = Path(os.environ.get("NGS_UI_TERTIARY_CODE_DIR", "/home/pipeline/tertiary_code"))
+TERTIARY_PROFILE = (os.environ.get("NGS_UI_TERTIARY_PROFILE") or "dgm").strip()
+TERTIARY_ENV_SCRIPT = os.environ.get(
+    "NGS_UI_TERTIARY_ENV_SCRIPT", "/home/pipeline/pipeline_code/NGS2ndAnalysis_env.sh")
 SECONDARY_DGX_ENV_SCRIPT = os.environ.get(
     "NGS_UI_SECONDARY_DGX_ENV_SCRIPT",
     "/datalake_Intermediate/pipeline/pipeline_code/NGS2ndAnalysis_env.sh",

@@ -96,7 +96,8 @@ def _groovy(value) -> str:
     return "'" + str(value).replace('\\', '\\\\').replace("'", "\\'").replace('\n', '\\n') + "'"
 
 
-def nextflow_config(source: Path, root: Path, scope: str, job_id: str) -> Path:
+def nextflow_config(source: Path, root: Path, scope: str, job_id: str,
+                    profile: str = 'dgm') -> Path:
     paths = runtime_paths(root, scope, job_id)
     paths['job'].mkdir(parents=True, exist_ok=True)
     tmp = str(paths['tmp'])
@@ -127,10 +128,12 @@ def nextflow_config(source: Path, root: Path, scope: str, job_id: str) -> Path:
     overrides += f'process.scratch = {_groovy(paths["tmp"])}\n'
     for key in ('TMPDIR', 'TMP', 'TEMP'):
         overrides += f'env.{key} = {_groovy(tmp)}\n'
-    # The production -profile dgm must not override these writable locations.
+    # The production profile (dgm, dgx) must not override these writable locations.
+    if not re.fullmatch(r'[A-Za-z0-9_-]+', profile):
+        raise ValueError(f'invalid Nextflow profile: {profile!r}')
     text = (f'// NGS-UI: execution paths only; retain source analysis settings.\n'
             f'includeConfig {_groovy(Path(source).resolve())}\n{overrides}'
-            f'profiles {{\n  dgm {{\n{overrides}  }}\n}}\n')
+            f'profiles {{\n  {profile} {{\n{overrides}  }}\n}}\n')
     target = paths['job']/'nextflow.config'
     target.write_text(text)
     return target

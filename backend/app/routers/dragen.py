@@ -23,7 +23,7 @@ from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException
 from fastapi.responses import FileResponse, Response
 
 from ..auth import current_user
-from ..services import dragen_jobs, litvar2_jobs, file_index
+from ..services import dragen_jobs, litvar2_jobs, file_index, job_host
 
 router = APIRouter(
     prefix="/api/dragen",
@@ -200,7 +200,11 @@ def cancel_dragen_job(job_id: str):
         state = dict(state)
         state["running"] = False
         return state
-    if not dragen_jobs.cancel_job(job_id):
+    try:
+        cancelled = dragen_jobs.cancel_job(job_id)
+    except job_host.ForeignJobError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if not cancelled:
         raise HTTPException(409, f"job is not running: {job_id}")
     state = dragen_jobs.load_state(job_id) or {}
     state = dict(state)
