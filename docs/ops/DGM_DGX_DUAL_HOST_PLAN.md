@@ -396,6 +396,8 @@ DGM 步驟（指令同時寫在對話中）：
 - 停服務，從舊路徑重跑 installer（`--home /home/datalake_Intermediate/pipeline/NGS_UI`），啟動。
 - bind 可以留著：兩邊都有掛時程式會用新路徑。要完全回到舊路徑，需移除 fstab 兩行並 `umount`。
 
+**步驟 C 結果（2026-12-03）**：DGM fstab 加兩行 bind，inode 兩兩相同（Intermediate 8179832272、Raw Novaseq 7893029563）；7 個 unit 改為 `/datalake_Intermediate/...`（`WorkingDirectory`、`NGS_UI_HOME`、`EnvironmentFile`、`RequiresMountsFor`，備份 `*.bak-20261203-080241`）。切換後開 23WE0079 時 review 被重建且少了 overlay 註解：overlay／gene index 的 `is_current` 比對了 meta 裡的原始 TSV 路徑，已修正為不看路徑（0d723c4）；更新後重開又重建一次並帶回註解，再 `build_engine_results.py --sample 23WE0079-nckuh` 重算 In-house。檔案清單更新後路徑已是 `/datalake_*`。之後 git 操作在 `/datalake_Intermediate/pipeline/NGS_UI/NGS-UI`。
+
 **步驟 D：DGX（之後 B200）本機 reference**
 
 1. 建 `/raid/DGM/reference/hg38`，`/etc/fstab` bind 到 `/home/pipeline/reference/hg38`。
