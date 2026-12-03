@@ -304,7 +304,9 @@ datalake（所有主機都掛在 /datalake_Intermediate）
 
 **步驟 B：DGM 整理 biotools（停機一次）**
 
-1. 唯讀盤點：見下方 B-0 指令。確認舊 biotools 與 `/home/pipeline/reference` 是否同一個檔案系統、`/home/pipeline/reference/hg38` 的擁有者與權限、各項大小、`inhouse_af` 內哪些是建置暫存、AnnotSV 註解是否與 pipeline `tertiary/annotsv_annotations` 重複。
+1. 唯讀盤點：已完成，見下方 B-0 盤點結果。同一個檔案系統，可以直接 rename。
+   - 刪除前請先確認殘留檔：`genebe` 暫存 74G、`.backup` 2.1G、`inhouse_af` 部署暫存。
+   - 本機與 datalake 兩份都要刪。
 2. `git pull`（取得步驟 A）。
 3. 停排程與服務：
    - 排程：`ngs-ui-file-index-update.timer`、`ngs-ui-litvar2-update.timer`、`ngs-ui-clinvar-update.timer`。
@@ -347,6 +349,19 @@ datalake（所有主機都掛在 /datalake_Intermediate）
 3. 裝 `ngs-ui-reference-pull.timer`。
 4. pipeline 維護者評估把 `dgx` profile 的 `ref_dir` 改成本機 `/home/pipeline/reference/hg38`，三級 Nextflow 也不必從 NFS 讀 VEP cache 等。這屬於 pipeline 設定，不在 NGS-UI repo。
 5. 步驟 C 完成後，DGX 的 `/home/datalake_*` bind 可在觀察期後拆除。B200 不需要 `/home/datalake_*`。
+
+**B-0 盤點結果（2026-12-03）**：
+
+- 舊 biotools（`/home/n102968/NGS_UI/biotools`）與 `/home/pipeline/reference/hg38` 都在 `/dev/sda`（`/home`，11T，剩 3.8T），**同一個檔案系統**，relocate 可以直接 rename，瞬間完成、修改時間不變。根目錄 `/` 剩 472G，與此無關。
+- 可清掉的殘留（步驟 B 在 relocate 前刪除，datalake 那份同樣刪）：
+  - `genebe/.genebe_hg38.sqlite.1494183.tmp`：**74 GB**，9/21 一次中斷的 SQLite 重建留下的暫存檔，現用的是 11/19 的 `genebe_hg38.sqlite`。
+  - `genebe/genebe_hg38.tsv.gz.backup`、`.tbi.backup`：2.1G，7/30 的舊版主 DB。
+  - `inhouse_af/.inhouse_af_deploy.*`：兩個 0 byte 的部署暫存檔。
+- 不搬（退役，觀察後連同舊目錄刪除）：`dbnsfp/`（47G）、`hg38_gnomad41_genome.txt`（96G）與 `.idx`（105M）、`gnomad/`（135M，`gnomad_af.hg38.vcf.gz`，只有舊轉檔腳本 `build_gnomad_af_vcf.sh` 用）。
+- `inhouse_af` 62G 幾乎都是建置工作目錄（`_cmp_run1/`、`per_sample/`、`phase0/`、cohort 清單），執行時只用 `inhouse_af.hg38.vcf.gz`＋`.tbi`（約 580M）。整包搬進 `ngs_ui/inhouse_af/`，但 **sync 到母本與其他主機時排除建置工作目錄**，只在 DGM 保留。
+- `AnnotSV/`（32G）：CNV rescue 會用其中的 `bin/AnnotSV`，但註解優先讀 pipeline 的 `tertiary/annotsv_annotations`（20G），所以 biotools 裡的註解目前沒用到。先照決定整包搬；之後可評估改用與三級相同的 `annotsv_3.5.10.sif`，省掉這 32G。
+- 搬移後 `ngs_ui/` 約 470G（691G 扣掉退役 143G、殘留 76G），sync 給其他主機約 410G（再扣 inhouse 建置目錄）。
+- DGM 本機 pipeline reference：`tertiary/gnomad` 525G（三級沒用到，DGX 本來就沒有）、`dbnsfp` 110G 等。datalake 母本 `reference/hg38` 有 `Homo_sapiens_assembly38.fasta.alt`（11/30 alt-aware 修正）與 `gcnv_pon.bak.20260715`，DGM 本機沒有；DGM 不跑二級比對，沒有影響。之後 B200 從母本複製時會一併拿到。
 
 **B-0 盤點指令（DGM，唯讀）**
 
