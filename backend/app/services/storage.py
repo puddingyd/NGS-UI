@@ -105,7 +105,15 @@ def apply_sqlite_journal_mode(conn: sqlite3.Connection, db_path: str | os.PathLi
     tries again.
     """
     wanted = sqlite_journal_mode(db_path)
-    row = conn.execute(f"PRAGMA journal_mode={wanted}").fetchone()
+    try:
+        row = conn.execute(f"PRAGMA journal_mode={wanted}").fetchone()
+    except sqlite3.OperationalError as exc:
+        # Leaving WAL needs every other connection closed; a reader elsewhere
+        # (the web service) makes SQLite answer "database is locked".  Keep
+        # working in the current mode instead of failing the caller;
+        # scripts/sqlite_journal_modes.py --convert fixes it while stopped.
+        log.warning("sqlite %s: cannot switch to journal_mode=%s now (%s)", db_path, wanted, exc)
+        row = conn.execute("PRAGMA journal_mode").fetchone()
     actual = str(row[0]).upper() if row else wanted
     if actual != wanted:
         log.warning("sqlite %s: wanted journal_mode=%s, still %s", db_path, wanted, actual)

@@ -238,3 +238,53 @@ def test_worker_template_and_python_from_host_file(tmp_path):
     assert module.default_python(tmp_path, env) == Path("/local/.venv/bin/python")
     for host in ("dgm", "dgx"):
         assert module.env_file_value(ROOT / "deploy" / "hosts" / f"{host}.env.example", "NGS_UI_VENV_PYTHON")
+
+
+def test_apply_journal_mode_keeps_working_when_another_reader_blocks_the_switch(tmp_path, monkeypatch):
+    db = tmp_path / "busy.sqlite"
+    first = sqlite3.connect(db)
+    first.execute("PRAGMA journal_mode=WAL")
+    first.execute("CREATE TABLE t (a)")
+    first.commit()
+    reader = sqlite3.connect(db)
+    reader.execute("SELECT * FROM t").fetchall()
+    monkeypatch.setattr(storage, "sqlite_journal_mode", lambda path: "DELETE")
+    writer = sqlite3.connect(db, timeout=0.1)
+    assert storage.apply_sqlite_journal_mode(writer, db) == "WAL"   # no exception
+    writer.execute("INSERT INTO t VALUES (1)")
+    writer.commit()
+    for c in (writer, reader, first):
+        c.close()
+
+
+def test_sqlite_journal_modes_lists_and_converts(tmp_path, monkeypatch, capsys):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("sjm", ROOT / "scripts" / "sqlite_journal_modes.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    home = tmp_path / "home"
+    (home / "data").mkdir(parents=True)
+    (home / "nf_work").mkdir()
+    wal = home / "data" / "rec.sqlite"
+    conn = sqlite3.connect(wal)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE t (a)")
+    conn.commit()
+    conn.close()
+    sqlite3.connect(home / "data" / "plain.sqlite").execute("CREATE TABLE t (a)").connection.close()
+    (home / "data" / "h2.mv.db").write_bytes(b"H2 not sqlite")
+    skipped = home / "nf_work" / "x.sqlite"
+    c2 = sqlite3.connect(skipped)
+    c2.execute("PRAGMA journal_mode=WAL")
+    c2.execute("CREATE TABLE t (a)")
+    c2.close()
+    monkeypatch.setattr(tool.storage, "is_network_fs", lambda path: True)
+    monkeypatch.setattr(tool, "services_running", lambda: [])
+    assert tool.main(["--home", str(home)]) == 0
+    out = capsys.readouterr().out
+    assert "2 SQLite databases" in out and "WAL  data/rec.sqlite" in out and "nf_work" not in out
+    assert tool.header_mode(wal) == "WAL"
+    assert tool.main(["--home", str(home), "--convert"]) == 0
+    assert tool.header_mode(wal) == "DELETE"
+    monkeypatch.setattr(tool, "services_running", lambda: ["ngs-ui"])
+    assert tool.main(["--home", str(home), "--convert"]) == 1
