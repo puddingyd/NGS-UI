@@ -10,6 +10,9 @@ directories, so each host may run its own checkout.
 This script moves what the UI created:
   * untracked *.txt in phenotype_data/custom_panels/ → DEST/{name}.txt
   * panel_metadata.tsv rows that are not in the committed version → DEST/panel_metadata.tsv
+  * committed rows that were edited in the checkout (e.g. a source or report
+    name changed on the server) → DEST/panel_metadata.tsv as well; rows there
+    override the repo's, so reports keep the edited names
   then restores the committed panel_metadata.tsv.
 
 Default is a dry run; --apply makes the change.  Safe while the service runs
@@ -73,15 +76,17 @@ def plan(repo: Path, dest: Path) -> dict:
         if known is None:
             rows.append(row)
         elif known != row:
-            changed.append(row["panel_name"])
+            changed.append((known, row))
     dest_meta = dest / METADATA
-    existing = {r["panel_name"] for r in read_rows(dest_meta.read_text(encoding="utf-8"))} \
-        if dest_meta.is_file() else set()
+    existing = {r["panel_name"]: r for r in read_rows(dest_meta.read_text(encoding="utf-8"))} \
+        if dest_meta.is_file() else {}
     conflicts = [f.name for f in files
                  if (dest / f.name).exists() and not filecmp.cmp(f, dest / f.name, shallow=False)]
+    conflicts += [f"panel_metadata.tsv: {r['panel_name']}" for r in
+                  rows + [edited for _, edited in changed]
+                  if r["panel_name"] in existing and existing[r["panel_name"]] != r]
     return {"src_dir": src_dir, "files": files, "rows": rows, "existing": existing,
-            "modified": modified, "changed": changed, "conflicts": conflicts,
-            "meta_dirty": bool(rows) or bool(changed)}
+            "modified": modified, "changed": changed, "conflicts": conflicts}
 
 
 def apply(repo: Path, dest: Path, p: dict) -> None:
@@ -96,7 +101,8 @@ def apply(repo: Path, dest: Path, p: dict) -> None:
             tmp = target.with_name(f".{target.name}.tmp")
             shutil.copy2(f, tmp)
             os.replace(tmp, target)
-    new_rows = [r for r in p["rows"] if r["panel_name"] not in p["existing"]]
+    new_rows = [r for r in p["rows"] + [edited for _, edited in p["changed"]]
+                if r["panel_name"] not in p["existing"]]
     if new_rows:
         meta = dest / METADATA
         empty = not meta.is_file() or meta.stat().st_size == 0
@@ -112,7 +118,7 @@ def apply(repo: Path, dest: Path, p: dict) -> None:
     for f in p["files"]:                      # verified copy → remove from the repo
         if filecmp.cmp(f, dest / f.name, shallow=False):
             f.unlink()
-    if p["rows"]:
+    if p["rows"] or p["changed"]:
         git(repo, "checkout", "HEAD", "--", f"{REL_DIR}/{METADATA}")
 
 
@@ -129,13 +135,16 @@ def main() -> int:
     print(f"UI-created panel files: {len(p['files'])}")
     for f in p["files"]:
         print(f"   {f.name}")
-    print(f"metadata rows to move: {len(p['rows'])} "
-          f"({len([r for r in p['rows'] if r['panel_name'] in p['existing']])} already there)")
+    print(f"metadata rows to move: {len(p['rows'])} new, {len(p['changed'])} edited "
+          f"(edited rows override the repo's)")
+    if p["changed"]:
+        print("edited rows (committed → checkout):")
+        for known, edited in p["changed"]:
+            diffs = [f"{k}: {known[k]!r} → {edited[k]!r}" for k in FIELDS[1:] if known[k] != edited[k]]
+            print(f"   {edited['panel_name']}: " + "; ".join(diffs))
     problems = []
     if p["modified"]:
         problems.append("committed panel files changed in the checkout (not moved): " + ", ".join(p["modified"]))
-    if p["changed"]:
-        problems.append("committed panel_metadata.tsv rows edited in the checkout: " + ", ".join(p["changed"]))
     if p["conflicts"]:
         problems.append("destination already has a different file: " + ", ".join(p["conflicts"]))
     for line in problems:
@@ -143,7 +152,7 @@ def main() -> int:
     if problems:
         print("Nothing changed; resolve the problems above first.")
         return 1
-    if not p["files"] and not p["rows"]:
+    if not p["files"] and not p["rows"] and not p["changed"]:
         print("Nothing to move.")
         return 0
     if not args.apply:
@@ -152,7 +161,7 @@ def main() -> int:
     apply(args.repo, dest, p)
     left = plan(args.repo, dest)
     print(f"Moved. Left in the repo: {len(left['files'])} files, {len(left['rows'])} metadata rows.")
-    return 0 if not left["files"] and not left["rows"] else 1
+    return 0 if not left["files"] and not left["rows"] and not left["changed"] else 1
 
 
 if __name__ == "__main__":

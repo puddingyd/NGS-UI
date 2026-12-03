@@ -78,18 +78,23 @@ def test_move_script_moves_untracked_panels_and_restores_metadata(tmp_path):
     git(repo, "add", ".")
     git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
     (panels / "Ward_A.txt").write_text("#source: ward\nTP53\n")
-    with (panels / "panel_metadata.tsv").open("a") as handle:
-        handle.write("Ward_A\tward\tWard_A\n")
+    (panels / "panel_metadata.tsv").write_text(
+        "panel_name\tsource\toutput_name\nShipped\tlab\tShipped (edited)\nWard_A\tward\tWard_A\n")
     dest = tmp_path / "home" / "custom_panels"
     mover = load_mover()
     p = mover.plan(repo, dest)
     assert [f.name for f in p["files"]] == ["Ward_A.txt"]
     assert [r["panel_name"] for r in p["rows"]] == ["Ward_A"]
+    assert [edited["output_name"] for _, edited in p["changed"]] == ["Shipped (edited)"]
     mover.apply(repo, dest, p)
     assert (dest / "Ward_A.txt").read_text() == "#source: ward\nTP53\n"
     assert (dest / "panel_metadata.tsv").read_text() == (
-        "panel_name\tsource\toutput_name\nWard_A\tward\tWard_A\n")
+        "panel_name\tsource\toutput_name\nWard_A\tward\tWard_A\nShipped\tlab\tShipped (edited)\n")
     assert not (panels / "Ward_A.txt").exists()
     assert (panels / "panel_metadata.tsv").read_text() == committed
     again = mover.plan(repo, dest)
-    assert not again["files"] and not again["rows"]
+    assert not again["files"] and not again["rows"] and not again["changed"]
+    # The edited name still wins once both metadata files are loaded.
+    meta = ps._load_custom_panel_metadata(panels / "panel_metadata.tsv")
+    meta.update(ps._load_custom_panel_metadata(dest / "panel_metadata.tsv"))
+    assert meta["Shipped"]["output_name"] == "Shipped (edited)"
