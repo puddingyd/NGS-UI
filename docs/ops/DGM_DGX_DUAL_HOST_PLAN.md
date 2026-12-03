@@ -471,7 +471,24 @@ sudo systemctl restart ngs-ui
 
 E-2 開右上角「設定」：應該已有 `dgm`（平台 reference `/home/pipeline/reference/hg38`、工作目錄 `/home/n102968/NGS_UI/nf_work`），按「檢查」。若上方提示 env 檔有 `NGS_UI_TERTIARY_NF_WORK_ROOT`，可先不管（值相同）；之後要改由設定頁管理時，從 `hosts/dgm.env` 刪掉那行並重啟一次。
 
-E-3 PRS 資源（先預覽，沒有 PRS 工作在跑時再 `--apply`；同一個 `/home` 檔案系統，是 rename，瞬間完成）：
+E-3 PRS 資源（先預覽，沒有 PRS 工作在跑時再 `--apply`；同一個 `/home` 檔案系統，是 rename，瞬間完成）。
+
+**院內批次驗證 cohort_v1 還要跑 `run`（例如 1,516 份健康人計分只做到第 504 筆）時，先不要 `--apply`。** study 建立時固定了程式、`prs_config.json` 與每個資源檔的位置；v10.99 改了其中兩個程式檔（`prs_paths.py`、`multidisease/prepare.py`），搬移又改了資源位置，新版程式下 `run`／`frequency`／`reference` 會拒絕接續（`report` 不檢查，搬完仍可用）。做法：用 datalake 搬家前的本機舊 checkout `/home/n102968/NGS_UI/NGS-UI`（沒有 pull 過 v10.99 時）照原本命令接續，全部跑完再 `import-prs --apply`。先確認舊 checkout 能接續：
+
+```bash
+cd /home/n102968/NGS_UI/NGS-UI && git log -1 --format='%h %ad' --date=short
+.venv/bin/python - <<'EOF'
+import sys; sys.path[:0] = ['.', 'backend']
+from pathlib import Path
+from research.prs import cohort_validation as c
+plan = c.study_read(Path('/home/n102968/NGS_UI/nf_work/prs/_validation_20261114/cohort_v1'))
+print('config:', plan['config_path'])
+c.verify_current(plan)
+print('OK：這個 checkout 可以接續 cohort_v1')
+EOF
+```
+
+印出 OK 就在這個資料夾用 `docs/ops/PRS_COHORT_VALIDATION.md` 的原命令接續（舊程式與平台服務的 PRS 名額不共用，批次執行期間不要在網頁啟動 PRS）。若出現「設定、模型、資源或程式已變更」，表示這個 checkout 也不是建 study 時的版本，貼回錯誤再決定。cohort_v1 不再需要 `run` 時，直接 `--apply`：
 
 ```bash
 cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI
