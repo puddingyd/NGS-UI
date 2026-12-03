@@ -22,7 +22,7 @@ from fastapi.responses import StreamingResponse
 
 from .. import default_paths
 from ..auth import current_user
-from ..services import sample_layout
+from ..services import host_paths, sample_layout
 
 router = APIRouter(
     prefix="/api/igv",
@@ -35,13 +35,13 @@ _INHOUSE_BAM_ROOTS = [
     Path(p).resolve() for p in (
         os.environ.get("NGS_UI_INHOUSE_BAM_ROOT")
         or os.environ.get("NGS_UI_BAM_ROOT")
-        or "/home/datalake_Intermediate/pipeline/nextflow_output"
+        or host_paths.host_default("/datalake_Intermediate/pipeline/nextflow_output")
     ).split(":") if p
 ]
 _DRAGEN_BAM_ROOTS = [
     Path(p).resolve() for p in (
         os.environ.get("NGS_UI_DRAGEN_BAM_ROOT")
-        or "/home/datalake_Raw/Novaseq:/home/datalake_Intermediate/n102968"
+        or host_paths.host_default("/datalake_Raw/datalake_Raw/Novaseq:/datalake_Intermediate/n102968")
     ).split(":") if p
 ]
 _ALL_BAM_ROOTS = tuple(dict.fromkeys([*_INHOUSE_BAM_ROOTS, *_DRAGEN_BAM_ROOTS]))

@@ -22,7 +22,7 @@ from collections import Counter
 from contextlib import contextmanager
 
 from .. import config
-from . import sample_layout
+from . import host_paths, sample_layout
 
 VERSION = "3.2.0"
 DATA_VERSION = "2026-02-09-10-28"
@@ -304,7 +304,8 @@ def runtime():
     jar = Path(os.environ.get("NGS_UI_PGX_PHARMCAT_JAR", config.BIOTOOLS_DIR / "pharmcat" / f"pharmcat-{VERSION}-all.jar"))
     image = os.environ.get("NGS_UI_PGX_PHARMCAT_IMAGE", "")
     if not jar.is_file() and not image:
-        for base in ("/home/datalake_Intermediate/pipeline/nextflow_containers", "/home/pipeline/nextflow_containers"):
+        for base in (host_paths.host_default("/datalake_Intermediate/pipeline/nextflow_containers"),
+                     "/home/pipeline/nextflow_containers"):
             candidate = Path(base) / f"pharmcat_{VERSION}.sif"
             if candidate.is_file():
                 image = str(candidate)

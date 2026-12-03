@@ -9,7 +9,8 @@ fi
 VCF=$1
 WORK_DIR=$2
 SAMPLE_ID=$3
-DEFAULT_SIF=/home/datalake_Intermediate/pipeline/nextflow_containers/automap_1.3.sif
+DEFAULT_SIF=/datalake_Intermediate/pipeline/nextflow_containers/automap_1.3.sif
+[[ -d /datalake_Intermediate ]] || DEFAULT_SIF=/home/datalake_Intermediate/pipeline/nextflow_containers/automap_1.3.sif
 FALLBACK_SIF=/home/pipeline/nextflow_containers/automap_1.3.sif
 AUTOMAP_SIF=${NGS_UI_AUTOMAP_SIF:-$DEFAULT_SIF}
 

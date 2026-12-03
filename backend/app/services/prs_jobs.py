@@ -17,7 +17,7 @@ import time
 import uuid
 
 from .. import config
-from . import prs, prs_paths, sample_layout, postprocessing_log, prs_presentation
+from . import host_paths, prs, prs_paths, sample_layout, postprocessing_log, prs_presentation
 
 ACTIVE = {'queued', 'running', 'cancelling'}
 SCORING = config.REPO_ROOT / 'research/prs/scoring_v211'
@@ -105,7 +105,7 @@ def source(sid):
         raise ValueError('缺少三級分析來源紀錄，無法核對原始 gVCF')
     marker, digest = prs.read_json(path)
     source_id = prs.validate_sid(marker.get('source_sample_id'))
-    anchor = Path(marker.get('source_vcf_path', ''))
+    anchor = Path(host_paths.localize(marker.get('source_vcf_path', '')))
     if not anchor.is_file():
         raise ValueError('三級分析的原始 VCF 來源不存在')
     seq_type = marker.get('seq_type')

@@ -357,24 +357,44 @@ python3 scripts/ngs_ui_reference.py relocate --to /home/pipeline/reference/hg38/
 
 **步驟 B 結果（2026-12-03）**：B-1～B-3 完成。19 項 rename 到 `/home/pipeline/reference/hg38/ngs_ui`（退役 5 項留在舊目錄），`data/prs_config.json` 已改寫，`dgm.env` 的暫時覆寫已刪；custom panel 15 個檔與 11 列新 metadata，加上伺服器上改過報告名稱的 60 列（底線改空格、首字大寫），已移到 `NGS_UI_HOME/custom_panels/`；`check` 無舊路徑；7 個 unit 只多了 `RequiresMountsFor`（備份 `*.bak-20261203-060912`）。開舊個案沒有 `rebuild_start`，custom panel 都在。23WE0053 重跑後處理 368.5 秒（clinvar-latest 30、genebe 9、spliceai 29、giab 10、inhouse-af 30、litvar2 44、gpn-prefetch 94、acmg-engine 117）。待做：B-4 建 datalake 母本。
 
-**步驟 C：DGM 改用 `/datalake_*` 路徑（另一次停機）**
+**步驟 C：DGM 改用 `/datalake_*` 路徑（v10.98 程式完成；停機一次，使用者執行）**
 
-1. 程式（Claude 實作）：
-   - `config` 中所有 datalake 預設路徑改成 `/datalake_*`；`secondary_analysis` 的 DGM／DGX 路徑對應簡化。
-   - 新增 `services/host_paths.localize()`：讀取既有個案記錄的舊路徑（`pipeline_source.json`、job 狀態、PRS、檔案清單）時，把 `/home/datalake_Intermediate/` 換成 `/datalake_Intermediate/`、`/home/datalake_Raw/` 換成 `/datalake_Raw/datalake_Raw/`（完整路徑元件比對），舊資料不改寫。
-   - 三級產生的 Nextflow 設定補 bind `/datalake_Intermediate`、`/datalake_Raw`：`dgm` profile 只 bind `/home`。
-   - systemd 範本的 `RequiresMountsFor`、`deploy/hosts/*.env.example` 改用新路徑。
-2. 掛載試驗（唯讀，管理者）：先以唯讀試掛 `hlake:/ifs/Genomics/Raw` 到 `/mnt/rawtest`，確認 Isilon export 允許 DGM 掛 Raw 根目錄、inode 與 `/home/datalake_Raw` 一致，再卸載。
-3. DGM `/etc/fstab`（先備份）新增兩行：
-   - bind：`/home/datalake_Intermediate /datalake_Intermediate none bind,nofail,x-systemd.requires-mounts-for=/home/datalake_Intermediate 0 0`。和 DGX 方向相反，DGM 實體掛載仍在 `/home`，兩個路徑共用同一份 NFS 快取。
-   - Raw：`hlake:/ifs/Genomics/Raw /datalake_Raw nfs vers=4.2,<同現行 Raw 掛載選項> 0 0`。
-   - `findmnt --verify`、`mount -a`。
-4. 停服務 → `hosts/dgm.env` 的 `NGS_UI_HOME` 改成 `/datalake_Intermediate/pipeline/NGS_UI` → `install_ngs_ui_service.py --host dgm --timers --install` → 啟動。
-5. 影響：
-   - 個案清單、未登錄清單、檔案清單、三級 VCF 索引會重建一次，數秒到數分鐘。
-   - review／ACMG 結果不重建。
-   - **既有個案第一次重跑三級時，Nextflow 會整個重算一次**：輸入檔的絕對路徑變了，`-resume` 快取以路徑計算。
-6. 回退：`dgm.env` 改回舊 `NGS_UI_HOME`、重新 install；`/home/datalake_*` 掛載未動。
+B-4 試掛結果（2026-12-03）：
+- 以唯讀把 `hlake.hosp.ncku:/ifs/Genomics/Raw` 掛到 `/mnt/rawtest`，`datalake_Raw/Novaseq` 與 `/home/datalake_Raw/Novaseq` inode 相同（7893029563）。
+- Raw 根目錄對 DGM 只看得到 `datalake_Raw`、`NextSeq550`、`33datalake_Intermediate`，看不到 `Other`：NFS v4 只顯示開放給這台主機的子目錄。DGM 仍看不到 Reanalysis，要看到需請儲存管理者開放。
+- 因此 DGM 不另外掛 NFS，改以 bind 把既有掛載接到新路徑，共用同一個 NFS 連線與快取：
+  - `/home/datalake_Intermediate` → `/datalake_Intermediate`
+  - `/home/datalake_Raw` → `/datalake_Raw/datalake_Raw`
+
+程式（v10.98）：
+- `services/host_paths.py`：
+  - `canonical()`：`/home/datalake_Intermediate` → `/datalake_Intermediate`、`/home/datalake_Raw` → `/datalake_Raw/datalake_Raw`，比對完整路徑元件。
+  - `localize()`：讀取既有紀錄裡的路徑時，換成本機有掛的那個；兩邊都有掛（DGM 過渡期）時不改。
+  - `host_default()`：設定預設值寫成 `/datalake_*`，本機沒掛時退回 `/home/datalake_*`，所以先部署程式、後加掛載也不會壞。
+  - 判斷「有掛」＝目錄存在且非空：掛載失敗留下的空掛載點不算；每個程序只判斷一次。
+- `config` 的三級 root、VCF／FASTQ／BAM 搜尋 root、二級 output／staging，以及 IGV、檔案清單、PGx／AnnotSV／AutoMap 容器路徑都改用 `host_default`。
+- 讀取紀錄時套用 `localize`：`sample_layout.snv_raw_tsv`、未登錄清單、PGx 比對、PRS gVCF anchor 的已存路徑。
+- `tertiary_workspace.nextflow_config` 對有掛的 `/datalake_Intermediate`、`/datalake_Raw` 加容器 bind（`dgm` profile 只 bind `/home`；已 bind 者不重複）。
+- 影響：
+  - 檔案清單、未登錄清單、三級 VCF 索引的 root 改變，會重建一次。
+  - review／ACMG 結果不重建。
+  - **既有個案第一次重跑三級時 Nextflow 會整個重算一次**，因為輸入 VCF 的路徑變了。
+- 部署必須在服務停止、沒有工作時進行：掛上後才啟動的程序與已在執行的程序看到的路徑會不同。
+
+DGM 步驟（指令同時寫在對話中）：
+1. 停排程與服務。
+2. 在 `/datalake_Intermediate/...`（掛上後）或 `/home/datalake_Intermediate/...` 的 repo `git pull`。
+3. 備份 `/etc/fstab`，加兩行 bind（已存在則略過）：
+   - `/home/datalake_Intermediate /datalake_Intermediate none bind,nofail,x-systemd.requires-mounts-for=/home/datalake_Intermediate 0 0`
+   - `/home/datalake_Raw /datalake_Raw/datalake_Raw none bind,nofail,x-systemd.requires-mounts-for=/home/datalake_Raw 0 0`
+   - 然後 `findmnt --verify`、`daemon-reload`、`mount`，以 inode 確認兩邊相同。
+4. 從 `/datalake_Intermediate/pipeline/NGS_UI/NGS-UI` 執行 `install_ngs_ui_service.py --host dgm --home /datalake_Intermediate/pipeline/NGS_UI --timers --install`：`WorkingDirectory`、`NGS_UI_HOME`、`RequiresMountsFor` 改成新路徑。
+5. 啟動，確認服務的 `NGS_UI_HOME`、開舊個案沒有 `rebuild_start`。
+6. 之後一律在 `/datalake_Intermediate/pipeline/NGS_UI/NGS-UI` 操作 git。
+
+回退：
+- 停服務，從舊路徑重跑 installer（`--home /home/datalake_Intermediate/pipeline/NGS_UI`），啟動。
+- bind 可以留著：兩邊都有掛時程式會用新路徑。要完全回到舊路徑，需移除 fstab 兩行並 `umount`。
 
 **步驟 D：DGX（之後 B200）本機 reference**
 

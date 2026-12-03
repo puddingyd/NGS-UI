@@ -20,6 +20,10 @@ import tempfile
 from . import nextflow_work, container_runtime
 
 
+# Shared datalake mounts (plan section 0.6); bound into tertiary containers when present.
+DATALAKE_MOUNTS = ("/datalake_Intermediate", "/datalake_Raw")
+
+
 def runtime_paths(root: Path, scope: str, job_id: str) -> dict[str, Path]:
     if scope not in {'dragen', 'nckuh'} or not re.fullmatch(r'[A-Za-z0-9_-]+', job_id):
         raise ValueError('Invalid tertiary runtime scope/job')
@@ -106,6 +110,19 @@ def nextflow_config(source: Path, root: Path, scope: str, job_id: str) -> Path:
         overrides += f'{engine}.cacheDir = {_groovy(paths["containers"])}\n'
         overrides += (f'{engine}.runOptions = (({engine}.runOptions ?: "").contains({literal}) '
                       f'? {engine}.runOptions : (({engine}.runOptions ?: "") + " " + {literal}).trim())\n')
+    # Inputs may sit under the shared datalake mounts (/datalake_*); the dgm
+    # profile only binds /home.  Bind each mounted one unless already bound.
+    from .host_paths import _mounted  # noqa: PLC0415 - stdlib-only helper
+    for mount in DATALAKE_MOUNTS:
+        if not _mounted(mount):
+            continue
+        bind = _groovy(shlex.join(['--bind', f'{mount}:{mount}']))
+        token = _groovy(f' {mount} ')
+        for engine in ('singularity', 'apptainer'):
+            current = f'({engine}.runOptions ?: "")'
+            bound = f"(' ' + {current}.replace(',', ' ').replace(':', ' ') + ' ').contains({token})"
+            overrides += (f'{engine}.runOptions = {bound} ? {engine}.runOptions : '
+                          f'({current} + " " + {bind}).trim()\n')
     overrides += f'conda.cacheDir = {_groovy(paths["conda"])}\n'
     overrides += f'process.scratch = {_groovy(paths["tmp"])}\n'
     for key in ('TMPDIR', 'TMP', 'TEMP'):

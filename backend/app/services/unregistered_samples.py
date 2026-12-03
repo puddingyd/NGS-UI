@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .. import config
-from . import patient_list_store, patient_phenotype_store, sample_layout, test_types
+from . import host_paths, patient_list_store, patient_phenotype_store, sample_layout, test_types
 
 logger = logging.getLogger(__name__)
 CACHE_VERSION = 1
@@ -90,7 +90,7 @@ def describe(sample_id: str) -> dict | None:
     raw = legacy_raw
     if unified:
         raw_value = str(marker.get("raw_tsv") or source.get("source_path") or "")
-        raw = Path(raw_value) if raw_value else sample / "03_acmg" / f"{source_id}.snv_indel.acmg.tsv"
+        raw = Path(host_paths.localize(raw_value)) if raw_value else sample / "03_acmg" / f"{source_id}.snv_indel.acmg.tsv"
         if raw_value and not raw.is_absolute():
             raw = sample / raw
         if not raw.is_file():

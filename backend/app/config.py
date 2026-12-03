@@ -7,9 +7,11 @@ Layout (production):
     ├── tertiary_output/       ← legacy per-sample UI tree during migration
     └── data/                  ← server runtime state (users.db, jobs/, …)
 
-New tertiary output is unified under /home/datalake_Intermediate/pipeline/
+New tertiary output is unified under /datalake_Intermediate/pipeline/
 tertiary_output (overridable independently); other runtime paths remain
-derived from NGS_UI_HOME.
+derived from NGS_UI_HOME.  Datalake defaults use the shared /datalake_*
+mounts when present and fall back to the old /home/datalake_* mounts
+(services/host_paths.py).
 
 Reference databases and tools (the former NGS_UI_HOME/biotools) live on each
 host's local disk under NGS_UI_BIOTOOLS_DIR, by default
@@ -19,6 +21,7 @@ import os
 from pathlib import Path
 
 from . import default_paths
+from .services import host_paths
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -109,7 +112,7 @@ PIPELINE_OUT_ROOT = Path(os.environ.get(
     "NGS_UI_TERTIARY_ROOT",
     os.environ.get(
         "NGS_UI_PIPELINE_OUT_ROOT",
-        "/home/datalake_Intermediate/pipeline/tertiary_output",
+        host_paths.host_default("/datalake_Intermediate/pipeline/tertiary_output"),
     ),
 ))
 
@@ -418,7 +421,7 @@ EMR_CLIENT_ID = os.environ.get("NGS_UI_EMR_CLIENT_ID", "")
 DRAGEN_VCF_ROOTS = [
     Path(p) for p in os.environ.get(
         "NGS_UI_DRAGEN_VCF_ROOTS",
-        "/home/datalake_Raw/Novaseq:/home/datalake_Intermediate/n102968",
+        host_paths.host_default("/datalake_Raw/datalake_Raw/Novaseq:/datalake_Intermediate/n102968"),
     ).split(":") if p
 ]
 TERTIARY_JOBS_DIR = DATA_ROOT / "jobs" / "tertiary"
@@ -438,7 +441,7 @@ LEGACY_DRAGEN_JOBS_DIR = DATA_ROOT / "jobs" / "dragen"
 INHOUSE_VCF_ROOTS = [
     Path(p) for p in os.environ.get(
         "NGS_UI_INHOUSE_VCF_ROOTS",
-        "/home/datalake_Intermediate/pipeline/nextflow_output",
+        host_paths.host_default("/datalake_Intermediate/pipeline/nextflow_output"),
     ).split(":") if p
 ]
 
@@ -459,22 +462,23 @@ PIPELINE_VCF_INDEX_TTL_HOURS = 24
 SECONDARY_WES_FASTQ_ROOTS = [
     Path(p) for p in os.environ.get(
         "NGS_UI_SECONDARY_WES_FASTQ_ROOTS",
-        "/home/datalake_Raw/NextSeq2000:/home/datalake_Raw/Other/Reanalysis:/datalake_Raw/Other/Reanalysis",
+        host_paths.host_default("/datalake_Raw/datalake_Raw/NextSeq2000:/datalake_Raw/datalake_Raw/Other/Reanalysis")
+        + ":/datalake_Raw/Other/Reanalysis",
     ).split(":") if p
 ]
 SECONDARY_WGS_FASTQ_ROOTS = [
     Path(p) for p in os.environ.get(
         "NGS_UI_SECONDARY_WGS_FASTQ_ROOTS",
-        "/home/datalake_Raw/Novaseq",
+        host_paths.host_default("/datalake_Raw/datalake_Raw/Novaseq"),
     ).split(":") if p
 ]
 SECONDARY_OUTPUT_ROOT = Path(os.environ.get(
     "NGS_UI_SECONDARY_OUTPUT_ROOT",
-    "/home/datalake_Intermediate/pipeline/nextflow_output",
+    host_paths.host_default("/datalake_Intermediate/pipeline/nextflow_output"),
 ))
 SECONDARY_SAMPLESHEET_STAGING_ROOT = Path(os.environ.get(
     "NGS_UI_SECONDARY_SAMPLESHEET_STAGING_ROOT",
-    "/home/datalake_Intermediate/pipeline/nextflow_samplesheet_staging",
+    host_paths.host_default("/datalake_Intermediate/pipeline/nextflow_samplesheet_staging"),
 ))
 SECONDARY_DGX_OUTPUT_ROOT = Path(os.environ.get(
     "NGS_UI_SECONDARY_DGX_OUTPUT_ROOT",

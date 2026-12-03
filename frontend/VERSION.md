@@ -6,6 +6,10 @@
 
 ## 版本紀錄
 
+### v10.98 — 2026-12-03
+
+- 為多台主機做準備（畫面與判讀結果不變）：datalake 的路徑統一改為 `/datalake_Intermediate`、`/datalake_Raw`，各主機相同；既有個案記錄的舊路徑會自動對應，不必改寫。
+
 ### v10.97 — 2026-12-03
 
 - 為多台主機做準備（畫面與判讀結果不變）：平台的參考資料庫與工具（GeneBe、GPN、SpliceAI、LitVar2、ClinVar 最新版、院內 AF、Exomiser／LIRICAL 等）改放各主機本機的 `/home/pipeline/reference/hg38/ngs_ui/`，放在 datalake 時後處理慢 3 倍以上；新增檢查、搬移與主機間同步的工具。
