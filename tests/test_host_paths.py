@@ -67,3 +67,32 @@ def test_empty_mount_point_is_not_mounted(tmp_path):
     assert host_paths._mounted(str(tmp_path / "full"))
     assert not host_paths._mounted(str(tmp_path / "missing"))
     host_paths.clear_cache()
+
+
+def test_overlay_and_gene_index_stay_current_when_the_raw_path_changes(tmp_path):
+    """Moving the tertiary root to /datalake_* must not drop the annotations."""
+    import os
+    import sqlite3
+    from app.services import snv_gene_index, snv_overlay
+
+    old = tmp_path / "home_lake" / "S" / "03_acmg"
+    old.mkdir(parents=True)
+    raw = old / "S.snv_indel.acmg.tsv"
+    raw.write_text("CHROM\tPOS\n")
+    new = tmp_path / "lake"
+    os.symlink(tmp_path / "home_lake", new)        # stands in for the bind mount
+    meta = {**snv_overlay.source_signature(raw), "schema_version": snv_overlay.SCHEMA_VERSION}
+    for name in ("overlay.sqlite", "index.sqlite"):
+        with sqlite3.connect(tmp_path / name) as conn:
+            conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+            conn.executemany("INSERT INTO meta VALUES (?, ?)", meta.items())
+    with sqlite3.connect(tmp_path / "index.sqlite") as conn:
+        conn.execute("UPDATE meta SET value=? WHERE key='schema_version'", (snv_gene_index.SCHEMA_VERSION,))
+        conn.execute("UPDATE meta SET value='/home/datalake_Intermediate/x' WHERE key='source_path'")
+    with sqlite3.connect(tmp_path / "overlay.sqlite") as conn:
+        conn.execute("UPDATE meta SET value='/home/datalake_Intermediate/x' WHERE key='source_path'")
+    moved = new / "S" / "03_acmg" / "S.snv_indel.acmg.tsv"
+    assert snv_overlay.is_current(moved, tmp_path / "overlay.sqlite")
+    assert snv_gene_index.is_current(moved, tmp_path / "index.sqlite")
+    raw.write_text("CHROM\tPOS\nchanged\n")
+    assert not snv_overlay.is_current(moved, tmp_path / "overlay.sqlite")
