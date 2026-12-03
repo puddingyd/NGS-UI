@@ -407,7 +407,13 @@ DGM 步驟（指令同時寫在對話中）：
 3. B200：同上，只要兩個路徑；服務由 `install_ngs_ui_service.py --host b200 --user-unit`（之後再做；無 sudo 時用 systemd user unit 或 tmux）。
 4. pipeline 維護者評估把 `dgx` profile 的 `ref_dir` 改成本機副本（屬於 pipeline 設定，不在 NGS-UI repo）。
 5. DGX 的 `/home/datalake_*` bind 可在觀察期後拆除。B200 不需要 `/home/datalake_*`。
-6. DGX 二級 config 有 4 個容器檔名拼錯（指向不存在的檔案），請轉告 pipeline 維護者 n101569。
+6. DGX 二級 config（`nextflow config -profile dgx -flat`，`dgx_single` 相同）有 4 個容器檔名拼錯（指向不存在的檔案），請轉告 pipeline 維護者 n101569：
+   - `withName:EXPANSION.*` → `expansionhunter_5.0.0.si`（少 `f`）
+   - `withName:COMBINE_PHASED` → `tertiary_python_1.0.0sif`（少 `.`）
+   - `withName:GATK_POSTPROCESS_CNV` → `gatk_4.6.2.0.si`（少 `f`）
+   - `withName:MITO_SORT_INDEX_SHIFTED` → `gatk_4.6.2.0sif`（少 `.`）
+
+   影響：只有 process 名稱真的符合這 4 個選擇器、而且這次有執行到時才會出錯（Apptainer 找不到映像檔，該 task 失敗）。DGX 目前照常完成二級，可能是這幾個選擇器沒有套到實際的 process（名稱不同，或被其他選擇器取代），也可能是那些步驟沒有執行到；尚未在 DGX 查證。查證方法見下方指令。
 
 **B-0 盤點結果（2026-12-03）**：
 
@@ -508,7 +514,11 @@ python3 scripts/ngs_ui_reference.py check
 
 E-5 測試：開一個有 PRS 的個案按「重新計算」或補跑 PRS、跑一次 Somatic、一例三級。PRS 會開新 run（資源路徑改變），分數應與舊 run 相同。
 
+（2026-12-04 DGM 已完成 E-4 檢查與 E-5：設定頁「檢查」全部通過；26T00970-dragen PRS 新 run 計分與祖源完成；Somatic、三級 23WE0053-nckuh 皆正常。PRS 按風險計算時曾出現「評估日期不能晚於今天」，v10.100 移除。）
+
 E-6 更新母本：`python3 scripts/ngs_ui_reference.py sync --push`（預覽）→ 加 `--apply`。
+
+（2026-12-04 已完成 E-6：第一次推送 PRS 資源與容器，148 個檔案、54.69G。）
 
 E-7 設定頁新增 `dgx`（見步驟 D）。DGX 上的 NGS-UI 服務開起來後，在 DGX 的設定頁按「檢查」。
 

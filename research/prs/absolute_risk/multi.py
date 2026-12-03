@@ -59,8 +59,8 @@ def person_for(summary, payload):
     number(payload['age'], '評估年齡', 20, 79.999999)
     if payload['sex'] not in ('male', 'female'):
         raise ValueError('請選擇模型使用的性別')
-    if datetime.date.fromisoformat(payload['assessment_date']) > datetime.date.today():
-        raise ValueError('評估日期不能晚於今天')
+    # Only a valid date is required (the browser's local date may be ahead of the server's).
+    datetime.date.fromisoformat(payload['assessment_date'])
     history = payload['history']
     if not isinstance(history, dict) or set(history) != set(DISEASES):
         raise ValueError('各疾病病史必須明確填入是、否或尚未確認')

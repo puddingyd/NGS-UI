@@ -171,9 +171,9 @@ def import_score(sid, summary_path):
 def person_for(summary, payload):
     if set(payload) != {'age', 'sex', 'assessment_date', 'prior_chd'}:
         raise ValueError('請提供評估年齡、性別、日期與 CHD 病史')
-    date = dt.date.fromisoformat(payload['assessment_date'])
-    if date > dt.date.today():
-        raise ValueError('評估日期不能晚於今天')
+    # Only a valid date is required.  The browser sends its local date, which
+    # can be a day ahead of a UTC server clock (00:00-08:00 Taipei).
+    dt.date.fromisoformat(payload['assessment_date'])
     if payload['prior_chd'] is not False:
         raise ValueError('僅適用確認尚未罹患 CHD 的個案')
     engine.number(payload['age'], '評估年齡', 20, 79.999999)

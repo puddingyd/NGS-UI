@@ -86,10 +86,19 @@ def test_per_disease_history_sex_and_qc_do_not_block_others():
 
 
 @pytest.mark.parametrize('change', [dict(age=20-1e-6),dict(age=80),dict(age=True),dict(sex='unknown'),
-    dict(assessment_date='9999-01-01'),dict(history={}),dict(percentile=100)])
+    dict(history={}),dict(percentile=100)])
 def test_bad_clinical_inputs(change):
     p = payload(); p.update(change)
     with pytest.raises((ValueError, TypeError)): multi.person_for(summary(),p)
+
+
+def test_assessment_date_ahead_of_server_clock_is_accepted():
+    # The browser sends its local date; a UTC server can still be on the day before.
+    tomorrow = (datetime.date.today() + datetime.timedelta(days=1)).isoformat()
+    p = payload(); p['assessment_date'] = tomorrow
+    assert multi.person_for(summary(), p)['assessment_date'] == tomorrow
+    p['assessment_date'] = '2026-13-01'
+    with pytest.raises(ValueError): multi.person_for(summary(), p)
 
 
 def test_ancestry_and_model_guards_and_older_horizon():

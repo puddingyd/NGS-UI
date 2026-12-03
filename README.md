@@ -11,6 +11,8 @@ v10.96：SpliceAI 改為直接查預先計算檔（`services/spliceai_lookup.py`
 
 v10.95：In-house ACMG 規則 v1.17 開啟依基因頻率門檻（`frequency.gene_threshold`：by_class "3"、classes lof／coding、PM2 × 0.2），需 `gene_af.sqlite` 並 `build_engine_results.py --all --force`。
 
+v10.100：PRS 風險計算不再擋「評估日期晚於今天」（瀏覽器本機日期與伺服器 UTC 日期在台灣 0–8 點會差一天）；只要臨床資訊填好就能計算。
+
 v10.99：右上角新增「設定」，指定每台主機的平台 reference 與 Nextflow 工作目錄（存在 `data/host_settings.json`，儲存後立即生效、不需重啟）。PRS 資源與 NGS-UI 用的容器改放平台 reference（`scripts/ngs_ui_reference.py import-prs`、`import-containers`），PRS model lock 改依內容檢查，不再限定原本的帳號與路徑。步驟見 `docs/ops/DGM_DGX_DUAL_HOST_PLAN.md` 第 0.6.5 節。
 
 v10.94：基因頻率門檻新增 `classes`（只套用的類別，`["lof","coding"]` 讓非編碼／同義維持原門檻）與 `exclude_genes`（CYP21A2），評估規則 `gene_af_class3_coding_pm2x0.2`、`gene_af_class3_coding_excl_pm2x0.2`。
