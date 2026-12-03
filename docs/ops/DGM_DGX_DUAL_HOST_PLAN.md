@@ -355,6 +355,8 @@ python3 scripts/ngs_ui_reference.py relocate --to /home/pipeline/reference/hg38/
 
 再把 `hosts/dgm.env.bak-relocate` 複製回 `dgm.env`，然後啟動服務。custom panel 搬移不必回退：程式維持新版，會讀 `NGS_UI_HOME/custom_panels/`。
 
+**步驟 B 結果（2026-12-03）**：B-1～B-3 完成。19 項 rename 到 `/home/pipeline/reference/hg38/ngs_ui`（退役 5 項留在舊目錄），`data/prs_config.json` 已改寫，`dgm.env` 的暫時覆寫已刪；custom panel 15 個檔與 11 列新 metadata，加上伺服器上改過報告名稱的 60 列（底線改空格、首字大寫），已移到 `NGS_UI_HOME/custom_panels/`；`check` 無舊路徑；7 個 unit 只多了 `RequiresMountsFor`（備份 `*.bak-20261203-060912`）。開舊個案沒有 `rebuild_start`，custom panel 都在。23WE0053 重跑後處理 368.5 秒（clinvar-latest 30、genebe 9、spliceai 29、giab 10、inhouse-af 30、litvar2 44、gpn-prefetch 94、acmg-engine 117）。待做：B-4 建 datalake 母本。
+
 **步驟 C：DGM 改用 `/datalake_*` 路徑（另一次停機）**
 
 1. 程式（Claude 實作）：
