@@ -291,3 +291,23 @@ def test_sqlite_journal_modes_lists_and_converts(tmp_path, monkeypatch, capsys):
     assert tool.header_mode(wal) == "DELETE"
     monkeypatch.setattr(tool, "services_running", lambda: ["ngs-ui"])
     assert tool.main(["--home", str(home), "--convert"]) == 1
+
+
+def test_redis_template_and_new_host_env_file():
+    spec = importlib.util.spec_from_file_location(
+        "install_ngs_ui_service", ROOT / "scripts" / "install_ngs_ui_service.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    example = ROOT / "deploy" / "hosts" / "dgx.env.example"
+    sif = module.env_file_value(example, "NGS_UI_REDIS_SIF")
+    data = module.env_file_value(example, "NGS_UI_REDIS_DIR")
+    assert sif.endswith(".sif") and data.startswith("/raid/")
+    unit = module.render({"HOST": "dgx", "USER": "u", "ENV_FILE": "/r/hosts/dgx.env",
+                          "REDIS_SIF": sif, "REDIS_DIR": data, "APPTAINER": "/usr/bin/apptainer"},
+                         module.UNIT_DIR / "ngs-ui-redis.service.in")
+    assert "@" not in unit
+    assert f"--bind {data}:/data {sif} redis-server --bind 127.0.0.1" in unit
+    assert "Before=ngs-ui.service ngs-ui-worker.service" in unit
+    assert module.env_file_value(example, "PATH").startswith("/home/n102968/bin:")
+    text = module.env_file_text("b200", "")
+    assert "NGS_UI_HOST=b200" in text and text.startswith("# NGS-UI host settings for b200.")

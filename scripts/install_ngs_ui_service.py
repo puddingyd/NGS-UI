@@ -9,6 +9,10 @@ Units handled:
   ngs-ui.service              the web service (skip with --no-web)
   ngs-ui-worker.service       the Exomiser/LIRICAL RQ worker, with the web
                               service when it is installed here (or --worker)
+  ngs-ui-redis.service        Redis from a container image, for a host without
+                              a system Redis (DGX); with --redis, or when it is
+                              already installed here.  Needs NGS_UI_REDIS_SIF
+                              and NGS_UI_REDIS_DIR in hosts/<host>.env.
   ngs-ui-*-update.{service,timer}
                               scheduled jobs: with --timers every one already
                               installed on this host is re-rendered; --timer NAME
@@ -40,6 +44,7 @@ import difflib
 import getpass
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -51,6 +56,7 @@ TEMPLATE = UNIT_DIR / "ngs-ui.service.in"
 SYSTEM_DIR = Path("/etc/systemd/system")
 WEB_UNIT = "ngs-ui.service"
 WORKER_UNIT = "ngs-ui-worker.service"
+REDIS_UNIT = "ngs-ui-redis.service"
 UNIT_PATH = SYSTEM_DIR / WEB_UNIT
 HOSTS = ("dgm", "dgx")
 TASKS = (
@@ -146,7 +152,7 @@ def env_file_text(host: str, emr: str) -> str:
     else:   # a new host (e.g. b200): start from the offline standby template
         text = (REPO / "deploy" / "hosts" / "dgx.env.example").read_text(encoding="utf-8")
         text = re.sub(r"^NGS_UI_HOST=.*$", "NGS_UI_HOST=" + host, text, flags=re.M)
-        text = text.replace("for DGX (standby host; runs when DGM is down)", f"for {host}")
+        text = re.sub(r"^# NGS-UI host settings for DGX.*$", f"# NGS-UI host settings for {host}.", text, count=1, flags=re.M)
     if emr:
         text = re.sub(r"^NGS_UI_EMR_CLIENT_ID=.*$", "NGS_UI_EMR_CLIENT_ID=" + emr, text, flags=re.M)
     return text
@@ -210,6 +216,8 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-web", action="store_true", help="leave ngs-ui.service and the worker alone")
     ap.add_argument("--worker", action="store_true", help="also install ngs-ui-worker.service if missing")
+    ap.add_argument("--redis", action="store_true",
+                    help="also install ngs-ui-redis.service (Redis in a container) if missing")
     ap.add_argument("--timers", action="store_true", help="re-render the scheduled jobs installed on this host")
     ap.add_argument("--timer", action="append", default=[], metavar="NAME",
                     help="also install this scheduled job (repeatable), e.g. litvar2-update")
@@ -238,12 +246,25 @@ def main() -> int:
         "VENV_BIN": str(Path(python).parent),
     }
 
+    redis = args.redis or is_installed(REDIS_UNIT)
+    if redis:
+        # Before the first install the host file is created from the example.
+        source = env_file if env_file.exists() else REPO / "deploy" / "hosts" / f"{host}.env.example"
+        sif = env_file_value(source, "NGS_UI_REDIS_SIF")
+        data = env_file_value(source, "NGS_UI_REDIS_DIR")
+        if not sif or not data:
+            die(f"--redis needs NGS_UI_REDIS_SIF and NGS_UI_REDIS_DIR in {env_file}")
+        if args.install and not Path(sif).is_file():
+            die(f"Redis image not found: {sif}")
+        apptainer = shutil.which("apptainer") or "/usr/bin/apptainer"
+        values.update({"REDIS_SIF": sif, "REDIS_DIR": data, "APPTAINER": apptainer})
+
     tasks = [task_name(t) for t in args.timer]
     if args.timers:
         tasks += [t for t in TASKS if is_installed(t + ".timer") or is_installed(t + ".service")]
     tasks = list(dict.fromkeys(tasks))
-    web = [] if args.no_web else [WEB_UNIT] + (
-        [WORKER_UNIT] if args.worker or is_installed(WORKER_UNIT) else [])
+    web = ([REDIS_UNIT] if redis else []) + ([] if args.no_web else [WEB_UNIT] + (
+        [WORKER_UNIT] if args.worker or is_installed(WORKER_UNIT) else []))
     names = web + [u for t in tasks for u in (t + ".service", t + ".timer")]
     if not names:
         die("nothing selected (use the web unit, --timers or --timer NAME)")
@@ -310,10 +331,12 @@ def main() -> int:
             sudo("install", "-m", "0644", staged, str(target))
         finally:
             os.unlink(staged)
+    if redis:
+        Path(values["REDIS_DIR"]).mkdir(mode=0o700, parents=True, exist_ok=True)
     sudo("systemctl", "daemon-reload")
     print("\ninstalled: " + ", ".join(item["unit"] for item in changed))
     print("Not restarted; timers keep their enabled/disabled state.")
-    restart = [u for u in (WEB_UNIT, WORKER_UNIT) if any(item["unit"] == u for item in changed)]
+    restart = [u for u in (REDIS_UNIT, WEB_UNIT, WORKER_UNIT) if any(item["unit"] == u for item in changed)]
     if restart:
         print("When no job is running:  sudo systemctl restart " + " ".join(restart))
     if backups:

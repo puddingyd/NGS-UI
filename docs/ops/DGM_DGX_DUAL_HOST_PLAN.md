@@ -662,7 +662,7 @@ DGX 沒有網路：GeneBe 只查本機、EMR／GC 紀錄停用；LitVar2、ClinV
 
 **步驟 G：兩台同時服務（使用者執行）**
 
-前提：步驟 F 的 F-1～F-3 已做（DGX 已裝 ngs-ui 與 ngs-ui-worker）。
+前提：步驟 F 的 F-1、F-2 已做。F-3 由下面的 G-2d 取代（多裝 ngs-ui-redis）。
 
 順序：**DGM 一定要先重啟**。舊版（v10.101）的 DGM 讀到新格式的 `active_host.json` 會以為被接手而自行暫停服務。DGX 的 ngs-ui 若正在跑（例如步驟 F 留著），先在 DGX `sudo systemctl stop ngs-ui ngs-ui-worker`。
 
@@ -674,21 +674,61 @@ sudo systemctl restart ngs-ui ngs-ui-worker
 python3 scripts/active_host.py
 ```
 
-G-2 DGX 的 host 檔加一行（沒有網路）：
+G-2 DGX 的工具與 Redis（2026-12-04 檢查結果：DGX 的 `bcftools`、`tabix`、`bgzip` 是 `~/bin` 裡呼叫容器的小腳本，systemd 的預設 PATH 找不到；沒有 `samtools`、沒有 Redis；Java 17 在 `/opt/java`；DGX 連不到 DGM 的 Redis。做法：DGX 的 PATH 加上 `~/bin`、Nextflow、Java，`samtools` 也做成容器小腳本，Redis 以容器跑在 DGX 本機 127.0.0.1）：
+
+G-2a DGM 下載 Redis 容器（DGM 有網路；放在 `NGS_UI_HOME`，不放在會被 `sync --push` 同步刪除的 reference 目錄）：
 
 ```bash
-grep -q '^NGS_UI_OFFLINE=' /datalake_Intermediate/pipeline/NGS_UI/hosts/dgx.env || echo 'NGS_UI_OFFLINE=1' >> /datalake_Intermediate/pipeline/NGS_UI/hosts/dgx.env
-grep -E '^NGS_UI_(HOST|OFFLINE|TERTIARY_PROFILE)=' /datalake_Intermediate/pipeline/NGS_UI/hosts/dgx.env
+mkdir -p /datalake_Intermediate/pipeline/NGS_UI/containers
+apptainer pull /datalake_Intermediate/pipeline/NGS_UI/containers/redis_7.4.sif docker://redis:7.4-alpine
 ```
 
-G-3 DGX 啟動：
+G-2b DGX 建 `samtools` 小腳本並確認四個工具在乾淨環境可用：
 
 ```bash
+cat > /home/n102968/bin/samtools <<'SAMTOOLS_EOF'
+#!/bin/bash
+exec apptainer exec --bind /datalake_Raw,/datalake_Intermediate,/home,/raid "/datalake_Intermediate/pipeline/nextflow_containers/samtools_1.23.1.sif" samtools "$@"
+SAMTOOLS_EOF
+chmod 755 /home/n102968/bin/samtools
+```
+
+```bash
+env -i HOME=/home/n102968 PATH=/home/n102968/bin:/opt/nextflow:/opt/java/jdk-17.0.17+10/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin bash -c 'for t in bcftools tabix samtools nextflow java apptainer; do printf "%-10s %s\n" $t "$(command -v $t || echo MISSING)"; done; samtools --version | head -1; apptainer exec /datalake_Intermediate/pipeline/NGS_UI/containers/redis_7.4.sif redis-server --version'
+```
+
+G-2c **只在 DGX 已有 `hosts/dgx.env` 時做**（之前做過 F-3）：加上沒有網路、PATH、Java、Redis 的設定（已有同名設定的行不會重複加）。還沒有這個檔時跳過，G-2d 會從 `deploy/hosts/dgx.env.example` 建立，已含這些設定。先看有沒有：`ls -l /datalake_Intermediate/pipeline/NGS_UI/hosts/dgx.env`
+
+```bash
+F=/datalake_Intermediate/pipeline/NGS_UI/hosts/dgx.env
+add() { grep -q "^${1%%=*}=" "$F" || echo "$1" >> "$F"; }
+add 'NGS_UI_OFFLINE=1'
+add 'PATH=/home/n102968/bin:/opt/nextflow:/opt/java/jdk-17.0.17+10/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+add 'JAVA_BIN=/opt/java/jdk-17.0.17+10/bin/java'
+add 'NGS_UI_REDIS_SIF=/datalake_Intermediate/pipeline/NGS_UI/containers/redis_7.4.sif'
+add 'NGS_UI_REDIS_DIR=/raid/DGM/ngs_ui_redis'
+grep -E '^(NGS_UI_HOST|NGS_UI_OFFLINE|NGS_UI_TERTIARY_PROFILE|PATH|JAVA_BIN|NGS_UI_REDIS_SIF|NGS_UI_REDIS_DIR)=' "$F"
+```
+
+G-2d DGX 安裝服務（取代 F-3；先預覽，再安裝；ngs-ui、ngs-ui-worker、ngs-ui-redis 三個，不設開機啟動）：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI
+python3 scripts/install_ngs_ui_service.py --host dgx --worker --redis
+python3 scripts/install_ngs_ui_service.py --host dgx --worker --redis --install
+```
+
+G-3 DGX 啟動（先 Redis，再 web 與 worker）：
+
+```bash
+sudo systemctl start ngs-ui-redis
+sleep 2; /datalake_Intermediate/pipeline/NGS_UI/venv/bin/python -c "import redis; print('redis', redis.Redis.from_url('redis://127.0.0.1:6379/0').ping())"
 sudo systemctl restart ngs-ui ngs-ui-worker
 cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI && python3 scripts/active_host.py
+systemctl is-active ngs-ui-redis ngs-ui ngs-ui-worker
 ```
 
-應列出 dgm 與 dgx 兩台都「服務中」、版本相同。兩台網頁都能開；右上角「設定」看得到兩台的狀態。
+應看到 `redis True`、dgm 與 dgx 兩台都「服務中」、版本相同，三個服務都是 active。兩台網頁都能開；右上角「設定」看得到兩台的狀態，「檢查」dgx 那列。DGX 網頁登錄一個有 HPO 的測試個案，Exomiser／LIRICAL 應會在 DGX 執行完成（`journalctl -u ngs-ui-worker --since "30 min ago" | tail`）。
 
 G-4 比對兩台的三級結果：選一個已在 DGM 跑過的小 WES 個案，在 DGX 網頁送三級（輸出 ID 換一個，例如加 `-dgxtest`），跑完後：
 

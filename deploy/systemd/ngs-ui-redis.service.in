@@ -1,0 +1,20 @@
+# Rendered by scripts/install_ngs_ui_service.py --redis; edit the template, not
+# the installed copy.  For a host without a system Redis (DGX, no internet):
+# Redis from a container image, listening only on 127.0.0.1, for the
+# Exomiser/LIRICAL queue of this host's ngs-ui and ngs-ui-worker.
+# Values come from @ENV_FILE@ (NGS_UI_REDIS_SIF, NGS_UI_REDIS_DIR).
+[Unit]
+Description=NGS-UI local Redis in a container (@HOST@)
+After=network.target local-fs.target
+Before=ngs-ui.service ngs-ui-worker.service
+RequiresMountsFor=@REDIS_DIR@
+
+[Service]
+Type=simple
+User=@USER@
+UMask=0077
+ExecStart=@APPTAINER@ exec --containall --bind @REDIS_DIR@:/data @REDIS_SIF@ redis-server --bind 127.0.0.1 --port 6379 --protected-mode yes --dir /data --save 60 1 --appendonly no
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
