@@ -793,6 +793,8 @@ journalctl -u ngs-ui-reference-sync -n 30 --no-pager
 
 應看到 `COPY: … → …` 與 `Done.`（剛手動同步過，變動應很少）；DGX 有工作在跑時是 `Skipped: …` 並列出工作。
 
+結果（2026-12-04 DGM）：手動同步時母本已無檔案差異（只更新 GeneBe API 快取快照）；排程安裝並啟用，下次 2026-12-05 05:30（台北）；手動啟動 service 一次為 `COPY … Done.`、0 個檔案。安裝時 ngs-ui-worker.service 一併更新（只多 `After=ngs-ui-redis.service`，DGM 不影響）。G-5 完成。
+
 ## 1. 現況盤點（從 repo 與說明文件找到的路徑）
 
 ### 1.1 兩台主機的路徑對照
