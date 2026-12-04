@@ -730,7 +730,7 @@ systemctl is-active ngs-ui-redis ngs-ui ngs-ui-worker
 
 應看到 `redis True`、dgm 與 dgx 兩台都「服務中」、版本相同，三個服務都是 active。兩台網頁都能開；右上角「設定」看得到兩台的狀態，「檢查」dgx 那列。DGX 網頁登錄一個有 HPO 的測試個案，Exomiser／LIRICAL 應會在 DGX 執行完成（`journalctl -u ngs-ui-worker --since "30 min ago" | tail`）。
 
-（2026-12-04 補）第一次在 DGX 跑 Exomiser 失敗：共用的 `exomiser-cli-14.1.0/application.properties` 寫著 `exomiser.data-directory=/home/n102968/NGS_UI/biotools/exomiser-cli-14.1.0/data`（DGM 舊位置），DGX 沒有這個路徑。v10.103 起執行 Exomiser 時以 `-Dexomiser.data-directory=<這台的 exomiser-cli-14.1.0/data>` 覆寫設定檔（`config.EXOMISER_DATA_DIR`，env `EXOMISER_DATA_DIR` 可另指），不必改設定檔。兩台 `git pull` 後重新啟動 worker（`sudo systemctl restart ngs-ui-worker`），在 DGX 網頁打開該個案按「▶ 開始分析」重跑。
+（2026-12-04 補）第一次在 DGX 跑 Exomiser 失敗：共用的 `exomiser-cli-14.1.0/application.properties` 寫著 `exomiser.data-directory=/home/n102968/NGS_UI/biotools/exomiser-cli-14.1.0/data`（DGM 舊位置），DGX 沒有這個路徑。v10.103 起執行 Exomiser 時以 `-Dexomiser.data-directory=<這台的 exomiser-cli-14.1.0/data>` 覆寫設定檔（`config.EXOMISER_DATA_DIR`，env `EXOMISER_DATA_DIR` 可另指），不必改設定檔。兩台 `git pull` 後重新啟動 worker（`sudo systemctl restart ngs-ui-worker`），在 DGX 網頁打開該個案按「▶ 開始分析」重跑。使用者回報（2026-12-04）：更新後 DGX 上 Exomiser 與 LIRICAL 都跑完，G-3 完成。
 
 G-4 比對兩台的三級結果：選一個已在 DGM 跑過的小 WES 個案，在 DGX 網頁送三級（輸出 ID 換一個，例如加 `-dgxtest`），跑完後：
 
