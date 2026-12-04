@@ -745,6 +745,10 @@ done
 
 兩欄相同表示結果一致；不同時把兩份前幾行差異（`diff <(sort $a) <(sort $b) | head -20`）貼回。比對完在三級分析清單刪除 `-dgxtest` 個案。
 
+**G-4 結果（2026-12-04，23WE0079，Research-only、不含 PGx）**：DGX 輸出 ID 自動加上 caller 後綴成 `23WE0079-nckuh-dgxtest-nckuh`。三個 pipeline 檔（`03_acmg` SNV、`04_mito`、`06_cnv_sv` CNV）排序後 md5 與 DGM 結果完全相同。DGX 全程 27 分 14 秒：Nextflow 413 秒（第一次在 DGX 跑、沒有快取；VEP 6.4 分、AnnotSV SV 4.2 分並行，Pangolin 全部命中快取 0.1 分）、後處理 1,208 秒、發布 12 秒。後處理分步（秒；括號為第 0.6.1 節 DGM 23WE0053 的 datalake／本機）：clinvar-latest 85（163／2）、genebe 347（476／3）、spliceai 104（245／31）、giab 17、inhouse-af 47、mane 2、litvar2 172（251／3）、gpn-prefetch 238（411／364）、acmg-engine 185（327／127）。慢的仍是讀 datalake 母本 SQLite／tabix 的步驟（clinvar-latest、genebe、spliceai、litvar2 合計約 700 秒，DGM 本機約 40 秒）；gpn-prefetch 反而比 DGM 本機快。把 reference 複製到 `/raid` 後，預估後處理約 9–10 分鐘、全程約 17 分鐘。
+
+注意：DGX 讀的是 datalake 母本，母本只在 DGM 執行 `ngs_ui_reference.py sync --push` 時更新；DGM 每週更新的 ClinVar latest、每月 LitVar2、GeneBe API 快取都在 DGM 本機，DGX 看到的可能較舊，且 DGX 離線不查 GeneBe live API。所以兩台的 08 後處理註解（review TSV、In-house ACMG）可能不同，pipeline 檔一致不代表這部分也一致。
+
 ## 1. 現況盤點（從 repo 與說明文件找到的路徑）
 
 ### 1.1 兩台主機的路徑對照
