@@ -13569,6 +13569,7 @@ function _secondaryRenderResult(result) {
     meta.textContent = `${result.samplesheet_path || ""} → ${result.dgx_output_dir || ""}${warn}`;
   }
   if (command) command.textContent = result.command || "";
+  _secondaryRenderLaunchButton(result);
   if (qc) {
     qc.hidden = !result.qc_report_path;
     qc.textContent = result.qc_report_path
@@ -13576,6 +13577,103 @@ function _secondaryRenderResult(result) {
       : "";
   }
   if (attach) attach.textContent = `tmux attach -t ${result.tmux_session || ""}`;
+}
+
+// DGX: start the prepared batch in tmux on this host and show its output.
+function _secondaryRenderLaunchButton(result) {
+  const btn = document.getElementById("secondary-launch-btn");
+  const note = document.getElementById("secondary-launch-note");
+  _SECONDARY_STATE.lastResult = result || null;
+  if (btn) {
+    btn.hidden = !result?.can_launch;
+    btn.disabled = false;
+    btn.textContent = "在這台啟動";
+  }
+  if (note) {
+    note.hidden = !result || !!result.can_launch;
+    note.textContent = result && !result.can_launch
+      ? `這台不能直接啟動：${result.reason || ""}請複製下方指令到 DGX 終端機貼上。`
+      : "";
+  }
+  _secondaryStopLaunchPoll();
+  const panel = document.getElementById("secondary-launch-panel");
+  if (panel) panel.hidden = true;
+}
+
+async function _secondaryLaunch() {
+  const result = _SECONDARY_STATE.lastResult;
+  if (!result?.batch_name) return;
+  if (!confirm(`在這台主機啟動二級分析 ${result.batch_name}（${result.seq_type}）？`)) return;
+  const btn = document.getElementById("secondary-launch-btn");
+  if (btn) { btn.disabled = true; btn.textContent = "啟動中…"; }
+  try {
+    await apiFetch("/secondary/launch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ batch_name: result.batch_name, seq_type: result.seq_type }),
+    });
+    if (btn) btn.textContent = "已啟動";
+    _SECONDARY_STATE.launchedBatch = result.batch_name;
+    await _secondaryRefreshLaunchLog();
+    _secondaryStartLaunchPoll();
+  } catch (e) {
+    alert("啟動失敗：" + (e?.message || e));
+    if (btn) { btn.disabled = false; btn.textContent = "在這台啟動"; }
+  }
+}
+
+async function _secondaryRefreshLaunchLog() {
+  const batch = _SECONDARY_STATE.launchedBatch;
+  const panel = document.getElementById("secondary-launch-panel");
+  const meta = document.getElementById("secondary-launch-meta");
+  const logEl = document.getElementById("secondary-launch-log");
+  if (!batch || !panel) return;
+  let info;
+  try {
+    info = await apiFetch(`/secondary/launches/${encodeURIComponent(batch)}/log`);
+  } catch (e) {
+    if (meta) meta.textContent = `讀取失敗：${e?.message || e}`;
+    panel.hidden = false;
+    return;
+  }
+  if (_SECONDARY_STATE.launchedBatch !== batch) return;   // switched batches meanwhile
+  panel.hidden = false;
+  const state = info.finished === "done" ? "已完成"
+    : info.finished === "failed" ? "失敗"
+    : info.session_open === false ? "tmux 已關閉"
+    : "執行中";
+  if (meta) {
+    meta.textContent = `${batch} · ${state} · tmux session ${info.session}（DGX 終端機：tmux attach -t ${info.session}）`;
+  }
+  if (logEl) {
+    const atBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 4;
+    logEl.textContent = info.log || "（尚無輸出）";
+    if (atBottom) logEl.scrollTop = logEl.scrollHeight;
+  }
+  if (info.finished || info.session_open === false) _secondaryStopLaunchPoll();
+}
+
+// Refresh once; keep polling while the batch is still running.
+async function _secondaryResumeLaunchLog() {
+  if (!_SECONDARY_STATE.launchedBatch) return;
+  _secondaryStopLaunchPoll();
+  await _secondaryRefreshLaunchLog();
+  const meta = document.getElementById("secondary-launch-meta");
+  if (meta && /· 執行中 ·/.test(meta.textContent)) _secondaryStartLaunchPoll();
+}
+
+function _secondaryStartLaunchPoll() {
+  _secondaryStopLaunchPoll();
+  _SECONDARY_STATE.launchTimer = setInterval(() => {
+    const modal = document.getElementById("secondary-modal");
+    if (!modal || modal.classList.contains("hidden")) { _secondaryStopLaunchPoll(); return; }
+    _secondaryRefreshLaunchLog();
+  }, 5000);
+}
+
+function _secondaryStopLaunchPoll() {
+  if (_SECONDARY_STATE.launchTimer) clearInterval(_SECONDARY_STATE.launchTimer);
+  _SECONDARY_STATE.launchTimer = null;
 }
 
 async function _secondaryWriteClipboard(text) {
@@ -13677,6 +13775,7 @@ function setupSecondaryButton() {
   if (!btn) return;
   btn.addEventListener("click", async () => {
     showModal("secondary-modal");
+    _secondaryResumeLaunchLog();
     await loadSecondaryFastqList();
   });
   _secondaryWireCombobox("wes");
@@ -13692,6 +13791,8 @@ function setupSecondaryButton() {
   document.getElementById("secondary-add-folder-btn")?.addEventListener("click", _secondaryAddFolderToBatch);
   document.getElementById("secondary-create-btn")?.addEventListener("click", _secondaryCreateSamplesheet);
   document.getElementById("secondary-copy-command")?.addEventListener("click", _secondaryCopyCommand);
+  document.getElementById("secondary-launch-btn")?.addEventListener("click", _secondaryLaunch);
+  document.getElementById("secondary-launch-refresh")?.addEventListener("click", _secondaryResumeLaunchLog);
   document.getElementById("secondary-copy-clean-command")?.addEventListener("click", _secondaryCopyCleanupCommand);
 }
 

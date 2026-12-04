@@ -372,6 +372,12 @@ SECONDARY_DGX_ENV_SCRIPT = os.environ.get(
     "NGS_UI_SECONDARY_DGX_ENV_SCRIPT",
     "/datalake_Intermediate/pipeline/pipeline_code/NGS2ndAnalysis_env.sh",
 )
+# Start NGS-UI secondary batches from this host's web page (tmux on this
+# host).  auto: only where the DGX work root, the environment script and
+# tmux exist (DGX); 0 never; 1 always (still needs tmux).
+SECONDARY_LAUNCH = (os.environ.get("NGS_UI_SECONDARY_LAUNCH") or "auto").strip().lower()
+# Web-launched batches: launch.json, the runner, the guard and tmux.log.
+SECONDARY_JOBS_DIR = DATA_ROOT / "jobs" / "secondary"
 # Cached WES/WGS FASTQ discovery results. Production refreshes this
 # every day at 02:00 Asia/Taipei via
 # deploy/systemd/ngs-ui-file-index-update.timer; manual refresh,

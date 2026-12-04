@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import re
 import shlex
+import shutil
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -20,6 +22,8 @@ from ..config import (
     SECONDARY_DGX_WORK_ROOT,
     SECONDARY_FASTQ_INDEX_PATH,
     SECONDARY_FASTQ_INDEX_TTL_HOURS,
+    SECONDARY_JOBS_DIR,
+    SECONDARY_LAUNCH,
     SECONDARY_OUTPUT_ROOT,
     SECONDARY_SAMPLESHEET_STAGING_ROOT,
     SECONDARY_WES_FASTQ_ROOTS,
@@ -402,8 +406,8 @@ def _normalize_sample(payload: dict, seq_type: str) -> dict:
     }
 
 
-def _launch_command(batch_name: str, seq_type: str) -> str:
-    session = f"ngs2_{batch_name}"
+def _runner_script(batch_name: str, seq_type: str) -> str:
+    """The Bash runner for one batch (Nextflow, then WES QC); no tmux."""
     seq = (seq_type or "").strip().upper()
     profile = "dgx" if seq == "WES" else "dgx_single"
     run_gcnv = " \\\n    --run_gcnv true" if seq == "WES" else ""
@@ -412,16 +416,6 @@ def _launch_command(batch_name: str, seq_type: str) -> str:
         " \\\n    --run_expansionhunter"
         " \\\n    --run_automap"
     )
-    script_path = f"/tmp/{session}.sh"
-    guard_path = f"/tmp/{session}.guard.py"
-    guard_source = Path(nextflow_work.__file__).read_text(encoding="utf-8")
-    guarded_run = shlex.join([
-        'python3', guard_path, 'run-one', str(SECONDARY_DGX_WORK_ROOT),
-        batch_name, 'bash', script_path,
-    ])
-    # The interactive pane is outside the lease: finishing the pipeline/QC
-    # releases protection even when the operator leaves tmux open.
-    pane_command = guarded_run + '; exec bash -i'
     staged_sheet = SECONDARY_DGX_SAMPLESHEET_STAGING_ROOT / batch_name / "samplesheet.csv"
     qc_preflight = ""
     qc_run = ""
@@ -446,11 +440,7 @@ python3 "${QC_SCRIPT}" --out-dir "${OUT_DIR}" --samplesheet "${OUT_DIR}/samplesh
 echo "[NGS2] QC report: ${OUT_DIR}/pipeline_info/report_summary.csv (review each sample's PASS/FAIL)"
 '''
         completion = "Nextflow and QC report completed. Check the CSV for sample QC results."
-    return f"""cat > "{guard_path}" <<'NGS2_GUARD_EOF'
-{guard_source}
-NGS2_GUARD_EOF
-cat > "{script_path}" <<'NGS2_EOF'
-set -euo pipefail
+    return f"""set -euo pipefail
 BATCH_NAME="{batch_name}"
 OUT_DIR="{SECONDARY_DGX_OUTPUT_ROOT}/${{BATCH_NAME}}"
 LAUNCH_DIR="{SECONDARY_DGX_LAUNCH_ROOT}/${{BATCH_NAME}}"
@@ -499,10 +489,173 @@ nextflow -c "${{PIPELINE_CONFIG}}" run "${{PIPELINE_CODE}}/main.nf" \\
     --out_dir "${{OUT_DIR}}"{extended_analysis} \\
     -w "${{WORK_DIR}}" \\
     -resume{qc_run}
-NGS2_EOF
+"""
+
+
+def _launch_command(batch_name: str, seq_type: str) -> str:
+    session = f"ngs2_{batch_name}"
+    script_path = f"/tmp/{session}.sh"
+    guard_path = f"/tmp/{session}.guard.py"
+    guard_source = Path(nextflow_work.__file__).read_text(encoding="utf-8")
+    guarded_run = shlex.join([
+        'python3', guard_path, 'run-one', str(SECONDARY_DGX_WORK_ROOT),
+        batch_name, 'bash', script_path,
+    ])
+    # The interactive pane is outside the lease: finishing the pipeline/QC
+    # releases protection even when the operator leaves tmux open.
+    pane_command = guarded_run + '; exec bash -i'
+    return f"""cat > "{guard_path}" <<'NGS2_GUARD_EOF'
+{guard_source}
+NGS2_GUARD_EOF
+cat > "{script_path}" <<'NGS2_EOF'
+{_runner_script(batch_name, seq_type)}NGS2_EOF
 tmux new-session -d -s "{session}" {shlex.quote(pane_command)}
 tmux attach -t "{session}"
 """
+
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_LOG_TAIL_BYTES = 64 * 1024
+
+
+def _session(batch_name: str) -> str:
+    return f"ngs2_{batch_name}"
+
+
+def launch_status() -> dict:
+    """Whether this host's web page can start a batch itself (tmux here).
+
+    auto: only where the DGX work root, its environment script and tmux all
+    exist, i.e. on DGX.  Other hosts keep the copy-and-paste command.
+    """
+    mode = SECONDARY_LAUNCH
+    if mode in {"0", "false", "no", "off"}:
+        return {"can_launch": False, "reason": "這台設定為不從網頁啟動二級（NGS_UI_SECONDARY_LAUNCH=0）。"}
+    if not shutil.which("tmux"):
+        return {"can_launch": False, "reason": "這台沒有 tmux。"}
+    if mode not in {"1", "true", "yes", "on"}:
+        if not SECONDARY_DGX_WORK_ROOT.is_dir():
+            return {"can_launch": False,
+                    "reason": f"這台看不到二級工作目錄 {SECONDARY_DGX_WORK_ROOT}，請複製指令到 DGX 執行。"}
+        if not Path(SECONDARY_DGX_ENV_SCRIPT).is_file():
+            return {"can_launch": False, "reason": f"這台沒有二級環境檔 {SECONDARY_DGX_ENV_SCRIPT}。"}
+    return {"can_launch": True, "reason": ""}
+
+
+def _tmux_alive(session: str) -> bool:
+    try:
+        return subprocess.run(["tmux", "has-session", "-t", f"={session}"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+class LaunchConflict(RuntimeError):
+    """Another batch is running, or this batch's tmux session exists."""
+
+
+def launch(batch_name: str, seq_type: str, *, user: str = "") -> dict:
+    """Start a prepared batch in a tmux session on this host.
+
+    Same runner and one-batch guard as the copy-and-paste command; the
+    files live in data/jobs/secondary/{batch}/ and the pane output is also
+    written to tmux.log there, so the web page can show it.
+    """
+    status = launch_status()
+    if not status["can_launch"]:
+        raise ValueError(status["reason"])
+    batch = _validate_sample_id((batch_name or "").strip())
+    seq = (seq_type or "").strip().upper()
+    if seq not in {"WES", "WGS"}:
+        raise ValueError("seq_type must be WES or WGS")
+    sheet = SECONDARY_DGX_SAMPLESHEET_STAGING_ROOT / batch / "samplesheet.csv"
+    if not sheet.is_file():
+        raise FileNotFoundError(f"找不到這批的 samplesheet：{sheet}；請先建立 sample sheet。")
+    running = nextflow_work.running_owner(SECONDARY_DGX_WORK_ROOT)
+    if running:
+        raise LaunchConflict(f"已有二級批次執行中：{running}；等它結束後再啟動這一批。")
+    session = _session(batch)
+    if _tmux_alive(session):
+        raise LaunchConflict(f"tmux session {session} 已存在；這批可能還在執行，或上次結束後 tmux 視窗還開著"
+                             f"（在終端機 tmux attach -t {session} 查看，輸入 exit 關閉後再啟動）。")
+
+    job_dir = SECONDARY_JOBS_DIR / batch
+    job_dir.mkdir(parents=True, exist_ok=True)
+    guard = job_dir / "guard.py"
+    runner = job_dir / "run.sh"
+    starter = job_dir / "launch.sh"
+    log = job_dir / "tmux.log"
+    guard.write_text(Path(nextflow_work.__file__).read_text(encoding="utf-8"), encoding="utf-8")
+    runner.write_text(_runner_script(batch, seq), encoding="utf-8")
+    guarded_run = shlex.join(["python3", str(guard), "run-one", str(SECONDARY_DGX_WORK_ROOT),
+                              batch, "bash", str(runner)])
+    # A tmux server started from an SSH login keeps that login's
+    # environment; set this service's PATH/HOME explicitly so the batch runs
+    # the same tools either way.  tee keeps the pane output for the web page.
+    env_lines = "".join(
+        f"export {key}={shlex.quote(os.environ[key])}\n"
+        for key in ("PATH", "HOME", "USER", "LANG") if os.environ.get(key))
+    starter.write_text(
+        "#!/bin/bash\n" + env_lines
+        + f"echo \"[NGS2] {batch}：由 NGS-UI 網頁啟動（{user or '?'}，$(date '+%F %T')）\" | tee -a {shlex.quote(str(log))}\n"
+        + f"{guarded_run} 2>&1 | tee -a {shlex.quote(str(log))}\n"
+        + "exec bash -i\n", encoding="utf-8")
+    info = {
+        "batch_name": batch, "seq_type": seq, "session": session,
+        "host": _host(), "machine": os.uname().nodename.split(".")[0],
+        "user": user, "launched_at": _now(),
+        "samplesheet": str(sheet), "output_dir": str(SECONDARY_DGX_OUTPUT_ROOT / batch),
+    }
+    tmp = job_dir / ".launch.json.tmp"
+    tmp.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, job_dir / "launch.json")
+    try:
+        subprocess.run(["tmux", "new-session", "-d", "-s", session, f"bash {shlex.quote(str(starter))}"],
+                       check=True, capture_output=True, text=True, timeout=30)
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(f"tmux 啟動失敗：{(exc.stderr or exc.stdout or '').strip()}") from exc
+    return {**info, "attach": f"tmux attach -t {session}"}
+
+
+def _host() -> str:
+    try:
+        from .. import config
+        return config.HOST_ROLE
+    except Exception:  # noqa: BLE001 - only a label
+        return ""
+
+
+def launch_log(batch_name: str) -> dict:
+    """launch.json, whether the tmux session is open, and the log tail."""
+    batch = _validate_sample_id((batch_name or "").strip())
+    job_dir = SECONDARY_JOBS_DIR / batch
+    try:
+        info = json.loads((job_dir / "launch.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise FileNotFoundError(f"沒有從網頁啟動過 {batch}")
+    text = ""
+    try:
+        with (job_dir / "tmux.log").open("rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - _LOG_TAIL_BYTES))
+            text = f.read().decode("utf-8", "replace")
+            if size > _LOG_TAIL_BYTES:
+                text = text.split("\n", 1)[-1]
+    except OSError:
+        pass
+    text = _ANSI_RE.sub("", text)
+    text = "\n".join(line.rsplit("\r", 1)[-1] for line in text.split("\n"))
+    here = info.get("host") == _host()
+    alive = _tmux_alive(info.get("session") or _session(batch)) if here else None
+    finished = None
+    for line in reversed(text.splitlines()):
+        if line.startswith("[NGS2] DONE"):
+            finished = "done"; break
+        if line.startswith("[NGS2] FAILED") or line.startswith("[NGS2] 未啟動"):
+            finished = "failed"; break
+    return {**info, "this_host": here, "session_open": alive, "finished": finished, "log": text}
 
 
 def cleanup_nf_work_command() -> dict:
@@ -579,6 +732,7 @@ def create_samplesheet(seq_type: str, samples: list[dict], batch_name: str = "")
         "dgx_output_dir": dgx_output_dir,
         "dgx_staged_samplesheet_path": str(SECONDARY_DGX_SAMPLESHEET_STAGING_ROOT / batch / "samplesheet.csv"),
         "tmux_session": f"ngs2_{batch}",
+        **launch_status(),
         "qc_report_path": f"{dgx_output_dir}/pipeline_info/report_summary.csv" if seq == "WES" else None,
         "command": _launch_command(batch, seq),
         "warnings": warnings,

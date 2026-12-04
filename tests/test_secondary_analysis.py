@@ -304,3 +304,97 @@ def test_generated_secondary_launch_holds_lease_until_runner_finishes(monkeypatc
         proc.communicate("done\n", timeout=10)
     handle = nextflow_work.open_lock(nextflow_work._lock_path(tmp_path / "work", "BATCH"), blocking=False)
     handle.close()
+
+
+def _launch_env(monkeypatch, tmp_path, runner: str):
+    """A DGX-like host: work root, env script, staged samplesheet; isolated tmux."""
+    work = tmp_path / "work"
+    work.mkdir()
+    env_script = tmp_path / "env.sh"
+    env_script.write_text("")
+    monkeypatch.setattr(secondary, "SECONDARY_DGX_WORK_ROOT", work)
+    monkeypatch.setattr(secondary, "SECONDARY_DGX_ENV_SCRIPT", str(env_script))
+    monkeypatch.setattr(secondary, "SECONDARY_DGX_SAMPLESHEET_STAGING_ROOT", tmp_path / "staging")
+    monkeypatch.setattr(secondary, "SECONDARY_DGX_OUTPUT_ROOT", tmp_path / "output")
+    monkeypatch.setattr(secondary, "SECONDARY_JOBS_DIR", tmp_path / "jobs")
+    monkeypatch.setattr(secondary, "SECONDARY_LAUNCH", "auto")
+    monkeypatch.setattr(secondary, "_runner_script", lambda batch, seq: runner)
+    # Own tmux server, so the test never touches the user's sessions.
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+    monkeypatch.delenv("TMUX", raising=False)
+    _touch(tmp_path / "staging" / "B1" / "samplesheet.csv")
+    return work
+
+
+def _wait_for(predicate, timeout=15.0):
+    import time
+    end = time.time() + timeout
+    while time.time() < end:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.2)
+    return predicate()
+
+
+def test_launch_status_needs_the_dgx_work_root(monkeypatch, tmp_path):
+    monkeypatch.setattr(secondary, "SECONDARY_LAUNCH", "auto")
+    monkeypatch.setattr(secondary, "SECONDARY_DGX_WORK_ROOT", tmp_path / "missing")
+    status = secondary.launch_status()
+    assert status["can_launch"] is False and "工作目錄" in status["reason"]
+    monkeypatch.setattr(secondary, "SECONDARY_LAUNCH", "0")
+    assert secondary.launch_status()["can_launch"] is False
+    with pytest.raises(ValueError):
+        secondary.launch("B1", "WES")
+
+
+@pytest.mark.skipif(not __import__("shutil").which("tmux"), reason="tmux not installed")
+def test_launch_runs_the_batch_in_tmux_and_shows_its_log(monkeypatch, tmp_path):
+    work = _launch_env(monkeypatch, tmp_path,
+                       "set -euo pipefail\necho running-batch\necho '[NGS2] DONE: test'\n")
+    assert secondary.launch_status()["can_launch"] is True
+    try:
+        info = secondary.launch("B1", "wes", user="tester")
+        assert info["session"] == "ngs2_B1" and info["seq_type"] == "WES"
+        log = _wait_for(lambda: (r := secondary.launch_log("B1"))["finished"] and r)
+        assert log["finished"] == "done"
+        assert "running-batch" in log["log"] and "由 NGS-UI 網頁啟動（tester" in log["log"]
+        # The pane stays open (exec bash -i) like the copy-and-paste command.
+        assert log["session_open"] is True
+        with pytest.raises(secondary.LaunchConflict, match="已存在"):
+            secondary.launch("B1", "WES")
+        # The one-batch guard was released when the runner finished.
+        assert secondary.nextflow_work.running_owner(work) is None
+    finally:
+        subprocess.run(["tmux", "kill-server"], capture_output=True)
+
+
+@pytest.mark.skipif(not __import__("shutil").which("tmux"), reason="tmux not installed")
+def test_launch_refuses_while_another_batch_runs(monkeypatch, tmp_path):
+    work = _launch_env(monkeypatch, tmp_path, "echo x\n")
+    handle = secondary.nextflow_work.acquire_running(work, "OTHER")
+    try:
+        with pytest.raises(secondary.LaunchConflict, match="OTHER"):
+            secondary.launch("B1", "WES")
+        assert not (tmp_path / "jobs" / "B1" / "launch.json").exists()
+    finally:
+        handle.close()
+    with pytest.raises(FileNotFoundError):
+        secondary.launch("B2", "WES")       # no samplesheet
+    with pytest.raises(FileNotFoundError):
+        secondary.launch_log("B2")
+
+
+def test_samplesheet_reports_whether_this_host_can_launch(monkeypatch, tmp_path):
+    fastq = tmp_path / "fastq"
+    f1 = _touch(fastq / "S1_S1_R1_001.fastq.gz")
+    f2 = _touch(fastq / "S1_S1_R2_001.fastq.gz")
+    monkeypatch.setattr(secondary, "SECONDARY_WES_FASTQ_ROOTS", [fastq])
+    monkeypatch.setattr(secondary, "SECONDARY_SAMPLESHEET_STAGING_ROOT", tmp_path / "staging")
+    monkeypatch.setattr(secondary, "SECONDARY_OUTPUT_ROOT", tmp_path / "out")
+    monkeypatch.setattr(secondary, "SECONDARY_DGX_WORK_ROOT", tmp_path / "no-work")
+    monkeypatch.setattr(secondary, "SECONDARY_LAUNCH", "auto")
+    result = secondary.create_samplesheet("WES", [{"sample_id": "S1", "fastq_1": str(f1), "fastq_2": str(f2)}],
+                                          batch_name="B9")
+    assert result["can_launch"] is False and result["reason"]
+    assert "tmux attach" in result["command"]

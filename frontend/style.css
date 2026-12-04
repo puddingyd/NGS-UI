@@ -4225,6 +4225,16 @@ a.disease-needs-description-star:hover { background: #fff8c5; text-decoration: u
   max-height: 360px;
   white-space: pre-wrap;
 }
+.secondary-launch-note {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+.secondary-launch-panel {
+  margin-bottom: 10px;
+}
+.secondary-launch-panel .secondary-command {
+  max-height: 300px;
+}
 .secondary-tmux-help {
   margin-top: 8px;
   font-size: 12px;

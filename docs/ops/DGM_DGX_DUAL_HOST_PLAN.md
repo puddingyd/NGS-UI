@@ -658,7 +658,7 @@ DGX 沒有網路：GeneBe 只查本機、EMR／GC 紀錄停用；LitVar2、ClinV
 - DGX 的二級（Parabricks）與三級（Pangolin）都用 GPU，同時跑前先確認 GPU lock（`/raid/DGM/gpu_locks`）。
 - 第一次在 DGX 跑三級前，先用同一例比對兩台結果（步驟 G-4）。
 
-**之後再做**：在 DGX 網頁直接啟動二級（不必複製指令貼 tmux）、同一個案編輯的版本衝突提示。
+**之後再做**：~~在 DGX 網頁直接啟動二級~~（v10.105 完成，見 G-6）、同一個案編輯的版本衝突提示。
 
 **步驟 G：兩台同時服務（使用者執行）**
 
@@ -794,6 +794,32 @@ journalctl -u ngs-ui-reference-sync -n 30 --no-pager
 應看到 `COPY: … → …` 與 `Done.`（剛手動同步過，變動應很少）；DGX 有工作在跑時是 `Skipped: …` 並列出工作。
 
 結果（2026-12-04 DGM）：手動同步時母本已無檔案差異（只更新 GeneBe API 快取快照）；排程安裝並啟用，下次 2026-12-05 05:30（台北）；手動啟動 service 一次為 `COPY … Done.`、0 個檔案。安裝時 ngs-ui-worker.service 一併更新（只多 `After=ngs-ui-redis.service`，DGM 不影響）。G-5 完成。
+
+**G-6 DGX 網頁直接啟動二級（v10.105）**：在 DGX 網頁的「二級分析」建立 sample sheet 後，結果區多一個「在這台啟動」按鈕。按下後由 DGX 的 ngs-ui 服務在 DGX 本機開 tmux session `ngs2_{批次}`，執行內容與「複製指令貼上」完全相同（同一個 runner、同一把「一次一批」鎖；WES 一樣接著做 QC）。檔案放在 `data/jobs/secondary/{批次}/`（`launch.json`、`run.sh`、`guard.py`、`launch.sh`），畫面輸出另寫到同目錄 `tmux.log`，網頁的「執行狀態」每 5 秒更新一次，顯示執行中／已完成／失敗與最後一段輸出。仍可在 DGX 終端機 `tmux attach -t ngs2_{批次}` 看完整畫面，結束後 tmux 視窗不會自動關（與原本相同，`exit` 關閉）。已有一批在跑（不論網頁或貼指令啟動）、或同名 tmux session 還開著時拒絕啟動並說明原因。DGM 網頁看不到 `/raid/DGM/work`，所以不顯示按鈕，維持複製指令（設定 `NGS_UI_SECONDARY_LAUNCH=0` 可在 DGX 也關閉，`=1` 強制開啟）。tmux 由服務帳號（n102968）啟動、用預設 socket，所以 SSH 登入同帳號的 `tmux ls` 看得到；`launch.sh` 會帶入服務的 PATH（`hosts/dgx.env`），不受 tmux 伺服器原本環境影響。
+
+G-6a 兩台更新程式並重啟（DGM 先）：
+
+DGM：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI && git pull && sudo systemctl restart ngs-ui ngs-ui-worker
+```
+
+DGX：
+
+```bash
+sudo systemctl restart ngs-ui ngs-ui-worker
+```
+
+G-6b 在 DGX 確認服務找得到 tmux 與二級環境檔（應印出 `can_launch True`）：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI
+sudo systemctl show ngs-ui -p Environment -p EnvironmentFiles | head -3
+NGS_UI_HOST=dgx PYTHONPATH=backend /datalake_Intermediate/pipeline/NGS_UI/venv/bin/python -c "from app.services import secondary_analysis as s; r=s.launch_status(); print('can_launch', r['can_launch'], r['reason'])"
+```
+
+G-6c 測試：在 DGX 網頁（`http://10.11.33.75:8765`）的「二級分析」選一個小的 WES 樣本（可用 reanalysis 改名，例如 `-dgxtest`），建立 sample sheet → 按「在這台啟動」。看「執行狀態」是否出現 `由 NGS-UI 網頁啟動` 與 Nextflow 輸出；在 DGX 終端機 `tmux ls` 應看到 `ngs2_{批次}`。跑完確認輸出在 `/datalake_Intermediate/pipeline/nextflow_output/{批次}/`，之後 `tmux kill-session -t ngs2_{批次}` 關掉視窗。
 
 ## 1. 現況盤點（從 repo 與說明文件找到的路徑）
 

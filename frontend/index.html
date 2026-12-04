@@ -993,7 +993,18 @@
         <div class="secondary-result-head">
           <strong>DGX2 執行指令</strong>
           <span id="secondary-result-meta" class="muted"></span>
+          <button id="secondary-launch-btn" class="btn btn-primary dragen-toolbar-btn" type="button" hidden
+                  title="在這台主機的 tmux 直接執行這一批（與複製指令到終端機貼上相同）">在這台啟動</button>
           <button id="secondary-copy-command" class="btn btn-ghost dragen-toolbar-btn" type="button">複製</button>
+        </div>
+        <p id="secondary-launch-note" class="muted secondary-launch-note" hidden></p>
+        <div id="secondary-launch-panel" class="secondary-launch-panel" hidden>
+          <div class="secondary-result-head">
+            <strong>執行狀態</strong>
+            <span id="secondary-launch-meta" class="muted"></span>
+            <button id="secondary-launch-refresh" class="btn btn-ghost dragen-toolbar-btn" type="button">重新整理</button>
+          </div>
+          <pre id="secondary-launch-log" class="dragen-job-log secondary-command"></pre>
         </div>
         <pre id="secondary-command" class="dragen-job-log secondary-command"></pre>
         <p id="secondary-result-qc" class="muted" hidden></p>

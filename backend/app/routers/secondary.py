@@ -92,3 +92,41 @@ def post_samplesheet(payload: dict = Body(...)):
         raise HTTPException(400, str(e))
     except OSError as e:
         raise HTTPException(500, f"建立 samplesheet 失敗：{e}")
+
+
+@router.get("/launch-status")
+def get_launch_status():
+    """Whether this host's page can start a batch itself (DGX)."""
+    return secondary_analysis.launch_status()
+
+
+@router.post("/launch")
+def post_launch(payload: dict = Body(...), user=Depends(current_user)):
+    try:
+        return secondary_analysis.launch(
+            payload.get("batch_name") or "", payload.get("seq_type") or "",
+            user=_username(user))
+    except secondary_analysis.LaunchConflict as e:
+        raise HTTPException(409, str(e))
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except (OSError, RuntimeError) as e:
+        raise HTTPException(500, f"啟動二級分析失敗：{e}")
+
+
+@router.get("/launches/{batch_name}/log")
+def get_launch_log(batch_name: str):
+    try:
+        return secondary_analysis.launch_log(batch_name)
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+def _username(user) -> str:
+    if isinstance(user, dict):
+        return str(user.get("username") or "")
+    return str(getattr(user, "username", "") or "")
