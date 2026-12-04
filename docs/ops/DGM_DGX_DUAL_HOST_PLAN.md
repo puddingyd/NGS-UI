@@ -749,6 +749,50 @@ done
 
 注意：DGX 讀的是 datalake 母本，母本只在 DGM 執行 `ngs_ui_reference.py sync --push` 時更新；DGM 每週更新的 ClinVar latest、每月 LitVar2、GeneBe API 快取都在 DGM 本機，DGX 看到的可能較舊，且 DGX 離線不查 GeneBe live API。所以兩台的 08 後處理註解（review TSV、In-house ACMG）可能不同，pipeline 檔一致不代表這部分也一致。
 
+使用者決定（2026-12-04）：DGX 先維持讀 datalake 母本（速度可接受），母本改為 DGM 每天自動同步。
+
+**G-5 母本自動同步（v10.104）**：DGM 排程 `ngs-ui-reference-sync`（每天台北 05:30，排在週三 04:00 ClinVar 更新之後）執行 `ngs_ui_reference.py sync --push --apply --if-idle`。`--if-idle`：共用的 `data/jobs` 裡有其他主機（host 不是 dgm）排隊中或執行中的工作（狀態檔 12 小時內有更新）時，這次跳過、隔天再試。寫入母本時在母本放 `.ngs_ui_sync.lock`（flock），手動與排程不會同時寫；本機樹就是母本時（DGX）直接略過。DGX 不裝這個排程。
+
+G-5a DGM 更新程式（兩台版本要一致，所以 DGX 也重啟）：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI && git pull && sudo systemctl restart ngs-ui ngs-ui-worker
+```
+
+DGX：
+
+```bash
+sudo systemctl restart ngs-ui ngs-ui-worker
+```
+
+G-5b DGM 先手動同步一次，確認路徑對（預覽 → 套用）：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI
+NGS_UI_HOST=dgm python3 scripts/ngs_ui_reference.py sync --push
+NGS_UI_HOST=dgm python3 scripts/ngs_ui_reference.py sync --push --apply
+```
+
+預覽第一行應為 `PREVIEW: /home/pipeline/reference/hg38/ngs_ui → /datalake_Intermediate/pipeline/reference/hg38/ngs_ui`。
+
+G-5c DGM 安裝並啟用排程：
+
+```bash
+python3 scripts/install_ngs_ui_service.py --timer reference-sync
+python3 scripts/install_ngs_ui_service.py --timer reference-sync --install
+sudo systemctl enable --now ngs-ui-reference-sync.timer
+systemctl list-timers ngs-ui-reference-sync.timer
+```
+
+試跑一次並看結果：
+
+```bash
+sudo systemctl start ngs-ui-reference-sync.service
+journalctl -u ngs-ui-reference-sync -n 30 --no-pager
+```
+
+應看到 `COPY: … → …` 與 `Done.`（剛手動同步過，變動應很少）；DGX 有工作在跑時是 `Skipped: …` 並列出工作。
+
 ## 1. 現況盤點（從 repo 與說明文件找到的路徑）
 
 ### 1.1 兩台主機的路徑對照

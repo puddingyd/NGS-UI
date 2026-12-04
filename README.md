@@ -11,6 +11,8 @@ v10.96：SpliceAI 改為直接查預先計算檔（`services/spliceai_lookup.py`
 
 v10.95：In-house ACMG 規則 v1.17 開啟依基因頻率門檻（`frequency.gene_threshold`：by_class "3"、classes lof／coding、PM2 × 0.2），需 `gene_af.sqlite` 並 `build_engine_results.py --all --force`。
 
+v10.104：DGM 新排程 `ngs-ui-reference-sync` 每天 05:30 把本機 reference 同步到 datalake 母本（`ngs_ui_reference.py sync --push --apply --if-idle`），DGX 有工作在跑時跳過隔天再試；DGX 直接讀母本，所以每週 ClinVar、每月 LitVar2、GeneBe 快取等更新最多晚一天到 DGX。安裝見 `docs/ops/DGM_DGX_DUAL_HOST_PLAN.md` G-5。
+
 v10.103：Exomiser 以 `-Dexomiser.data-directory` 指定這台主機的資料目錄（`config.EXOMISER_DATA_DIR`＝`EXOMISER_HOME/data`，env `EXOMISER_DATA_DIR`），覆寫共用 `application.properties` 寫死的 DGM 舊路徑；修正 DGX 上 Exomiser 啟動失敗。
 
 v10.102：DGM 與 DGX 可同時提供服務（各自網址，讀寫同一份資料）；在哪台網頁送出三級就在那台跑。每台各自的 Nextflow 快取鎖、PRS／PGx／Somatic 名額與進度預估；另一台按「終止」以取消檔通知執行的主機；右上角「設定」顯示兩台的服務狀態與程式版本（版本不同時警告）；`NGS_UI_OFFLINE=1` 的主機不做需要網路的更新；NGS-UI 產生的二級啟動指令一次只跑一批。`NGS_UI_ACTIVE_HOST_MODE=exclusive` 可恢復一次一台。步驟見 `docs/ops/DGM_DGX_DUAL_HOST_PLAN.md` 第 0.6.7 節。

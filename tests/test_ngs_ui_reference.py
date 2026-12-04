@@ -139,3 +139,53 @@ def test_sync_only_between_ngs_ui_directories(tool, tmp_path):
     write(src / tool.MARKER, "")
     with pytest.raises(SystemExit):
         tool.sync(src, tmp_path / "home", apply=True, force=False, init=True, pull=True)
+
+
+def _job(home, kind, name, host, status, age=0):
+    path = home / "data" / "jobs" / kind / name / "state.json"
+    write(path, json.dumps({"host": host, "status": status}))
+    if age:
+        t = path.stat().st_mtime - age
+        os.utime(path, (t, t))
+    return path
+
+
+def test_push_if_idle_skips_while_another_host_runs_a_job(tool, tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("NGS_UI_DATA_ROOT", raising=False)
+    monkeypatch.setenv("NGS_UI_HOST", "dgm")
+    home = tmp_path / "home"
+    local = tmp_path / "dgm" / "ngs_ui"
+    write(local / tool.MARKER, "")
+    write(local / "cds_combined.bed", "v1")
+    master = tmp_path / "datalake" / "ngs_ui"
+    write(master / tool.MARKER, "")
+    _job(home, "tertiary", "a", "dgm", "running")                 # this host: ignored
+    _job(home, "somatic", "b", "dgx", "done")                     # finished: ignored
+    _job(home, "prs", "c", "dgx", "running", age=13 * 3600)       # stale: ignored
+    write(home / "data" / "jobs" / "rq1.json", json.dumps({"host": "dgx", "status": "failed"}))
+    assert tool.other_host_jobs(home, "dgm") == []
+    running = _job(home, "tertiary", "d", "dgx", "running")
+    assert tool.other_host_jobs(home, "dgm") == ["dgx: tertiary/d/state.json (running)"]
+    assert tool.sync(local, master, apply=True, force=False, init=False, pull=False,
+                     if_idle_home=home) == 0
+    assert "Skipped" in capsys.readouterr().out
+    assert not (master / "cds_combined.bed").exists()
+    running.write_text(json.dumps({"host": "dgx", "status": "done"}))
+    tool.sync(local, master, apply=True, force=False, init=False, pull=False, if_idle_home=home)
+    assert (master / "cds_combined.bed").read_text() == "v1"
+    assert (master / tool.SYNC_LOCK).exists()
+    tool.sync(local, master, apply=True, force=False, init=False, pull=False, if_idle_home=home)
+
+
+def test_sync_refuses_overlap_and_skips_when_this_host_reads_the_master(tool, tmp_path, capsys):
+    import fcntl
+    local = tmp_path / "dgm" / "ngs_ui"
+    write(local / tool.MARKER, "")
+    master = tmp_path / "datalake" / "ngs_ui"
+    write(master / tool.MARKER, "")
+    assert tool.sync(master, master, apply=True, force=False, init=False, pull=False) == 0
+    assert "nothing to sync" in capsys.readouterr().out
+    with (master / tool.SYNC_LOCK).open("a") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+        with pytest.raises(SystemExit):
+            tool.sync(local, master, apply=True, force=False, init=False, pull=False)

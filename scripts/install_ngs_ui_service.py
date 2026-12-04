@@ -13,7 +13,7 @@ Units handled:
                               a system Redis (DGX); with --redis, or when it is
                               already installed here.  Needs NGS_UI_REDIS_SIF
                               and NGS_UI_REDIS_DIR in hosts/<host>.env.
-  ngs-ui-*-update.{service,timer}
+  ngs-ui-*-update.{service,timer}, ngs-ui-reference-sync.{service,timer}
                               scheduled jobs: with --timers every one already
                               installed on this host is re-rendered; --timer NAME
                               (e.g. --timer litvar2-update) adds one that is not
@@ -65,6 +65,7 @@ TASKS = (
     "ngs-ui-clinvar-update",
     "ngs-ui-secondary-index-update",
     "ngs-ui-tertiary-index-update",
+    "ngs-ui-reference-sync",          # DGM only: local reference → datalake master
 )
 
 

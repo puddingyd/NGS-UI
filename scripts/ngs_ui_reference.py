@@ -35,11 +35,16 @@ system python3 as the service account.  Nothing changes without --apply.
                             directories and temporary files are not copied;
                             the GeneBe API cache (written while the service
                             runs) is copied as an SQLite snapshot.
+  sync --push --apply --if-idle
+                            What the DGM timer ngs-ui-reference-sync runs every
+                            day: skip (exit 0) while a job of another host that
+                            reads the master is queued or running.
 """
 from __future__ import annotations
 
 import argparse
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -123,6 +128,12 @@ PRS_ITEMS = ("pipeline/PGS004879_integrated_v2", "sensitivity/canonical_v0", "re
 JOB_PATTERNS = ("dragen_run", "postprocess_batch", "somatic_run", "prs_run", "pgx_reannotate",
                 "build_engine_results", "hpo_update", "litvar2_update", "clinvar_latest",
                 "exomiser-cli", "lirical-cli")
+
+
+# A job of another host (DGX reads the master directly) blocks the daily push.
+ACTIVE_STATUSES = {"queued", "running", "started", "cancelling"}
+ACTIVE_FRESH_SECONDS = 12 * 3600   # state untouched this long = a crashed job
+SYNC_LOCK = ".ngs_ui_sync.lock"    # in the tree being written; kept by the filters
 
 
 def say(text: str = "") -> None:
@@ -307,6 +318,30 @@ def running_jobs() -> list[str]:
             continue
         if any(p in cmd for p in JOB_PATTERNS) and "ngs_ui_reference" not in cmd:
             hits.append(f"pid {proc.name}: {cmd[:160]}")
+    return hits
+
+
+def other_host_jobs(home: Path, me: str, now: float | None = None) -> list[str]:
+    """Queued/running background jobs another host started (from the shared
+    job state files).  States untouched for ACTIVE_FRESH_SECONDS are ignored:
+    a running job rewrites its state far more often."""
+    now = datetime.datetime.now().timestamp() if now is None else now
+    data = Path(os.environ.get("NGS_UI_DATA_ROOT") or home / "data")
+    jobs = data / "jobs"
+    hits = []
+    for path in sorted([*jobs.glob("*/*/state.json"), *jobs.glob("*.json")]):
+        try:
+            age = now - path.stat().st_mtime
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(state, dict) or age > ACTIVE_FRESH_SECONDS:
+            continue
+        host = state.get("host")
+        if not isinstance(host, str) or not host or host == me:
+            continue
+        if str(state.get("status") or "").lower() in ACTIVE_STATUSES:
+            hits.append(f"{host}: {path.relative_to(jobs)} ({state.get('status')})")
     return hits
 
 
@@ -700,7 +735,23 @@ def snapshot_sqlite(src: Path, dst: Path, apply: bool) -> None:
     os.replace(tmp, dst)
 
 
-def sync(source: Path, target: Path, apply: bool, force: bool, init: bool, pull: bool) -> int:
+def sync(source: Path, target: Path, apply: bool, force: bool, init: bool, pull: bool,
+         if_idle_home: Path | None = None) -> int:
+    try:
+        same = source.resolve() == target.resolve()
+    except OSError:
+        same = False
+    if same:
+        say(f"{source} is the master itself (this host reads the datalake copy); nothing to sync.")
+        return 0
+    if if_idle_home is not None:
+        me = (host_env(if_idle_home).get("NGS_UI_HOST") or os.environ.get("NGS_UI_HOST") or "dgm").strip()
+        busy = other_host_jobs(if_idle_home, me)
+        if busy:
+            say("Skipped: another host has jobs that read the master; the next run retries.")
+            for line in busy:
+                say("  " + line)
+            return 0
     if not (source / MARKER).exists() and not (source / RECORD).exists():
         die(f"{source} is not an NGS-UI reference tree (no {MARKER})")
     if target.name != SUBDIR or source.name != SUBDIR:
@@ -718,11 +769,26 @@ def sync(source: Path, target: Path, apply: bool, force: bool, init: bool, pull:
         cmd.append("--dry-run")
     cmd += [str(source) + "/", str(target) + "/"]
     say(f"{'COPY' if apply else 'PREVIEW'}: {source} → {target}")
+    lock = None
     if apply:
         if not target.exists():
             target.mkdir(parents=True)
             os.chmod(target, 0o2775)
+        lock = (target / SYNC_LOCK).open("a")
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            lock.close()
+            die(f"another sync into {target} is running")
         (target / MARKER).touch()
+    try:
+        return _run_sync(cmd, source, target, apply)
+    finally:
+        if lock is not None:
+            lock.close()
+
+
+def _run_sync(cmd: list[str], source: Path, target: Path, apply: bool) -> int:
     result = subprocess.run(cmd, text=True, capture_output=True, check=False)
     changes = [line for line in result.stdout.splitlines()
                if line[:1] in "<>ch*" and not line.startswith(".d") and not line.endswith(MARKER)]
@@ -771,6 +837,8 @@ def main() -> int:
     syn.add_argument("--init", action="store_true", help="first copy into an empty directory")
     syn.add_argument("--apply", action="store_true")
     syn.add_argument("--force", action="store_true", help="pull even while jobs run")
+    syn.add_argument("--if-idle", action="store_true",
+                     help="push only: skip (exit 0) while another host's jobs read the master")
     args = ap.parse_args()
     home = args.home or default_home()
     if args.home:  # the settings page of that installation
@@ -792,7 +860,8 @@ def main() -> int:
     local = args.local or biotools_dir(host_env(home))
     master = args.master or default_master()
     if args.push:
-        return sync(local, master, args.apply, args.force, args.init, pull=False)
+        return sync(local, master, args.apply, args.force, args.init, pull=False,
+                    if_idle_home=home if args.if_idle else None)
     return sync(master, local, args.apply, args.force, args.init, pull=True)
 
 

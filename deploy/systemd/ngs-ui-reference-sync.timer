@@ -1,0 +1,10 @@
+[Unit]
+Description=Copy the NGS-UI reference databases to the datalake master every day
+
+[Timer]
+OnCalendar=*-*-* 05:30:00 Asia/Taipei
+Persistent=true
+Unit=ngs-ui-reference-sync.service
+
+[Install]
+WantedBy=timers.target
