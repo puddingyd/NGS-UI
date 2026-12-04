@@ -37,6 +37,22 @@ EXOMISER_TEMPLATE = REPO_ROOT / "phenotype_reference" / "exomiser_input.yml"
 LIRICAL_TEMPLATE  = REPO_ROOT / "phenotype_reference" / "lirical_input.yaml"
 
 
+def exomiser_command(analysis_yml: Path) -> list[str]:
+    """Java command for one Exomiser analysis.
+
+    The data directory comes from this host's settings: a JVM system property
+    overrides ``exomiser.data-directory`` in application.properties, which was
+    written for one machine (DGM's old biotools path) but is shared by all.
+    """
+    return [
+        JAVA_BIN, *shlex.split(JAVA_OPTS),
+        f"-Dspring.config.location={config.EXOMISER_PROPS}",
+        f"-Dexomiser.data-directory={config.EXOMISER_DATA_DIR}",
+        "-jar", str(config.EXOMISER_JAR),
+        "--analysis", str(analysis_yml),
+    ]
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -272,12 +288,7 @@ def run_exomiser_lirical(job_id: str, sample_id: str) -> dict:
         })
         raise
     job_store.update(job_id, {"step": "exomiser:run"})
-    exo_cmd = [
-        JAVA_BIN, *shlex.split(JAVA_OPTS),
-        f"-Dspring.config.location={config.EXOMISER_PROPS}",
-        "-jar", str(config.EXOMISER_JAR),
-        "--analysis", str(exo_yml),
-    ]
+    exo_cmd = exomiser_command(exo_yml)
     rc = _run(exo_cmd, log_path, cwd=config.EXOMISER_HOME, timeout=2 * 60 * 60)
     if rc != 0:
         job_store.update(job_id, {"status": "failed", "step": "exomiser:run", "exit_code": rc})

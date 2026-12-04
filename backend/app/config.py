@@ -436,8 +436,11 @@ _LAZY = {
     "EXOMISER_HOME": lambda: _env("EXOMISER_HOME") or _get("BIOTOOLS_DIR") / "exomiser-cli-14.1.0",
     "EXOMISER_JAR": lambda: _env("EXOMISER_JAR") or _get("EXOMISER_HOME") / "exomiser-cli-14.1.0.jar",
     "EXOMISER_PROPS": lambda: _env("EXOMISER_PROPS") or _get("EXOMISER_HOME") / "application.properties",
-    "EXOMISER_DATA_HG38": lambda: _env("EXOMISER_DATA_HG38") or _get("EXOMISER_HOME") / "data" / "2508_hg38",
-    "EXOMISER_DATA_HG19": lambda: _env("EXOMISER_DATA_HG19") or _get("EXOMISER_HOME") / "data" / "2508_hg19",
+    # Passed to Exomiser as -Dexomiser.data-directory, overriding the path
+    # written in application.properties (the same copy serves every host).
+    "EXOMISER_DATA_DIR": lambda: _env("EXOMISER_DATA_DIR") or _get("EXOMISER_HOME") / "data",
+    "EXOMISER_DATA_HG38": lambda: _env("EXOMISER_DATA_HG38") or _get("EXOMISER_DATA_DIR") / "2508_hg38",
+    "EXOMISER_DATA_HG19": lambda: _env("EXOMISER_DATA_HG19") or _get("EXOMISER_DATA_DIR") / "2508_hg19",
     "LIRICAL_HOME": lambda: _env("LIRICAL_HOME") or _get("BIOTOOLS_DIR") / "lirical-cli-2.2.1",
     "LIRICAL_JAR": lambda: _env("LIRICAL_JAR") or _get("LIRICAL_HOME") / "lirical-cli-2.2.1.jar",
 }
