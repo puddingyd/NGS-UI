@@ -35,6 +35,11 @@ def root():
     return config.DATA_ROOT / 'jobs/prs'
 
 
+def execution_lock_path():
+    """One PRS run at a time per host (each host computes on its own CPUs)."""
+    return root() / f'.execution.{config.HOST_ROLE}.lock'
+
+
 def job_dir(jid):
     if not isinstance(jid, str) or not re.fullmatch('[0-9a-f]{32}', jid):
         raise ValueError('PRS 工作識別碼不正確')

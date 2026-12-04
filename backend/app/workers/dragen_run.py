@@ -816,10 +816,10 @@ def _acquire_nextflow_cache_lock(
     blocking: bool = True,
 ) -> object:
     """Serialize access to one mode-wide Nextflow session cache."""
-    lock_dir = TERTIARY_JOBS_DIR / ".nextflow_locks"
-    lock_dir.mkdir(parents=True, exist_ok=True)
     scope = "dragen" if mode == "dragen" else "nckuh"
-    handle = (lock_dir / f"{scope}.lock").open("a+", encoding="utf-8")
+    path = dragen_jobs.nextflow_cache_lock_path(scope)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open("a+", encoding="utf-8")
     operation = fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB)
     try:
         fcntl.flock(handle.fileno(), operation)
@@ -1380,7 +1380,16 @@ _STATE_LOCK = threading.RLock()
 
 
 def _timing_profile_path() -> Path:
-    return TERTIARY_JOBS_DIR / "_timing_profile.json"
+    """This host's learned timings (DGX speed differs from DGM)."""
+    return TERTIARY_JOBS_DIR / f"_timing_profile.{config.HOST_ROLE}.json"
+
+
+def _load_timing_profile() -> dict:
+    """This host's profile; before its first run, the shared one from v10.101."""
+    path = _timing_profile_path()
+    if path.is_file():
+        return tertiary_progress.load_profile(path)
+    return tertiary_progress.load_profile(TERTIARY_JOBS_DIR / "_timing_profile.json")
 
 
 def _monotonic_progress(st: dict, kw: dict) -> None:
@@ -1624,7 +1633,7 @@ def _record_timing_profile(
     try:
         rows, _offset = tertiary_progress.read_trace(trace_path, 0)
         with _STATE_LOCK:
-            profile = tertiary_progress.load_profile(_timing_profile_path())
+            profile = _load_timing_profile()
             share = tertiary_progress.noncached_share(profile, kind, rows) if rows else 0.0
             tertiary_progress.update_profile(
                 profile,
@@ -1714,6 +1723,44 @@ def _run_prs_postprocessing(samples, job_id):
     return children
 
 
+CANCEL_POLL_SECONDS = 2.0
+
+
+def _start_cancel_watch(job_id: str) -> threading.Thread:
+    """Terminate this job when another host asks (dragen_jobs.cancel_job).
+
+    That host cannot signal our processes; it writes ``cancel.request`` in the
+    shared job directory.  We then SIGTERM our own process group, exactly what
+    a cancel on this host does (Nextflow and tools stop, the main thread runs
+    the normal cancellation cleanup).
+    """
+    request = dragen_jobs.cancel_request_path(job_id)
+
+    def watch() -> None:
+        while True:
+            time.sleep(CANCEL_POLL_SECONDS)
+            try:
+                found = request.is_file()
+            except OSError:
+                continue
+            if found:
+                _log(f"[tertiary_run] cancel requested from another host ({request.name})")
+                try:
+                    # The worker leads its own session (start_new_session);
+                    # never signal a group it does not lead.
+                    if os.getpgid(0) == os.getpid():
+                        os.killpg(os.getpid(), signal.SIGTERM)
+                    else:
+                        os.kill(os.getpid(), signal.SIGTERM)
+                except OSError:
+                    pass
+                return
+
+    thread = threading.Thread(target=watch, name="tertiary-cancel-watch", daemon=True)
+    thread.start()
+    return thread
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--job-id", required=True)
@@ -1765,10 +1812,11 @@ def main() -> int:
         raise SystemExit(143)
 
     signal.signal(signal.SIGTERM, cleanup_on_sigterm)
+    _start_cancel_watch(job_id)
 
     started_at = _now()
     job_started = time.monotonic()
-    timing_profile = tertiary_progress.load_profile(_timing_profile_path())
+    timing_profile = _load_timing_profile()
     sample_kinds = [
         tertiary_progress.kind_key(pipeline_type, sample["seq_type"]) for sample in samples
     ]

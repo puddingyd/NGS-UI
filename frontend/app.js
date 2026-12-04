@@ -9663,8 +9663,9 @@ function renderHpoUpdateState(st) {
   const out = document.getElementById("hpo-update-result");
   const btn = document.getElementById("btn-hpo-update");
   if (btn) {
-    btn.disabled = !!st.running;
+    btn.disabled = !!st.running || !!st.offline;
     btn.textContent = st.running ? "更新中…" : "更新 HPO";
+    btn.title = st.offline && !st.running ? "這台主機沒有對外網路，請到 DGM 的網頁更新" : "";
   }
   if (!label || !out) return;
   if (st.running) {
@@ -14098,8 +14099,9 @@ function _dragenRenderLitvar2Status(status) {
   const btn = document.getElementById("dragen-litvar2-update-btn");
   if (!el || !btn) return;
   const running = !!status?.running;
-  btn.disabled = running;
+  btn.disabled = running || !!status?.offline;
   btn.textContent = running ? "更新 LitVar2 中…" : "更新 LitVar2";
+  btn.title = status?.offline && !running ? "這台主機沒有對外網路，請到 DGM 的網頁更新" : "";
   const database = status?.database || {};
   const version = status?.dataset_date || database.dataset_date || "";
   if (running) {
@@ -14184,7 +14186,8 @@ function _dragenSetJob(state) {
       const label = state.sample_count && state.sample_count > 1
         ? `${state.sample_count} samples`
         : state.sample_id;
-      top.textContent = `· 三級分析 [${mode}]: ${label} (${pct}%)`;
+      const where = state.host ? ` @${state.host}` : "";
+      top.textContent = `· 三級分析 [${mode}${where}]: ${label} (${pct}%)`;
     }
   }
   // Modal panel
@@ -14202,6 +14205,12 @@ function _dragenSetJob(state) {
     if (stateEl) stateEl.textContent = state.error
       ? `failed — ${state.error}`
       : [state.state, ...(state.annotation_warnings || [])].join("；");
+    if (stateEl && state.host && state.this_host && state.host !== state.this_host) {
+      stateEl.textContent += `；在 ${state.host} 上執行`;
+    }
+    if (stateEl && state.cancel_requested && state.state !== "cancelled") {
+      stateEl.textContent += "；已送出終止要求，等待執行的主機終止";
+    }
     if (stateEl && state.prs_children?.length) {
       stateEl.textContent += '；PRS：' + state.prs_children.map(c => `${c.sample_id} ${c.status}`).join('、');
     }
@@ -14214,7 +14223,7 @@ function _dragenSetJob(state) {
     if (cancelBtn) {
       const running = state.state === "queued" || state.state === "running" || !!state.running;
       cancelBtn.hidden = !running;
-      cancelBtn.disabled = !running;
+      cancelBtn.disabled = !running || !!state.cancel_requested;
     }
     if (isNewJob && logEl) logEl.hidden = true;
     if (isNewJob && logToggle) {
@@ -14442,7 +14451,11 @@ function _dragenStartRecoveryPolling() {
 async function _dragenCancelCurrentJob() {
   const jobId = _DRAGEN_STATE.job?.job_id;
   if (!jobId) return;
-  if (!confirm("確定要終止這次三級分析？正在執行的 Nextflow / post-processing 會收到終止訊號。")) return;
+  const job = _DRAGEN_STATE.job || {};
+  const where = job.host && job.this_host && job.host !== job.this_host
+    ? `\n這個工作在 ${job.host} 上執行，會通知 ${job.host} 終止（約數秒內生效）。`
+    : "";
+  if (!confirm("確定要終止這次三級分析？正在執行的 Nextflow / post-processing 會收到終止訊號。" + where)) return;
   const btn = document.getElementById("dragen-job-cancel-btn");
   if (btn) { btn.disabled = true; btn.textContent = "終止中…"; }
   try {

@@ -416,7 +416,7 @@ def _launch_command(batch_name: str, seq_type: str) -> str:
     guard_path = f"/tmp/{session}.guard.py"
     guard_source = Path(nextflow_work.__file__).read_text(encoding="utf-8")
     guarded_run = shlex.join([
-        'python3', guard_path, 'run', str(SECONDARY_DGX_WORK_ROOT),
+        'python3', guard_path, 'run-one', str(SECONDARY_DGX_WORK_ROOT),
         batch_name, 'bash', script_path,
     ])
     # The interactive pane is outside the lease: finishing the pipeline/QC
@@ -563,6 +563,11 @@ def create_samplesheet(seq_type: str, samples: list[dict], batch_name: str = "")
         pass
 
     dgx_output_dir = str(SECONDARY_DGX_OUTPUT_ROOT / batch)
+    warnings = []
+    # Readable only where the DGX work root is (the DGX web page).
+    running = nextflow_work.running_owner(SECONDARY_DGX_WORK_ROOT)
+    if running:
+        warnings.append(f"DGX 目前有二級批次執行中：{running}。一次只跑一批，這批的啟動指令會停止，請等那批結束再貼上。")
     return {
         "batch_name": batch,
         "seq_type": seq,
@@ -576,5 +581,5 @@ def create_samplesheet(seq_type: str, samples: list[dict], batch_name: str = "")
         "tmux_session": f"ngs2_{batch}",
         "qc_report_path": f"{dgx_output_dir}/pipeline_info/report_summary.csv" if seq == "WES" else None,
         "command": _launch_command(batch, seq),
-        "warnings": [],
+        "warnings": warnings,
     }

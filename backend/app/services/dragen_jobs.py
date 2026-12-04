@@ -627,6 +627,8 @@ def cleanup_nf_work() -> dict:
     """Skip active lineages, adopted work and published output references."""
     busy = set()
     for job in _active_tertiary_jobs():
+        if job_host.foreign(job):
+            continue                    # another host's work root, not this one
         mode = job.get('pipeline_type') or job.get('mode')
         busy.update({'dragen', 'nckuh'} if mode not in {'dragen', 'nckuh', 'inhouse'}
                     else {'nckuh' if mode == 'inhouse' else mode})
@@ -635,11 +637,12 @@ def cleanup_nf_work() -> dict:
         # Also honor the pre-upgrade cache locks. Old workers do not yet hold
         # lifetime leases; process inspection fails closed for manual/orphan runs.
         for scope in ('dragen', 'nckuh'):
-            try:
-                handles.append(nextflow_work.open_lock(
-                    TERTIARY_JOBS_DIR / '.nextflow_locks' / f'{scope}.lock', blocking=False))
-            except BlockingIOError:
-                busy.add(scope)
+            for path in (nextflow_cache_lock_path(scope),
+                         TERTIARY_JOBS_DIR / '.nextflow_locks' / f'{scope}.lock'):
+                try:
+                    handles.append(nextflow_work.open_lock(path, blocking=False))
+                except BlockingIOError:
+                    busy.add(scope)
         return nextflow_work.cleanup(
             _nf_work_root(), tertiary=True, busy_scopes=busy,
             output_roots=(PIPELINE_OUT_ROOT, LEGACY_PIPELINE_OUT_ROOT),
@@ -1110,9 +1113,45 @@ def start_job(
         return job_id
 
 
-def cancel_job(job_id: str) -> bool:
-    """Best-effort: send SIGTERM to the worker process group."""
-    job_host.require_local(load_state(job_id))
+def nextflow_cache_lock_path(scope: str) -> Path:
+    """Per-host lock of one mode's shared Nextflow session cache.
+
+    Each host has its own Nextflow work root and cache, so hosts must not
+    wait on each other: ``{host}-{dragen,nckuh}.lock``.
+    """
+    return TERTIARY_JOBS_DIR / ".nextflow_locks" / f"{config.HOST_ROLE}-{scope}.lock"
+
+
+CANCEL_REQUEST = "cancel.request"
+
+
+def cancel_request_path(job_id: str) -> Path:
+    return _job_dir(job_id) / CANCEL_REQUEST
+
+
+def cancel_requested(job_id: str) -> bool:
+    try:
+        return cancel_request_path(job_id).is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def cancel_job(job_id: str, *, user: str = "") -> bool:
+    """Best-effort: SIGTERM the worker process group.
+
+    A job running on another host cannot be signalled from here; write
+    ``cancel.request`` instead, which that worker polls (``dragen_run``) and
+    then terminates itself the same way.
+    """
+    state = load_state(job_id)
+    if job_host.foreign(state):
+        if (state or {}).get("state") not in {"queued", "running"}:
+            return False
+        request = {"requested_at": _now(), "requested_on": job_host.current(), "user": user}
+        # Only the worker writes the state: an update here could overwrite its
+        # final state.  Readers see the request file (cancel_requested()).
+        cancel_request_path(job_id).write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")
+        return True
     pid_file = _pid_path(job_id)
     if not pid_file.is_file():
         return False

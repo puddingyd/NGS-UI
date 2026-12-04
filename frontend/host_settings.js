@@ -86,6 +86,7 @@ function render(message = "", error = "") {
     "每台主機只要設定兩個路徑：平台 reference（其下的 ngs_ui/ 放平台資料庫、容器與 PRS 資源）",
     "與 Nextflow 工作目錄（建議本機磁碟）。儲存後各主機立即使用新路徑，不需重啟服務；",
     "已在執行的工作沿用開始時的路徑。"));
+  parts.push(...runningSection(view.running));
   const overrides = Object.entries(view.env_overrides || {});
   if (overrides.length) {
     parts.push(el("p", { class: "host-settings-warn" },
@@ -147,6 +148,46 @@ function render(message = "", error = "") {
   }
   parts.push(el("p", { class: "muted host-settings-path", text: `設定檔：${view.settings_path}` }));
   body.replaceChildren(...parts);
+}
+
+function ago(seconds) {
+  if (!seconds) return "—";
+  const diff = Math.max(0, Math.round(Date.now() / 1000 - Number(seconds)));
+  if (diff < 90) return `${diff} 秒前`;
+  if (diff < 5400) return `${Math.round(diff / 60)} 分鐘前`;
+  return `${Math.round(diff / 3600)} 小時前`;
+}
+
+// Which hosts serve now (data/active_host.json), their code version and
+// warnings such as different versions after a git pull.
+function runningSection(running) {
+  if (!running) return [];
+  const out = [el("h3", { class: "host-settings-subtitle", text: "服務狀態" })];
+  if (running.error) {
+    out.push(el("p", { class: "host-settings-error", text: `無法讀取服務狀態：${running.error}` }));
+    return out;
+  }
+  const table = el("table", { class: "host-settings-table host-settings-running" },
+    el("thead", {}, el("tr", {}, ...["主機", "機器名稱", "狀態", "心跳", "程式版本"].map((t) => el("th", { text: t })))));
+  const tbody = el("tbody");
+  for (const h of running.hosts || []) {
+    const state = h.serving ? "服務中" : (h.released ? "已停止" : "沒有心跳");
+    tbody.append(el("tr", { class: h.this_host ? "host-settings-current" : "" },
+      el("td", {}, el("span", { text: h.host }),
+        h.this_host ? el("span", { class: "host-settings-badge", text: "這台" }) : null),
+      el("td", { "data-label": "機器名稱", text: h.machine || "" }),
+      el("td", { "data-label": "狀態", class: h.serving ? "host-state-on" : "host-state-off", text: state }),
+      el("td", { "data-label": "心跳", text: ago(h.heartbeat) }),
+      el("td", { "data-label": "程式版本" }, el("code", { text: (h.version || "?").slice(0, 8) }))));
+  }
+  table.append(tbody);
+  out.push(table);
+  for (const w of running.warnings || []) out.push(el("p", { class: "host-settings-warn", text: w }));
+  if (running.offline) {
+    out.push(el("p", { class: "muted", text: "這台沒有對外網路（NGS_UI_OFFLINE=1）：更新 LitVar2、更新 HPO 請到有網路的主機操作。" }));
+  }
+  out.push(el("h3", { class: "host-settings-subtitle", text: "各主機路徑" }));
+  return out;
 }
 
 function fieldLabel(field) {

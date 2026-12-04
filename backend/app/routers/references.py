@@ -9,7 +9,8 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..auth import current_user
-from ..services import hpo_update, reference_versions
+from .. import config
+from ..services import hpo_update, job_host, reference_versions
 
 router = APIRouter(prefix="/api/references", tags=["references"])
 
@@ -21,11 +22,13 @@ def get_versions():
 
 @router.get("/hpo/update")
 def get_hpo_update(user: dict = Depends(current_user)):
-    return hpo_update.status()
+    return {**hpo_update.status(), "offline": config.HOST_OFFLINE}
 
 
 @router.post("/hpo/update")
 def post_hpo_update(user: dict = Depends(current_user)):
+    if config.HOST_OFFLINE:
+        raise HTTPException(409, job_host.offline_message("更新 HPO"))
     try:
         return hpo_update.start_background("latest", user=str(user.get("username") or ""))
     except OSError as exc:

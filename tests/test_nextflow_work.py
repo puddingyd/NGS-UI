@@ -380,3 +380,42 @@ def test_prs_default_follows_tertiary_work_root_not_pipeline_output(tmp_path, nf
         env=env, check=True, capture_output=True, text=True)
     assert json.loads(result.stdout) == str(tmp_path/'explicit_prs' if prs_override else nf_root/'prs')
     assert not (tmp_path/'pipeline/prs_work').exists()
+
+
+def test_one_secondary_batch_at_a_time(tmp_path):
+    root = tmp_path / 'work'
+    root.mkdir()
+    assert work.running_owner(root) is None
+    first = work.acquire_running(root, '260610_WES')
+    try:
+        assert '260610_WES' in work.running_owner(root)
+        with pytest.raises(BlockingIOError, match='260610_WES'):
+            work.acquire_running(root, '260611_WES')
+    finally:
+        first.close()
+    assert work.running_owner(root) is None
+    work.acquire_running(root, '260611_WES').close()
+
+
+def test_guard_run_one_refuses_second_batch(tmp_path):
+    root = tmp_path / 'work'
+    root.mkdir()
+    guard = Path(work.__file__)
+    held = work.acquire_running(root, 'busy_batch')
+    try:
+        result = subprocess.run([sys.executable, str(guard), 'run-one', str(root), 'next_batch',
+                                 sys.executable, '-c', 'print("ran")'],
+                                capture_output=True, text=True)
+    finally:
+        held.close()
+    assert result.returncode == 3 and 'busy_batch' in result.stderr and 'ran' not in result.stdout
+    result = subprocess.run([sys.executable, str(guard), 'run-one', str(root), 'next_batch',
+                             sys.executable, '-c', 'print("ran")'], capture_output=True, text=True)
+    assert result.returncode == 0 and 'ran' in result.stdout
+    assert work.running_owner(root) is None
+
+
+def test_running_owner_does_not_create_lock_directory(tmp_path):
+    root = tmp_path / 'absent' / 'work'
+    assert work.running_owner(root) is None
+    assert not (tmp_path / 'absent').exists()

@@ -61,6 +61,11 @@ def root():
     return config.DATA_ROOT / "jobs" / "pgx_reannotation"
 
 
+def slot_lock_path():
+    """One re-annotation at a time per host."""
+    return root() / f"slot.{config.HOST_ROLE}.lock"
+
+
 def job_dir(jid):
     if not re.fullmatch(r"[a-f0-9]{32}", str(jid)):
         raise ValueError("無效的 PGx 工作")

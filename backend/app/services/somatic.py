@@ -391,7 +391,8 @@ def start(sid: str, payload: dict, username: str = "") -> dict:
     with submission_lock():
         if sid in dragen_jobs.active_sample_ids():
             raise ValueError("此個案已有分析工作執行中")
-        if len(active_ids()) >= int(cfg.get("max_concurrent_jobs", 1)):
+        local = [j for j in jobs() if j.get("status") in ACTIVE and not job_host.foreign(j)]
+        if len(local) >= int(cfg.get("max_concurrent_jobs", 1)):
             raise ValueError("Somatic 執行名額已滿，請待目前工作完成後再試")
         run_id = uuid.uuid4().hex
         directory = job_dir(run_id)

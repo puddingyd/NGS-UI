@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -89,6 +92,70 @@ def acquire_lease(root, scope):
             pass
     with admission(root):
         return open_lock(_lock_path(root, scope), shared=True)
+
+
+RUNNING_LOCK = "secondary-running.lock"
+
+
+def running_lock_path(root) -> Path:
+    """Held while one NGS-UI-launched secondary batch runs (no directory created)."""
+    root = work_root(root)
+    return root.parent / f".{root.name}.ngs-ui-locks" / RUNNING_LOCK
+
+
+def _owner_text(handle) -> str:
+    try:
+        handle.seek(0)
+        info = json.loads(handle.read() or "{}")
+    except (OSError, ValueError):
+        return "（無法讀取批次資訊）"
+    return (f"{info.get('batch', '?')}（{info.get('user', '?')}@{info.get('machine', '?')}，"
+            f"{info.get('started_at', '?')} 開始）")
+
+
+def acquire_running(root, batch):
+    """One secondary batch at a time: exclusive, non-blocking.
+
+    Raises BlockingIOError with the running batch in the message.  Only
+    batches started through NGS-UI's launch command take this lock.
+    """
+    _lock_path(work_root(root), "")              # create the lock directory
+    fd = os.open(running_lock_path(root), os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o666)
+    handle = os.fdopen(fd, 'r+')
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        owner = _owner_text(handle)
+        handle.close()
+        raise BlockingIOError(f"已有二級批次執行中：{owner}；等它結束後再啟動這一批。") from None
+    except BaseException:
+        handle.close()
+        raise
+    handle.seek(0)
+    handle.truncate()
+    handle.write(json.dumps({
+        "batch": batch, "user": os.environ.get("USER") or str(os.getuid()),
+        "machine": socket.gethostname().split(".")[0], "pid": os.getpid(),
+        "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }, ensure_ascii=False))
+    handle.flush()
+    return handle
+
+
+def running_owner(root):
+    """The running batch text, or None (also None when the lock file is absent)."""
+    try:
+        path = running_lock_path(root)
+        if not path.is_file():
+            return None
+        with path.open("r") as handle:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return _owner_text(handle)
+            return None
+    except (OSError, ValueError):
+        return None
 
 
 def inherited_fds():
@@ -324,6 +391,23 @@ def cleanup(root, *, tertiary=False, busy_scopes=(), output_roots=(), preserve_p
 def main():
     os.umask(0o002)
     action, root, *args = sys.argv[1:]
+    if action == 'run-one':
+        # NGS-UI secondary launch: one batch at a time, then the batch lease.
+        scope, *command = args
+        try:
+            running = acquire_running(root, scope)
+        except BlockingIOError as error:
+            print(f'[NGS2] 未啟動：{error}', file=sys.stderr, flush=True)
+            return 3
+        try:
+            handle = acquire_lease(root, scope)
+            try:
+                env = {**os.environ, **lease_env(root, scope, handle)}
+                return subprocess.call(command, env=env, pass_fds=(handle.fileno(),))
+            finally:
+                handle.close()
+        finally:
+            running.close()
     if action == 'run':
         scope, *command = args
         handle = acquire_lease(root, scope)

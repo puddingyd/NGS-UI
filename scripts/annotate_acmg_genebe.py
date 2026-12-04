@@ -154,6 +154,13 @@ def _env_enabled(name: str, default: bool = True) -> bool:
     return raw.strip().lower() not in {"0", "false", "no", "off"}
 
 
+def _genebe_api_allowed() -> bool:
+    """Live API on unless disabled, or the host has no internet (NGS_UI_OFFLINE)."""
+    if _env_enabled("NGS_UI_OFFLINE", False):
+        return False
+    return _env_enabled("NGS_UI_GENEBE_API_ENABLED", True)
+
+
 def _env_int(name: str, default: int, *, minimum: int = 0) -> int:
     try:
         value = int(os.environ.get(name, str(default)))
@@ -1399,7 +1406,7 @@ def annotate_items(
     api_sif = Path(args.api_sif).expanduser().resolve()
     api_enabled = (
         not args.skip_api
-        and _env_enabled("NGS_UI_GENEBE_API_ENABLED", True)
+        and _genebe_api_allowed()
         and bool(username and api_key)
         and api_sif.is_file()
     )
@@ -1503,7 +1510,7 @@ def annotate_items(
         gb.update(live_hits)
     elif not api_first and api_candidates:
         reasons: list[str] = []
-        if args.skip_api or not _env_enabled("NGS_UI_GENEBE_API_ENABLED", True):
+        if args.skip_api or not _genebe_api_allowed():
             reasons.append("disabled")
         if not (username and api_key):
             reasons.append("GENEBE_USER/GENEBE_API_KEY missing")

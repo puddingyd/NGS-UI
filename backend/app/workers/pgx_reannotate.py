@@ -100,7 +100,7 @@ class Worker:
                             raise
                         time.sleep(0.1)
                 self.update(status="running")
-                with (jobs.root() / "slot.lock").open("a+") as slot:
+                with jobs.slot_lock_path().open("a+") as slot:
                     while True:
                         self.check()
                         try:

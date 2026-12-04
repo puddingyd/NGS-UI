@@ -53,3 +53,10 @@
   .host-settings-actions { text-align: left; }
   .host-settings-table td[data-label]::before { content: attr(data-label); display: block; font-size: 12px; color: #57606a; }
 }
+
+.host-settings-subtitle {
+  font-size: 14px;
+  margin: 14px 0 6px;
+}
+.host-settings-running td.host-state-on { color: #1a7f37; font-weight: 600; }
+.host-settings-running td.host-state-off { color: #6e7781; }

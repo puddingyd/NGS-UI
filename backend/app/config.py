@@ -72,6 +72,10 @@ if not default_paths.HOST_RE.match(HOST_ROLE):
         f"NGS_UI_HOST must be a short lower-case name such as dgm or dgx; got {HOST_ROLE!r}"
     )
 
+# A host without internet access (DGX): updates that download (LitVar2, HPO)
+# refuse here and the GeneBe live API is skipped.  Set in hosts/<host>.env.
+HOST_OFFLINE = (os.environ.get("NGS_UI_OFFLINE") or "").strip().lower() in {"1", "true", "yes"}
+
 # Legacy UI-owned per-sample directory.  New samples keep both pipeline output
 # and UI state below PIPELINE_OUT_ROOT; this root remains readable while old
 # cases are migrated.  Keep the historical TERTIARY_OUTPUT_ROOT name as a

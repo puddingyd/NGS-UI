@@ -2,7 +2,7 @@
 
 **狀態：規劃稿（2026-11-30），尚未實作任何程式或搬移。**
 
-**2026-12-04 更新**：DGM 已完成第 0.6.5 節步驟 E；階段 2（DGX 備援啟動）的程式見第 0.6.6 節（v10.101）。
+**2026-12-04 更新**：DGM 已完成第 0.6.5 節步驟 E；階段 2（DGX 備援啟動）的程式見第 0.6.6 節（v10.101）。使用者決定兩台同時服務（方案 A），見第 0.6.7 節（v10.102）。
 
 **2026-12-03 更新**：階段 0、1 已完成。biotools 改放各主機本機 `/home/pipeline/reference/hg38/ngs_ui/`、datalake 改掛在 `/` 的新規劃見第 0.6 節（取代第 0.1 節第 2 點與第 3 節 B1／B2）。
 
@@ -544,6 +544,8 @@ E-7 設定頁新增 `dgx`（見步驟 D）。DGX 上的 NGS-UI 服務開起來�
 
 ### 0.6.6 階段 2：DGX 備援啟動（v10.101，2026-12-04）
 
+（v10.102 起預設兩台同時服務，見第 0.6.7 節；本節的一次一台仍可用 `NGS_UI_ACTIVE_HOST_MODE=exclusive`。）
+
 依第 0.3.1 節「同一時間只有一台跑完整 NGS-UI」。程式：
 
 1. **同一時間只有一台服務**（`services/active_host.py`）：共用的 `data/active_host.json` 記錄服務中的主機與每 30 秒的心跳。啟動時：沒有紀錄、是自己、對方已正常停止（停止服務時寫入）、或對方心跳超過 2 分鐘，才接手；否則這台以「暫停服務」啟動，所有頁面與 API 回 503 並說明哪台在服務（`/api/healthz`、`/api/host` 例外），且不寫任何共用資料（不刷新索引、不補建表徵檔、不登錄設定）。暫停的這台**不會自動接手**，要等對方停掉後重新啟動這台。服務中若被另一台接手，這台也轉為暫停。兩台時鐘要同步（NTP）。`scripts/active_host.py` 查看紀錄；`release --force` 只在對方確定已停、心跳卻還沒過 2 分鐘時用。`NGS_UI_ACTIVE_HOST_GUARD=0` 可關閉（測試用）。`/api/host` 多 `active_host`。
@@ -622,6 +624,84 @@ journalctl -u ngs-ui --since "30 min ago" | grep -E "rebuild_start|ERROR|Traceba
 F-6 切回 DGM：DGX `sudo systemctl stop ngs-ui ngs-ui-worker`，DGM `sudo systemctl start ngs-ui ngs-ui-worker`。
 
 DGX 沒有網路：GeneBe 只查本機、EMR／GC 紀錄停用；LitVar2、ClinVar、HPO 更新按鈕在 DGX 不要按。
+
+### 0.6.7 階段 3：兩台同時服務（v10.102，2026-12-04，使用者決定）
+
+使用者決定（取代第 0.6.6 節「同一時間只有一台服務」）：
+
+1. **方案 A：兩台都開完整網頁服務**。DGM `http://192.168.84.91:8765`、DGX `http://10.11.33.75:8765`，讀寫同一份資料。
+2. **在哪台網頁送出，三級就在那台跑**（不自動分配）。
+3. **二級「一次只跑一批」只限 NGS-UI 送出的批次**；手動在 DGX 開 tmux 跑的不在限制內，靠約定。
+
+**程式（v10.102）**
+
+| 項目 | 原本 | 改成 |
+|---|---|---|
+| 服務模式（`services/active_host.py`） | 只有一台服務，另一台 503 | 預設 `NGS_UI_ACTIVE_HOST_MODE=shared`：`data/active_host.json` 記錄每台的心跳與程式版本，兩台都服務。只擋「同一個主機名稱在兩台機器上同時啟動」（例如兩台都設成 dgm）。設 `exclusive` 恢復 v10.101 行為。 |
+| 程式版本 | 無 | 啟動時記錄 git commit；兩台版本不同時，右上角「設定」顯示警告（`git pull` 後兩台都要重啟）。 |
+| 三級 Nextflow 快取鎖 | `data/jobs/tertiary/.nextflow_locks/{dragen,nckuh}.lock` 兩台共用 | `{host}-{dragen,nckuh}.lock`，各台的快取各自序列化（兩台的工作目錄本來就分開）。清理暫存只看這台的工作。 |
+| 三級「終止」 | 只能在原主機按 | 另一台按時寫 `data/jobs/tertiary/{job}/cancel.request`，執行中的 worker 每 2 秒檢查，收到就照原本方式終止自己的程序群組。 |
+| 三級進度預估 | `_timing_profile.json` | `_timing_profile.{host}.json`；沒有時先沿用舊檔。 |
+| PRS／PGx 重新註解名額 | 全站一個 | 每台各一個（`.execution.{host}.lock`、`slot.{host}.lock`）；院內批次驗證（cohort_validation）用同一把 PRS 名額。 |
+| Somatic 名額 | 全站 `max_concurrent_jobs` | 只算這台的工作。 |
+| 同一個案不能同時跑 | 共用個案鎖 | 不變（兩台共用、跨主機有效）。 |
+| 沒有對外網路的主機 | 只有 GeneBe API、EMR 以 env 關閉 | `NGS_UI_OFFLINE=1`（`dgx.env.example`）：「更新 LitVar2」「更新 HPO」在這台拒絕並說明到 DGM 操作；GeneBe live API 也關閉。 |
+| Exomiser／LIRICAL | 各台的 Redis | 工作紀錄多 `host`；另一台的工作不查本機 Redis，只看共用紀錄。 |
+| 二級 | 每批自己的 lease | NGS-UI 產生的啟動指令多一把「二級執行中」鎖（DGX 的 `/raid/DGM/.work.ngs-ui-locks/secondary-running.lock`，內容記批次、帳號、開始時間）；已有一批在跑就停止並顯示是哪一批。在 DGX 網頁建立 samplesheet 時也會先提示。 |
+| 排程（timer） | 只在 DGM | 不變。 |
+
+**仍要注意**
+
+- 兩台的程式要一起更新：DGM `git pull` 後，DGM 與 DGX 都要重啟 ngs-ui（與 ngs-ui-worker）。版本不同期間，設定頁會顯示警告。
+- 同一個個案同時在兩台（或同一台兩個瀏覽器）編輯判讀，後存的會蓋掉先存的；這不是兩台才有的問題，之後再處理。
+- DGX 讀 datalake 母本 reference 較慢（第 0.6.1 節：後處理 1,928 秒對本機 577 秒）。DGX 要常態跑三級時，再把 reference 複製到 `/raid`（`ngs_ui_reference.py sync --pull`）並在設定頁改 dgx 的平台 reference；DGX 三級 pipeline 的 `dgx` profile 讀 datalake 的 VEP cache／dbNSFP，由 n101569 評估。
+- DGX 的二級（Parabricks）與三級（Pangolin）都用 GPU，同時跑前先確認 GPU lock（`/raid/DGM/gpu_locks`）。
+- 第一次在 DGX 跑三級前，先用同一例比對兩台結果（步驟 G-4）。
+
+**之後再做**：在 DGX 網頁直接啟動二級（不必複製指令貼 tmux）、同一個案編輯的版本衝突提示。
+
+**步驟 G：兩台同時服務（使用者執行）**
+
+前提：步驟 F 的 F-1～F-3 已做（DGX 已裝 ngs-ui 與 ngs-ui-worker）。
+
+順序：**DGM 一定要先重啟**。舊版（v10.101）的 DGM 讀到新格式的 `active_host.json` 會以為被接手而自行暫停服務。DGX 的 ngs-ui 若正在跑（例如步驟 F 留著），先在 DGX `sudo systemctl stop ngs-ui ngs-ui-worker`。
+
+G-1 DGM 更新並重啟：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI && git pull
+sudo systemctl restart ngs-ui ngs-ui-worker
+python3 scripts/active_host.py
+```
+
+G-2 DGX 的 host 檔加一行（沒有網路）：
+
+```bash
+grep -q '^NGS_UI_OFFLINE=' /datalake_Intermediate/pipeline/NGS_UI/hosts/dgx.env || echo 'NGS_UI_OFFLINE=1' >> /datalake_Intermediate/pipeline/NGS_UI/hosts/dgx.env
+grep -E '^NGS_UI_(HOST|OFFLINE|TERTIARY_PROFILE)=' /datalake_Intermediate/pipeline/NGS_UI/hosts/dgx.env
+```
+
+G-3 DGX 啟動：
+
+```bash
+sudo systemctl restart ngs-ui ngs-ui-worker
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI && python3 scripts/active_host.py
+```
+
+應列出 dgm 與 dgx 兩台都「服務中」、版本相同。兩台網頁都能開；右上角「設定」看得到兩台的狀態。
+
+G-4 比對兩台的三級結果：選一個已在 DGM 跑過的小 WES 個案，在 DGX 網頁送三級（輸出 ID 換一個，例如加 `-dgxtest`），跑完後：
+
+```bash
+cd /datalake_Intermediate/pipeline/tertiary_output
+A=原個案ID; B=原個案ID-dgxtest
+for f in 03_acmg/*.snv_indel.acmg.tsv 04_mito/*.mito.tsv 06_cnv_sv/*.cnv.annotated.tsv; do
+  a=$(ls $A/$f 2>/dev/null | head -1); b=$(ls $B/$f 2>/dev/null | head -1)
+  printf '%-32s %s %s\n' "$f" "$(sort "$a" | md5sum | cut -c1-8)" "$(sort "$b" | md5sum | cut -c1-8)"
+done
+```
+
+兩欄相同表示結果一致；不同時把兩份前幾行差異（`diff <(sort $a) <(sort $b) | head -20`）貼回。比對完在三級分析清單刪除 `-dgxtest` 個案。
 
 ## 1. 現況盤點（從 repo 與說明文件找到的路徑）
 

@@ -272,7 +272,7 @@ def test_worker_transfers_entire_batch_before_atomic_publication(tmp_path, monke
     assert not workspace.runtime_paths(work, 'nckuh', 'job')['job'].exists()
     assert nextflow_seen == ['nextflow']
     assert ('vep-annotate', 'VEP_ANNOTATE', 'start') in nextflow_steps
-    profile_path = jobs/'_timing_profile.json'
+    profile_path = dragen_run._timing_profile_path()
     if publication_completed:
         assert state['progress_pct'] == (100.0 if not cancelled else 95.0)
         learned = json.loads(profile_path.read_text())['kinds']['nckuh:WGS']

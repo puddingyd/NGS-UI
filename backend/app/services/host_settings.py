@@ -199,7 +199,20 @@ def view() -> dict:
         "hosts": hosts,
         "history": list(reversed(data.get("history", [])))[:50],
         "settings_path": str(default_paths.settings_path()),
+        "running": _running(),
     }
+
+
+def _running() -> dict:
+    """Which hosts serve now (active_host registry) and whether this one is offline."""
+    from .. import config
+    from . import active_host
+    try:
+        status = active_host.status()
+    except OSError as exc:
+        return {"error": str(exc), "hosts": [], "warnings": [], "offline": config.HOST_OFFLINE}
+    return {"mode": status["mode"], "hosts": status["hosts"], "warnings": status["warnings"],
+            "version": status["version"], "offline": config.HOST_OFFLINE}
 
 
 def _validate_path(field: str, value: str) -> str:

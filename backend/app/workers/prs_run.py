@@ -200,7 +200,7 @@ class Worker:
                     except RuntimeError:
                         self.update();time.sleep(1)
             self.update(step='等待 PRS 執行名額')
-            slot = (jobs.root()/'.execution.lock').open('a')
+            slot = jobs.execution_lock_path().open('a')
             while True:
                 self.check_cancel()
                 try:

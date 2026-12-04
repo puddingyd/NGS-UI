@@ -42,6 +42,10 @@ def message(state) -> str:
     return f"這個工作在 {host} 上執行；請到 {host} 的網頁操作"
 
 
+def offline_message(what: str) -> str:
+    return f"這台主機（{current()}）沒有對外網路，無法{what}；請到有網路的主機（DGM）的網頁操作。"
+
+
 def require_local(state) -> None:
     if foreign(state):
         raise ForeignJobError(message(state))
