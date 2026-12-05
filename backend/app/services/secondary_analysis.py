@@ -522,7 +522,8 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _LOG_TAIL_BYTES = 64 * 1024
 # A detached tmux session is 80x24 by default: Nextflow then shortens the
 # process names ("CAL…") and lists only ~20 processes ("Plus 21 more").
-PANE_WIDTH = 160
+# 130 columns fit the 920px secondary modal at the screen's 10.5px font.
+PANE_WIDTH = 130
 PANE_HEIGHT = 100
 SCREEN_FILE = "screen.txt"
 HISTORY_LINES = 5000
@@ -903,8 +904,9 @@ def _trim_screen(text: str) -> str:
 def _capture_screen(session: str, job_dir: Path) -> str | None:
     """What the pane shows now (this host only), saved for the other host.
 
-    A session started before panes were made wide is widened once nobody is
-    attached, then left to follow the next terminal that attaches.
+    A session whose window is not PANE_WIDTH (started before the current
+    size, or left at a terminal's size) is resized once nobody is attached,
+    then left to follow the next terminal that attaches.
     """
     target = f"={session}:"
     try:
@@ -912,7 +914,7 @@ def _capture_screen(session: str, job_dir: Path) -> str | None:
             ["tmux", "display", "-p", "-t", target, "#{session_attached} #{window_width}"],
             capture_output=True, text=True, timeout=10)
         attached, _, width = size.stdout.strip().partition(" ")
-        if size.returncode == 0 and attached == "0" and width.isdigit() and int(width) < PANE_WIDTH:
+        if size.returncode == 0 and attached == "0" and width.isdigit() and int(width) != PANE_WIDTH:
             subprocess.run(["tmux", "resize-window", "-t", target,
                             "-x", str(PANE_WIDTH), "-y", str(PANE_HEIGHT)],
                            capture_output=True, timeout=10)

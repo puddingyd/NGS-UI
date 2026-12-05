@@ -436,6 +436,23 @@ def test_launch_endpoint_returns_the_reason(monkeypatch, caplog):
 
 
 @pytest.mark.skipif(not __import__("shutil").which("tmux"), reason="tmux not installed")
+def test_launch_log_narrows_an_old_wide_session(monkeypatch, tmp_path):
+    _launch_env(monkeypatch, tmp_path, "echo x\n")
+    job = tmp_path / "jobs" / "WIDE"
+    job.mkdir(parents=True)
+    (job / "launch.json").write_text(json.dumps({"session": "ngs2_WIDE", "host": secondary._host()}))
+    try:
+        subprocess.run(["tmux", "new-session", "-d", "-x", "160", "-y", "50", "-s", "ngs2_WIDE",
+                        "bash -c 'sleep 30'"], check=True)
+        secondary.launch_log("WIDE")
+        size = subprocess.run(["tmux", "display", "-p", "-t", "=ngs2_WIDE:", "#{window_width}"],
+                              capture_output=True, text=True).stdout.strip()
+        assert size == str(secondary.PANE_WIDTH)
+    finally:
+        subprocess.run(["tmux", "kill-server"], capture_output=True)
+
+
+@pytest.mark.skipif(not __import__("shutil").which("tmux"), reason="tmux not installed")
 def test_launch_log_widens_an_old_narrow_session(monkeypatch, tmp_path):
     _launch_env(monkeypatch, tmp_path, "echo x\n")
     job = tmp_path / "jobs" / "OLD"

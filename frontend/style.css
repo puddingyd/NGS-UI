@@ -4222,7 +4222,8 @@ a.disease-needs-description-star:hover { background: #fff8c5; text-decoration: u
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.secondary-command {
+/* .dragen-job-log (11px) comes later in this file, so qualify with it. */
+.dragen-job-log.secondary-command {
   max-height: 360px;
   white-space: pre-wrap;
   font-size: 10.5px;
@@ -4242,9 +4243,9 @@ a.disease-needs-description-star:hover { background: #fff8c5; text-decoration: u
 #secondary-launch-btn[hidden],
 #secondary-launch-close[hidden] { display: none; }
 /* The tmux screen: grow to fit the whole Nextflow progress list, no wrapping
-   (a wide pane keeps full process names). _fitSecondaryScreen() shrinks the
-   font so the 160 columns fit the modal width; it only scrolls sideways on
-   windows too narrow for the minimum font size. */
+   (a wide pane keeps full process names). The pane is 130 columns
+   (PANE_WIDTH), which fits the 920px modal at 10.5px; narrower windows
+   scroll sideways. */
 .secondary-launch-panel .secondary-command.secondary-launch-screen {
   /* As tall as the modal allows (90vh) minus its padding and this panel's
      header, so the whole black screen fits in the window. */

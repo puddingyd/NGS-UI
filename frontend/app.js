@@ -13955,35 +13955,10 @@ async function _secondaryRefreshLaunchLog() {
     logEl.classList.toggle("secondary-launch-screen", !!screen);
     if (screen) logEl.innerHTML = _ansiToHtml(screen);
     else logEl.textContent = info.log || "（尚無輸出）";
-    _fitSecondaryScreen(logEl);
     if (atBottom) logEl.scrollTop = logEl.scrollHeight;
   }
   if (!_SECONDARY_STATE.launchRunning) _secondaryStopLaunchPoll();
 }
-
-// The tmux pane is 160 columns wide; shrink the screen's font just enough
-// that the longest line fits the modal (920px), so there is no sideways
-// scrolling. Below the minimum size (narrow windows) it scrolls instead.
-const _SECONDARY_SCREEN_FONT_MIN = 7;
-function _fitSecondaryScreen(el) {
-  if (!el) return;
-  el.style.fontSize = "";
-  if (!el.classList.contains("secondary-launch-screen")) return;
-  const width = el.clientWidth;
-  if (!width) return;   // hidden: refit when shown again
-  const cs = getComputedStyle(el);
-  const pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
-  const base = parseFloat(cs.fontSize) || 10.5;
-  let size = base;
-  for (let i = 0; i < 4 && el.scrollWidth > width + 1 && size > _SECONDARY_SCREEN_FONT_MIN; i++) {
-    const ratio = (width - pad) / Math.max(1, el.scrollWidth - pad);
-    size = Math.max(_SECONDARY_SCREEN_FONT_MIN, Math.floor(size * ratio * 100) / 100 - 0.05);
-    el.style.fontSize = `${size}px`;
-  }
-}
-window.addEventListener("resize", () => {
-  _fitSecondaryScreen(document.getElementById("secondary-launch-log"));
-});
 
 // 「完成 (結束 tmux)」: close the pane of a finished batch (here, or on DGX over SSH).
 async function _secondaryCloseLaunch() {
