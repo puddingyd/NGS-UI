@@ -4242,7 +4242,9 @@ a.disease-needs-description-star:hover { background: #fff8c5; text-decoration: u
 #secondary-launch-btn[hidden],
 #secondary-launch-close[hidden] { display: none; }
 /* The tmux screen: grow to fit the whole Nextflow progress list, no wrapping
-   (a wide pane keeps full process names; scroll sideways if needed). */
+   (a wide pane keeps full process names). _fitSecondaryScreen() shrinks the
+   font so the 160 columns fit the modal width; it only scrolls sideways on
+   windows too narrow for the minimum font size. */
 .secondary-launch-panel .secondary-command.secondary-launch-screen {
   /* As tall as the modal allows (90vh) minus its padding and this panel's
      header, so the whole black screen fits in the window. */
