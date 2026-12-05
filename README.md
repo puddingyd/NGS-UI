@@ -11,6 +11,8 @@ v10.96：SpliceAI 改為直接查預先計算檔（`services/spliceai_lookup.py`
 
 v10.95：In-house ACMG 規則 v1.17 開啟依基因頻率門檻（`frequency.gene_threshold`：by_class "3"、classes lof／coding、PM2 × 0.2），需 `gene_af.sqlite` 並 `build_engine_results.py --all --force`。
 
+v10.107：同一個案在兩台（或兩個瀏覽器）同時編輯時不再互相覆蓋：儲存帶上版本（`report_revision`），被別人先存時伺服器回 409，網頁自動合併不同的修改，兩邊改了同一項才跳出對話框讓你選保留哪一邊。
+
 v10.106：DGM 網頁的「二級分析」可按「在 DGX 啟動」，經 SSH 在 DGX 的 tmux 執行同一套 runner 與一次一批鎖（`NGS_UI_SECONDARY_SSH`、`NGS_UI_SECONDARY_SSH_KEY`；只從 DGX 的 `hosts/dgx.env` 帶 PATH／LANG／JAVA_BIN），狀態畫面從 DGX 寫的 `screen.txt` 顯示。批次直接輸出到 tmux pane（不經 tee，保留顏色），tmux.log 於結束後寫入 pane 歷史；批次結束後可按「完成 (結束 tmux)」（`POST /api/secondary/launches/{batch}/close`）關閉 tmux。
 
 v10.105：DGX 網頁的「二級分析」建立 sample sheet 後可按「在這台啟動」，直接在 DGX 開 tmux 執行（與複製指令貼上相同的 runner 與一次一批鎖），網頁顯示執行狀態與輸出（`data/jobs/secondary/{批次}/tmux.log`）；DGM 網頁維持複製指令。見 `docs/ops/DGM_DGX_DUAL_HOST_PLAN.md` G-6；執行狀態顯示 tmux 畫面（含顏色，`screen.txt`）。

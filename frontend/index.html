@@ -927,6 +927,19 @@
     </div>
   </div>
 
+  <!-- Same case saved elsewhere: both sides changed the same items. -->
+  <div id="report-conflict-modal" class="modal hidden" role="alertdialog" aria-labelledby="report-conflict-title">
+    <div class="modal-card report-conflict-card">
+      <h2 id="report-conflict-title">另一位使用者也修改了這個個案</h2>
+      <p id="report-conflict-intro" class="muted"></p>
+      <div id="report-conflict-list"></div>
+      <div class="report-conflict-actions">
+        <button type="button" class="btn btn-ghost" data-report-conflict="theirs">改用對方的修改</button>
+        <button type="button" class="btn btn-primary" data-report-conflict="mine">保留我的修改</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 二級分析 — FASTQ picker → samplesheet.csv + DGX-2 tmux launch block. -->
   <div id="secondary-modal" class="modal hidden">
     <div class="modal-card modal-card-wide secondary-card">

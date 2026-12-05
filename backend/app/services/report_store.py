@@ -54,6 +54,42 @@ _DEFAULT = {
 _WRITE_LOCK = threading.RLock()
 
 
+class ReportConflict(RuntimeError):
+    """The case was saved by someone else after this browser loaded it.
+
+    ``info`` holds the stored revision and who saved it (and on which host),
+    so the browser can merge and save again instead of overwriting.
+    """
+
+    def __init__(self, info: dict):
+        super().__init__("此個案已被其他人儲存")
+        self.info = info
+
+
+def _revision(meta: dict) -> int:
+    try:
+        return max(0, int(meta.get("report_revision") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _saved_by(meta: dict) -> dict:
+    return {
+        "revision": _revision(meta),
+        "updated_at": meta.get("updated_at"),
+        "updated_by": meta.get("last_reviewer_username") or "",
+        "updated_from": meta.get("report_updated_from") or "",
+    }
+
+
+def _host() -> str:
+    try:
+        from .. import config
+        return str(config.HOST_ROLE or "")
+    except Exception:
+        return ""
+
+
 def _meta_path(sample_id: str) -> Path:
     return sample_layout.state_file(sample_id, "sample_metadata.json")
 
@@ -83,6 +119,10 @@ def _project_reviewer(meta: dict) -> dict:
         if k in meta:
             out[k] = meta[k]
     out["updated_at"] = meta.get("updated_at")
+    saved = _saved_by(meta)
+    out["revision"] = saved["revision"]
+    out["updated_by"] = saved["updated_by"]
+    out["updated_from"] = saved["updated_from"]
     return out
 
 
@@ -106,11 +146,27 @@ def load(sample_id: str) -> dict:
 
 @category_store.serialized
 def save(sample_id: str, payload: dict, *, user: dict | None = None) -> dict:
-    """Merge reviewer fields into sample_metadata.json."""
+    """Merge reviewer fields into sample_metadata.json.
+
+    ``base_revision`` in the payload is the revision the browser loaded (or
+    last saved).  When it differs from the stored one, another browser —
+    possibly on the other host — saved in between, and ReportConflict is
+    raised instead of overwriting.  Payloads without it (older pages,
+    scripts) are accepted as before.  Runs under the shared metadata lock,
+    which both hosts take, so the check and the write cannot interleave.
+    """
     with _WRITE_LOCK:
         p = _meta_path(sample_id)
         meta = _read_json(p)
         payload = payload or {}
+        base = payload.get("base_revision")
+        if base is not None:
+            try:
+                base = int(base)
+            except (TypeError, ValueError):
+                base = -1
+            if base != _revision(meta):
+                raise ReportConflict(_saved_by(meta))
         if "category" in payload:
             payload = dict(payload)
             payload["category"] = category_store.validate_selection(
@@ -190,6 +246,8 @@ def save(sample_id: str, payload: dict, *, user: dict | None = None) -> dict:
                     pass
         meta["updated_at"] = now
         meta.setdefault("created_at", now)
+        meta["report_revision"] = _revision(meta) + 1
+        meta["report_updated_from"] = _host()
         _write_json(p, meta)
     try:
         from . import manual_acmg

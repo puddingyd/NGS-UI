@@ -189,7 +189,13 @@ async function apiPut(path, body) {
   if (resp.status === 401) { showLoginModal(); throw new Error("not authenticated"); }
   if (!resp.ok) {
     const body = await resp.json().catch(() => ({}));
-    throw new Error(typeof body.detail === "string" ? body.detail : `${resp.status} ${resp.statusText} on ${path}`);
+    const detail = body.detail;
+    const message = typeof detail === "string" ? detail
+      : (detail && typeof detail.message === "string" ? detail.message : `${resp.status} ${resp.statusText} on ${path}`);
+    const err = new Error(message);
+    err.status = resp.status;
+    err.detail = detail;
+    throw err;
   }
   return await resp.json();
 }
@@ -326,6 +332,8 @@ async function _loadSample(LIS_ID) {
   state.snvSearchVariants = {};
   _litvar2PendingIds.clear();
   state.reports    = reports;
+  _reportBase      = _reportSnapshot(reports);
+  _mergeNotice     = "";
   state.currentLIS = LIS_ID;
   const loadedTestType = currentSampleTestType();
   state.diagnosticAnalysisVisible = loadedTestType === "TITAN-WGS"
@@ -6250,6 +6258,10 @@ async function saveAcmgEditor() {
       ACMG_score: saved.score,
       ACMG_criteria: saved.criteria_text,
     });
+    if (_reportBase) {
+      _reportBase.edits ||= {};
+      _reportBase.edits[_acmgEditor.id] = JSON.parse(JSON.stringify(state.reports.edits[_acmgEditor.id]));
+    }
     if (result.variant) {
       state.data.variants[_acmgEditor.id] = result.variant;
       if (state.snvSearchVariants?.[_acmgEditor.id]) {
@@ -9998,6 +10010,8 @@ let _autoSaveTimer = null;
 let _saveInflight = false;
 let _saveError = "";
 let _lastSavedAt = null;   // Date of the most recent successful save, for the hint label
+let _mergeNotice = "";           // shown in the save hint after an automatic merge (same-case edits)
+let _reportConflictOpen = false; // autosave pauses while the same-case conflict dialog is open
 
 function scheduleAutoSave(delayMs = 1500) {
   if (!state.currentLIS) return;
@@ -10029,6 +10043,8 @@ function updateSaveHint() {
   let msg;
   if (_saveError) {
     msg = "⚠ 儲存失敗：" + _saveError;
+  } else if (_reportConflictOpen) {
+    msg = "另一位使用者也修改了這個個案，請在對話框選擇要保留的版本";
   } else if (_saveInflight) {
     msg = "儲存中…";
   } else if (state.dirty) {
@@ -10039,7 +10055,7 @@ function updateSaveHint() {
     // reviewer knows whether the auto-save fired recently. Locale
     // toLocaleTimeString output is e.g. "下午2:30:15" / "14:30:15".
     msg = _lastSavedAt
-      ? `已儲存（${_lastSavedAt.toLocaleTimeString()}）`
+      ? `已儲存（${_lastSavedAt.toLocaleTimeString()}${_mergeNotice ? `；${_mergeNotice}` : ""}）`
       : "已儲存";
   }
   // Update every save-hint span on the page (top / mid / bottom).
@@ -10491,13 +10507,198 @@ function encodePath(p) {
   return p.split("/").map(encodeURIComponent).join("/");
 }
 
+// ---------- Concurrent edits of the same case ---------------------
+// Both hosts (and any number of browsers) can open the same case. Each
+// save carries the revision this page last saw; when someone else saved
+// in between, the server answers 409 instead of overwriting. The page then
+// fetches the latest report and merges three ways: base (what this page
+// last loaded or saved), mine (this page now), theirs (the server now).
+// Changes to different variants or fields merge without asking; when both
+// sides changed the same item, a dialog asks which version to keep.
+
+// Reviewer fields and how deep to merge them: 0 = whole value,
+// 1 = per key (e.g. per variant), 2 = per key, then per field.
+const REPORT_MERGE_FIELDS = {
+  status: 1, edits: 2, panels: 2, secondary_findings: 2,
+  manual_variants: 0, cnv_sv_merges: 0, tags: 0, comment: 0,
+  clinical_description: 0, genetic_counseling: 0, category: 0, sry_confirmed: 0,
+};
+const REPORT_FIELD_LABEL = {
+  status: "狀態", edits: "變異編輯", panels: "Secondary panel 勾選",
+  secondary_findings: "Secondary findings 勾選", manual_variants: "手動新增變異",
+  cnv_sv_merges: "CNV/SV 合併", tags: "Tags", comment: "Comment",
+  clinical_description: "Clinical presentation", genetic_counseling: "Genetic counseling",
+  category: "分類", sry_confirmed: "SRY 確認",
+};
+let _reportBase = null;          // reviewer fields as the server last had them
+let _reportConflictResolve = null;
+
+function _reportSnapshot(reports) {
+  const out = {};
+  for (const key of Object.keys(REPORT_MERGE_FIELDS)) {
+    if (reports && reports[key] !== undefined) out[key] = JSON.parse(JSON.stringify(reports[key]));
+  }
+  return out;
+}
+
+function _reportSame(a, b) {
+  return JSON.stringify(a === undefined ? null : a) === JSON.stringify(b === undefined ? null : b);
+}
+
+function _reportPlain(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+// Three-way merge of one value. Returns the merged value (`undefined` =
+// key absent) and pushes {path, mine, theirs} for items both sides changed
+// differently; those take `theirs` here and are settled by the caller.
+function _reportMergeValue(base, mine, theirs, depth, path, conflicts) {
+  if (_reportSame(mine, base)) return theirs;
+  if (_reportSame(theirs, base) || _reportSame(mine, theirs)) return mine;
+  if (depth > 0 && (_reportPlain(mine) || mine === undefined)
+      && (_reportPlain(theirs) || theirs === undefined)) {
+    const b = _reportPlain(base) ? base : {};
+    const m = _reportPlain(mine) ? mine : {};
+    const t = _reportPlain(theirs) ? theirs : {};
+    const out = {};
+    for (const key of new Set([...Object.keys(b), ...Object.keys(m), ...Object.keys(t)])) {
+      const value = _reportMergeValue(b[key], m[key], t[key], depth - 1, [...path, key], conflicts);
+      if (value !== undefined) out[key] = value;
+    }
+    return out;
+  }
+  conflicts.push({ path, mine, theirs });
+  return theirs;
+}
+
+function _reportMerge(base, mine, theirs) {
+  const conflicts = [];
+  const merged = {};
+  for (const [key, depth] of Object.entries(REPORT_MERGE_FIELDS)) {
+    const value = _reportMergeValue(
+      base?.[key], mine?.[key], theirs?.[key], depth, [key], conflicts,
+    );
+    if (value !== undefined) merged[key] = value;
+  }
+  return { merged, conflicts };
+}
+
+// Put `value` at `path` inside `target` (removing it when undefined).
+function _reportSetPath(target, path, value) {
+  let node = target;
+  for (const key of path.slice(0, -1)) {
+    if (!_reportPlain(node[key])) node[key] = {};
+    node = node[key];
+  }
+  const last = path[path.length - 1];
+  if (value === undefined) delete node[last];
+  else node[last] = JSON.parse(JSON.stringify(value));
+}
+
+function _reportValueText(value) {
+  if (value === undefined || value === null || value === "") return "（空白）";
+  if (value === true) return "是";
+  if (value === false) return "否";
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  return text.length > 80 ? `${text.slice(0, 80)}…` : text;
+}
+
+function _reportConflictItem(path) {
+  const [field, key, sub] = path;
+  const label = REPORT_FIELD_LABEL[field] || field;
+  if (key === undefined) return label;
+  const v = state.data?.variants?.[key] || state.data?.cnv_sv?.[key] || state.data?.mito?.[key];
+  const gene = v?.gene_symbol || v?.gene || "";
+  const name = gene ? `${gene} ${key}` : key;
+  return sub === undefined ? `${name} 的${label}` : `${name} 的 ${sub}`;
+}
+
+function _reportWhoText(info) {
+  const who = info?.updated_by || "另一位使用者";
+  const host = info?.updated_from ? `（在 ${String(info.updated_from).toUpperCase()}）` : "";
+  const when = info?.updated_at ? new Date(info.updated_at).toLocaleTimeString() : "";
+  return `${who}${host}${when ? ` 於 ${when}` : ""}`;
+}
+
+function _showReportConflict(info, conflicts) {
+  const intro = document.getElementById("report-conflict-intro");
+  const list = document.getElementById("report-conflict-list");
+  if (intro) {
+    intro.textContent = `${_reportWhoText(info)} 儲存了這個個案。兩邊不同的修改已合併；`
+      + `以下 ${conflicts.length} 項兩邊都改了，請選擇要保留哪一邊。`;
+  }
+  if (list) {
+    list.innerHTML = `<table class="report-conflict-table"><thead><tr>
+      <th>項目</th><th>我的修改</th><th>對方的修改</th></tr></thead><tbody>${
+      conflicts.map(c => `<tr><td>${escapeHtml(_reportConflictItem(c.path))}</td>
+        <td>${escapeHtml(_reportValueText(c.mine))}</td>
+        <td>${escapeHtml(_reportValueText(c.theirs))}</td></tr>`).join("")
+    }</tbody></table>`;
+  }
+  _reportConflictOpen = true;
+  updateSaveHint();
+  showModal("report-conflict-modal");
+  return new Promise(resolve => { _reportConflictResolve = resolve; });
+}
+
+function _closeReportConflict(choice) {
+  hideModal("report-conflict-modal");
+  _reportConflictOpen = false;
+  const resolve = _reportConflictResolve;
+  _reportConflictResolve = null;
+  if (resolve) resolve(choice);
+}
+document.addEventListener("click", ev => {
+  const button = ev.target.closest?.("[data-report-conflict]");
+  if (button) _closeReportConflict(button.dataset.reportConflict);
+});
+
+// The same defaults the page applies when it loads a case, so a merged
+// report compares equal to the server copy when nothing of ours is left.
+function _reportFillDefaults(reports) {
+  if (!reports.secondary_findings || typeof reports.secondary_findings !== "object") reports.secondary_findings = {};
+  if (!Array.isArray(reports.tags)) reports.tags = [];
+  if (!Array.isArray(reports.manual_variants)) reports.manual_variants = [];
+  if (!Array.isArray(reports.cnv_sv_merges)) reports.cnv_sv_merges = [];
+  return reports;
+}
+
+// After a 409: fetch the latest report, merge, and leave state.reports
+// holding the merged result on top of the latest revision. Returns false
+// when the case changed under us (switched away) and nothing was merged.
+async function _mergeLatestReport(sid, lis, info) {
+  const latest = await apiFetch(`/samples/${encodeURIComponent(sid)}/report`);
+  if (!latest || state.currentLIS !== lis) return false;
+  _reportFillDefaults(latest);
+  const theirs = _reportSnapshot(latest);
+  const { merged, conflicts } = _reportMerge(_reportBase, _reportSnapshot(state.reports), theirs);
+  if (conflicts.length) {
+    const choice = await _showReportConflict(latest, conflicts);
+    if (state.currentLIS !== lis) return false;
+    if (choice === "mine") conflicts.forEach(c => _reportSetPath(merged, c.path, c.mine));
+  }
+  for (const key of Object.keys(REPORT_MERGE_FIELDS)) {
+    if (merged[key] === undefined) delete state.reports[key];
+    else state.reports[key] = merged[key];
+  }
+  _reportFillDefaults(state.reports);
+  for (const key of ["revision", "updated_at", "updated_by", "updated_from", "category_revision"]) {
+    if (latest[key] !== undefined) state.reports[key] = latest[key];
+  }
+  _reportBase = theirs;
+  _mergeNotice = `已合併 ${_reportWhoText(info || latest)} 的修改`;
+  renderAll();
+  return true;
+}
+
 async function saveChanges(opts = {}) {
   // opts.silent: don't pop an alert on failure (auto-save calls this
   // with silent=true; manual 💾 clicks pass nothing → loud failure).
-  if (!state.currentLIS || _saveInflight || _categoryEditor.busy) return;
+  if (!state.currentLIS || _saveInflight || _categoryEditor.busy || _reportConflictOpen) return;
   if (!state.dirty) return;
   _saveInflight = true;
   _saveError = "";
+  _mergeNotice = "";
   // Cancel any pending debounced save; this call is the save.
   clearTimeout(_autoSaveTimer);
 
@@ -10513,11 +10714,37 @@ async function saveChanges(opts = {}) {
       m => m.status === "1" && (m.position || "").trim() !== ""
     );
     state.reports.yield = (hasAutoCausative || hasManualCausative) ? 1 : 0;
-    const row = (state.index || []).find(r => r.LIS_ID === state.currentLIS);
-    const sid = row?.sample_id || state.currentLIS;
-    await apiPut(`/samples/${encodeURIComponent(sid)}/report`, state.reports);
+    const lis = state.currentLIS;
+    const row = (state.index || []).find(r => r.LIS_ID === lis);
+    const sid = row?.sample_id || lis;
+    let saved = null;
+    let sent = null;
+    // A conflict merges and tries again; a second conflict right away is
+    // unusual (three people saving at once), so stop after a few rounds.
+    for (let attempt = 0; attempt < 3 && !saved; attempt += 1) {
+      sent = _reportSnapshot(state.reports);
+      try {
+        saved = await apiPut(`/samples/${encodeURIComponent(sid)}/report`,
+          { ...state.reports, base_revision: state.reports.revision ?? 0 });
+      } catch (e) {
+        if (e.status !== 409 || e.detail?.code !== "report_conflict") throw e;
+        if (!(await _mergeLatestReport(sid, lis, e.detail))) return;
+        if (_reportSame(_reportSnapshot(state.reports), _reportBase)) {
+          // Nothing of ours left after the merge: the server already has it.
+          sent = _reportSnapshot(state.reports);
+          saved = {};
+        }
+      }
+    }
+    if (!saved) throw new Error("其他人同時在儲存這個個案，請稍後再按儲存");
+    if (state.currentLIS !== lis) return;
+    for (const key of ["revision", "updated_at", "updated_by", "updated_from"]) {
+      if (saved[key] !== undefined) state.reports[key] = saved[key];
+    }
+    _reportBase = sent;
     if (row) row.Category = state.reports.category || "";
-    state.dirty = false;
+    // Edits made while the request was in flight stay dirty and are saved next.
+    state.dirty = !_reportSame(_reportSnapshot(state.reports), sent);
     _lastSavedAt = new Date();
     refreshCategoryOptions().catch(() => {});
   } catch (e) {
@@ -12077,7 +12304,7 @@ document.addEventListener("click", ev => {
   // is the only direct child; everything else (the dim) is the modal
   // itself. Route through hideModal() so per-modal teardown runs.
   if (t.matches?.(".modal")) {
-    if (t.id === "sample-loading-modal") return;
+    if (t.id === "sample-loading-modal" || t.id === "report-conflict-modal") return;
     hideModal(t.id);
   }
 });
@@ -12089,7 +12316,7 @@ document.addEventListener("keydown", ev => {
       hideModal("category-manager-modal");
       return;
     }
-    document.querySelectorAll(".modal:not(.hidden):not(#sample-loading-modal)").forEach(m => m.classList.add("hidden"));
+    document.querySelectorAll(".modal:not(.hidden):not(#sample-loading-modal):not(#report-conflict-modal)").forEach(m => m.classList.add("hidden"));
   }
 });
 
