@@ -398,3 +398,19 @@ def test_samplesheet_reports_whether_this_host_can_launch(monkeypatch, tmp_path)
                                           batch_name="B9")
     assert result["can_launch"] is False and result["reason"]
     assert "tmux attach" in result["command"]
+
+
+def test_launch_endpoint_returns_the_reason(monkeypatch, caplog):
+    import pytest
+    from fastapi import HTTPException
+    from app.routers import secondary as router
+
+    def refuse(batch, seq, user=""):
+        raise ValueError("這台沒有 tmux。")
+
+    monkeypatch.setattr(router.secondary_analysis, "launch", refuse)
+    with caplog.at_level("WARNING"), pytest.raises(HTTPException) as info:
+        router.post_launch({"batch_name": "B1", "seq_type": "WES"}, user={"username": "u"})
+    assert info.value.status_code == 400
+    assert info.value.detail == "這台沒有 tmux。"
+    assert "這台沒有 tmux。" in caplog.text

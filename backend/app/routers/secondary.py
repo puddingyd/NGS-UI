@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException
 
 from ..auth import current_user
 from ..services import secondary_analysis, file_index
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/api/secondary",
@@ -102,18 +105,20 @@ def get_launch_status():
 
 @router.post("/launch")
 def post_launch(payload: dict = Body(...), user=Depends(current_user)):
+    batch = payload.get("batch_name") or ""
     try:
         return secondary_analysis.launch(
-            payload.get("batch_name") or "", payload.get("seq_type") or "",
-            user=_username(user))
+            batch, payload.get("seq_type") or "", user=_username(user))
     except secondary_analysis.LaunchConflict as e:
-        raise HTTPException(409, str(e))
+        code, detail = 409, str(e)
     except FileNotFoundError as e:
-        raise HTTPException(404, str(e))
+        code, detail = 404, str(e)
     except ValueError as e:
-        raise HTTPException(400, str(e))
+        code, detail = 400, str(e)
     except (OSError, RuntimeError) as e:
-        raise HTTPException(500, f"啟動二級分析失敗：{e}")
+        code, detail = 500, f"啟動二級分析失敗：{e}"
+    log.warning("secondary launch %s refused (%s): %s", batch, code, detail)
+    raise HTTPException(code, detail)
 
 
 @router.get("/launches/{batch_name}/log")

@@ -138,8 +138,23 @@ async function apiFetch(path, init = {}) {
     throw new Error("not authenticated");
   }
   if (resp.status === 404) return null;
-  if (!resp.ok) throw new Error(`${resp.status} ${resp.statusText} on ${path}`);
+  if (!resp.ok) throw await _apiError(resp, path);
   return await resp.json();
+}
+
+// Error with the server's reason (FastAPI "detail") appended, so alerts
+// say why a request failed instead of only "400 Bad Request".
+async function _apiError(resp, path) {
+  let detail = "";
+  try {
+    const body = await resp.json();
+    const d = body?.detail;
+    detail = typeof d === "string" ? d : (d ? JSON.stringify(d) : "");
+  } catch (_) { /* not JSON */ }
+  const err = new Error(`${resp.status} ${resp.statusText} on ${path}${detail ? `：${detail}` : ""}`);
+  err.status = resp.status;
+  err.detail = detail;
+  return err;
 }
 
 // Server paths shown in the delete confirmation come from /api/host, so the
@@ -13607,11 +13622,18 @@ async function _secondaryLaunch() {
   const btn = document.getElementById("secondary-launch-btn");
   if (btn) { btn.disabled = true; btn.textContent = "啟動中…"; }
   try {
-    await apiFetch("/secondary/launch", {
+    const resp = await fetch(`${API_BASE}/secondary/launch`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      cache: "no-store",
+      credentials: "same-origin",
+      headers: { "Accept": "application/json", "Content-Type": "application/json" },
       body: JSON.stringify({ batch_name: result.batch_name, seq_type: result.seq_type }),
     });
+    if (resp.status === 401) { showLoginModal(); throw new Error("請先登入"); }
+    if (!resp.ok) {
+      const err = await _apiError(resp, "/secondary/launch");
+      throw new Error(err.detail || err.message);
+    }
     if (btn) btn.textContent = "已啟動";
     _SECONDARY_STATE.launchedBatch = result.batch_name;
     await _secondaryRefreshLaunchLog();
