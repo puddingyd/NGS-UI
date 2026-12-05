@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="./hpo_graph.css" />
   <link rel="stylesheet" href="./prs.css" />
   <link rel="stylesheet" href="./files.css" />
+  <link rel="stylesheet" href="./host_settings.css" />
 </head>
 <body>
   <header class="topbar">
@@ -29,6 +30,7 @@
       <a id="btn-omim-capture" class="btn btn-ghost" href="/omim/" target="_blank" rel="noopener" hidden title="OMIM：查詢基因、待補清單、擷取與更新清單">OMIM</a>
       <button id="btn-upload-list" class="btn btn-ghost" type="button" hidden title="上傳未完成報告清單 xlsx（建立 LIS_ID ↔ MRN ↔ 姓名 對應）">上傳個案清單</button>
       <input id="upload-list-file" type="file" accept=".xlsx,.xlsm" multiple hidden />
+      <button id="btn-host-settings" class="btn btn-ghost" type="button" hidden title="各主機的平台 reference 與 Nextflow 工作目錄（儲存後立即生效）">設定</button>
     </div>
   </header>
 
@@ -929,6 +931,19 @@
     </div>
   </div>
 
+  <!-- Same case saved elsewhere: both sides changed the same items. -->
+  <div id="report-conflict-modal" class="modal hidden" role="alertdialog" aria-labelledby="report-conflict-title">
+    <div class="modal-card report-conflict-card">
+      <h2 id="report-conflict-title">另一位使用者也修改了這個個案</h2>
+      <p id="report-conflict-intro" class="muted"></p>
+      <div id="report-conflict-list"></div>
+      <div class="report-conflict-actions">
+        <button type="button" class="btn btn-ghost" data-report-conflict="theirs">改用對方的修改</button>
+        <button type="button" class="btn btn-primary" data-report-conflict="mine">保留我的修改</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 二級分析 — FASTQ picker → samplesheet.csv + DGX-2 tmux launch block. -->
   <div id="secondary-modal" class="modal hidden">
     <div class="modal-card modal-card-wide secondary-card">
@@ -991,12 +1006,26 @@
         <div class="secondary-tmux-help muted">請將完整指令貼到 DGX2 terminal 執行；NGS-UI 所在的 DGM 不會直接刪除 DGX2 檔案。</div>
       </div>
 
+      <div id="secondary-launch-panel" class="secondary-launch-panel" hidden>
+        <div class="secondary-result-head">
+          <strong>執行狀態</strong>
+          <span id="secondary-launch-meta" class="muted"></span>
+          <button id="secondary-launch-close" class="btn btn-ghost dragen-toolbar-btn" type="button" hidden
+                  title="這批已結束：關閉 tmux 視窗（不必再開終端機輸入 exit）">完成 (結束 tmux)</button>
+          <button id="secondary-launch-refresh" class="btn btn-ghost dragen-toolbar-btn" type="button">重新整理</button>
+        </div>
+        <pre id="secondary-launch-log" class="dragen-job-log secondary-command"></pre>
+      </div>
+
       <div id="secondary-result-panel" class="secondary-result-panel" hidden>
         <div class="secondary-result-head">
           <strong>DGX2 執行指令</strong>
           <span id="secondary-result-meta" class="muted"></span>
+          <button id="secondary-launch-btn" class="btn btn-primary dragen-toolbar-btn" type="button" hidden
+                  title="在這台主機的 tmux 直接執行這一批（與複製指令到終端機貼上相同）">在這台啟動</button>
           <button id="secondary-copy-command" class="btn btn-ghost dragen-toolbar-btn" type="button">複製</button>
         </div>
+        <p id="secondary-launch-note" class="muted secondary-launch-note" hidden></p>
         <pre id="secondary-command" class="dragen-job-log secondary-command"></pre>
         <p id="secondary-result-qc" class="muted" hidden></p>
         <div class="secondary-tmux-help muted">

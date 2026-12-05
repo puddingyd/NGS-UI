@@ -52,10 +52,12 @@ import sys
 import tempfile
 from array import array
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+from app.default_paths import biotools_dir  # noqa: E402  (stdlib only)
 
 DEFAULT_DB = os.environ.get(
     "NGS_UI_INHOUSE_AF_DB",
-    str(Path.home() / "NGS_UI" / "biotools" / "inhouse_af" / "inhouse_af.hg38.vcf.gz"),
+    str(biotools_dir() / "inhouse_af" / "inhouse_af.hg38.vcf.gz"),
 )
 COL_AC, COL_AN, COL_AF = "INHOUSE_AC", "INHOUSE_AN", "INHOUSE_AF"
 _SYMBOLIC = {"*", ".", "", "<NON_REF>", "<*>"}

@@ -1,5 +1,6 @@
 """Platform-owned PRS execution paths; scientific resources remain read-only."""
 import hashlib
+import re
 import json
 import os
 from pathlib import Path
@@ -7,10 +8,11 @@ import shutil
 import shlex
 import tempfile
 
-from .. import config
+from .. import config, default_paths
 from . import prs, sample_layout, container_runtime, nextflow_work
 
 VERSION = 'NGS_UI_PRS_PATHS_V1'
+PLATFORM_SITE = config.REPO_ROOT / 'research/prs/platform_site'
 SCORE_FILES = ('summary.json', 'scores.tsv', 'report.md', 'status.json',
                'inputs.lock.json', 'missing_loci.tsv.gz')
 QC_FILES = ('qc.json', 'qc.tsv', 'report.md', 'missing_high_weight.tsv')
@@ -62,6 +64,48 @@ def container_tmp_options(paths):
             '--env', f'TMPDIR={path},TMP={path},TEMP={path}']
 
 
+def container_bind_options():
+    """Bind this host's platform reference, work root and datalake mounts
+    (they need not be below /home, which the frozen configs bind)."""
+    binds = [b for b in default_paths.container_binds()
+             if not any(c in b for c in (':', ',', '\n', '\r', '\0'))]
+    return ['--bind', ','.join(binds)] if binds else []
+
+
+INCLUDE_RE = re.compile(r"(includeConfig\s*\(?\s*)(['\"])([^'\"$]+)\2")
+
+
+def rendered_source(key, cfg, runtime):
+    """A source Nextflow config with @NGS_UI_*@ tokens (resources moved into the
+    platform reference) rendered for this host: (path to include, {file: text}),
+    or None when neither it nor a config it includes has tokens.  Relative
+    includes are made absolute; included configs with tokens are rendered too."""
+    files = {}
+    path = _render(Path(cfg[key]).resolve(), runtime, files, 0)
+    return (path, files) if files else None
+
+
+def _render(source, runtime, files, depth):
+    text = source.read_text(encoding='utf-8')
+    if depth > 8:
+        raise ValueError(f'Nextflow config 引用層數過多：{source}')
+
+    def include(m):
+        target = Path(m.group(3))
+        if not target.is_absolute():
+            target = source.parent/target
+        if target.is_file():
+            target = _render(target.resolve(), runtime, files, depth + 1)
+        return m.group(1) + m.group(2) + str(target) + m.group(2)
+
+    rendered = default_paths.expand_tokens(INCLUDE_RE.sub(include, text))
+    if '@NGS_UI_' not in text and not any(str(p) in rendered for p in files):
+        return source
+    out = runtime/'configs'/f'source-{source.stem}-{hashlib.sha256(rendered.encode()).hexdigest()}.config'
+    files[out] = rendered
+    return out
+
+
 def execution_config(sid, cfg):
     return _execution_config(cfg, layout(sid, cfg))
 
@@ -97,9 +141,14 @@ def _execution_config(cfg, paths):
     project = Path(paths['project'])
     runtime = project / '.runtime'
     effective = {**cfg, 'project': str(project), 'raw_work': str(project)}
-    tmp_options = shlex.join(container_tmp_options(paths))
+    tmp_options = shlex.join(container_tmp_options(paths) + container_bind_options())
     wrappers = {}
     for key in ('raw_nextflow_config', 'ancestry_nextflow_config'):
+        include = Path(cfg[key]).resolve()
+        rendered = rendered_source(key, cfg, runtime)
+        if rendered is not None:
+            include, files = rendered
+            wrappers.update(files)
         # Keep source include locations intact, then override execution-only
         # destinations, including values inside the selected singularity profile.
         overrides = '\n'.join(f'{k} = {groovy_string(v)}' for k, v in (
@@ -114,7 +163,7 @@ def _execution_config(cfg, paths):
             f"((singularity.runOptions ?: '').contains({literal}) ? singularity.runOptions : "
             f"((singularity.runOptions ?: '') + ' ' + {literal}).trim())\n")
         text = ('// NGS-UI: preserve model/process settings; own writable paths.\n'
-                f'includeConfig {groovy_string(Path(cfg[key]).resolve())}\n'
+                f'includeConfig {groovy_string(include)}\n'
                 f'{overrides}\n{container_overrides}'
                 f'profiles {{\n  singularity {{\n{overrides}\n{container_overrides}  }}\n}}\n')
         path = runtime/'configs'/f'{key}-{hashlib.sha256(text.encode()).hexdigest()}.config'
@@ -162,7 +211,7 @@ def environment(paths, run_id, stage):
         'APPTAINER_TMPDIR': runtime/'tmp', 'SINGULARITY_TMPDIR': runtime/'tmp',
         'TMPDIR': runtime/'tmp', 'TMP': runtime/'tmp', 'TEMP': runtime/'tmp',
     }
-    env = dict(os.environ)
+    env = default_paths.job_env()  # locations in force when the job started
     # Keep the task database/history alongside each actual Nextflow launch.
     env.pop('NXF_CACHE_DIR', None)
     env.pop('NXF_WORK', None)  # Both frozen entry points explicitly supply -w.
@@ -171,7 +220,8 @@ def environment(paths, run_id, stage):
     tmp = str(container_tmp(paths))
     # Direct Apptainer calls in the frozen raw script do not use Nextflow's
     # runOptions. Cover them too, preserving administrator-supplied bind paths.
-    required = [f'{tmp}:{tmp}', f'{tmp}:/tmp', f'{tmp}:/var/tmp']
+    # The platform reference first: the temporary-directory binds stay last.
+    required = [*default_paths.container_binds(), f'{tmp}:{tmp}', f'{tmp}:/tmp', f'{tmp}:/var/tmp']
     env.update(container_runtime.job_bind_environment(env, config.TERTIARY_NF_WORK_ROOT, required))
     # This is a new job boundary, not an inherited tertiary lease. The PRS
     # worker acquires and explicitly passes its own lease to each command.
@@ -181,6 +231,9 @@ def environment(paths, run_id, stage):
         for name in ('TMPDIR', 'TMP', 'TEMP'):
             env[prefix+name] = tmp
     env['PYTHONDONTWRITEBYTECODE'] = '1'
+    # Frozen entry points and their child processes check the model lock by
+    # content (research/prs/model_lock.py via platform_site/sitecustomize.py).
+    env['PYTHONPATH'] = os.pathsep.join(p for p in (str(PLATFORM_SITE), env.get('PYTHONPATH', '')) if p)
     return cwd, env
 
 

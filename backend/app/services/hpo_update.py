@@ -25,8 +25,10 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .. import default_paths
 from ..config import JOBS_DIR, PHENO_DATA_DIR, REPO_ROOT
 from . import hpo_gene_table as H
+from . import job_host
 
 RELEASE_URL = "https://github.com/obophenotype/human-phenotype-ontology/releases/{part}/{name}"
 RELEASE_FILES = ("hp.obo", "phenotype.hpoa", "genes_to_disease.txt")
@@ -251,6 +253,7 @@ def run(release: str = "latest", *, data_dir: Path = PHENO_DATA_DIR, kb_root: Pa
 
 # ── background job (button) ───────────────────────────────────────────────
 def _write_state(payload: dict) -> None:
+    payload = job_host.stamp(dict(payload))
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = STATE_PATH.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -287,7 +290,8 @@ def _lock(path: Path, *, blocking: bool):
 
 def status() -> dict:
     state = _read_state()
-    running = state.get("state") in {"queued", "running"} and _pid_alive(state.get("pid"))
+    running = state.get("state") in {"queued", "running"} and (
+        job_host.foreign(state) or _pid_alive(state.get("pid")))
     if state.get("state") in {"queued", "running"} and not running and state.get("pid"):
         state = {**state, "state": "failed", "finished_at": _now(),
                  "error": state.get("error") or "更新程序已中止"}
@@ -304,7 +308,7 @@ def start_background(release: str = "latest", user: str = "") -> dict:
         _write_state({"run_id": run_id, "state": "queued", "step": "準備中", "release": release, "user": user,
                       "created_at": _now(), "started_at": None, "finished_at": None, "pid": None,
                       "error": None, "log": []})
-        env = os.environ.copy()
+        env = default_paths.job_env()
         backend = str(REPO_ROOT / "backend")
         env["PYTHONPATH"] = backend + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
         with LOG_PATH.open("a", buffering=1, encoding="utf-8") as log:

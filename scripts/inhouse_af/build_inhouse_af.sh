@@ -41,7 +41,7 @@
 # Usage:
 #   scripts/inhouse_af/build_inhouse_af.sh \
 #     --list   cohort_gvcfs.txt \
-#     --out    $NGS_UI_HOME/biotools/inhouse_af/inhouse_af.hg38.vcf.gz \
+#     --out    $NGS_UI_BIOTOOLS_DIR/inhouse_af/inhouse_af.hg38.vcf.gz \
 #     [--ref     /home/datalake_Intermediate/pipeline/reference/hg38/Homo_sapiens_assembly38.fasta] \
 #     [--bed     primary_contigs.bed]   # restrict to chr1-22,X,Y,M — skip the
 #                                       # ~3340 decoy/alt/HLA contigs (much faster)

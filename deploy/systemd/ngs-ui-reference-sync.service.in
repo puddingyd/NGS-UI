@@ -1,0 +1,20 @@
+# Rendered by scripts/install_ngs_ui_service.py; edit the template, not the
+# installed copy. Host-specific values live in @ENV_FILE@.
+# DGM only: copies this host's reference tree to the datalake master that DGX
+# reads (scripts/ngs_ui_reference.py sync --push). Skipped while a DGX job runs.
+[Unit]
+Description=Copy the NGS-UI reference databases to the datalake master (@HOST@)
+After=remote-fs.target
+RequiresMountsFor=@NGS_UI_HOME@ @BIOTOOLS_DIR@
+
+[Service]
+Type=oneshot
+User=@USER@
+UMask=0002
+WorkingDirectory=@REPO@
+Environment=NGS_UI_HOME=@NGS_UI_HOME@
+EnvironmentFile=@ENV_FILE@
+ExecStart=@PYTHON@ @REPO@/scripts/ngs_ui_reference.py sync --push --apply --if-idle
+TimeoutStartSec=infinity
+Nice=10
+IOSchedulingClass=idle

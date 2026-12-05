@@ -58,7 +58,10 @@ def is_current(raw_tsv: Path, index_path: Path | None = None) -> bool:
     try:
         with sqlite3.connect(index_path) as conn:
             meta = _read_meta(conn)
-            return all(meta.get(key) == value for key, value in expected.items())
+            # The raw TSV's location is not compared (size/mtime are): the same
+            # file is reached through /home/datalake_* or /datalake_*.
+            return all(meta.get(key) == value for key, value in expected.items()
+                       if key != "source_path")
     except sqlite3.Error:
         return False
 

@@ -15,7 +15,19 @@ import sys
 import tempfile
 from pathlib import Path
 
-from ..config import GPN_STAR_DIR
+from .. import config
+
+
+def __getattr__(name):
+    # Host-specific default, resolved on each access (settings page).
+    if name == "GPN_STAR_DIR":
+        return config.GPN_STAR_DIR
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _default_dir():
+    value = globals().get("GPN_STAR_DIR")
+    return value if value is not None else config.GPN_STAR_DIR
 
 MODEL = "gpn-star-hg38-m447-200m"
 SCORE_FIELD = "llr_calibrated"
@@ -43,7 +55,7 @@ def _file_signature(path: Path) -> dict:
 
 
 def database_signature(db_path: Path | None = None, *, model: str = MODEL) -> dict:
-    root = Path(db_path or GPN_STAR_DIR)
+    root = Path(db_path or _default_dir())
     try:
         version = importlib.metadata.version("polars")
     except importlib.metadata.PackageNotFoundError:
@@ -63,7 +75,7 @@ def shard_path(root: Path, chrom: str, model: str = MODEL) -> Path:
 
 
 def validate_database(db_path: Path | None = None, *, model: str = MODEL) -> dict:
-    root = Path(db_path or GPN_STAR_DIR)
+    root = Path(db_path or _default_dir())
     manifest = json.loads(manifest_path(root, model).read_text(encoding="utf-8"))
     if (manifest.get("model") != model or manifest.get("assembly") != "hg38"
             or manifest.get("score_field") != SCORE_FIELD
@@ -135,7 +147,7 @@ def query_scores_db(root: Path, keys: set[tuple], model: str = MODEL) -> dict[tu
 
 
 def annotate_review_tsv(tsv_path: Path, db_path: Path | None = None, *, required: bool = False, model: str = MODEL) -> dict:
-    root = Path(db_path or GPN_STAR_DIR)
+    root = Path(db_path or _default_dir())
     column = SCORE_COLUMNS[model]
     tsv = Path(tsv_path)
     stats = {"status": "failed", "model": model, "assembly": "hg38",

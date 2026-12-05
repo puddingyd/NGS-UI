@@ -2,8 +2,8 @@
 # installed copy. Host-specific values live in @ENV_FILE@.
 [Unit]
 Description=NGS-UI RQ worker (Exomiser + LIRICAL) (@HOST@)
-After=network.target remote-fs.target redis.service ngs-ui.service
-RequiresMountsFor=@NGS_UI_HOME@
+After=network.target remote-fs.target redis.service ngs-ui-redis.service ngs-ui.service
+RequiresMountsFor=@NGS_UI_HOME@ @BIOTOOLS_DIR@
 
 [Service]
 Type=simple

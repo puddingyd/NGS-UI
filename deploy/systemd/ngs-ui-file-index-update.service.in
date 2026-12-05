@@ -3,7 +3,7 @@
 [Unit]
 Description=Refresh the shared NGS-UI FASTQ/BAM/VCF file index (@HOST@)
 After=remote-fs.target ngs-ui.service
-RequiresMountsFor=@NGS_UI_HOME@
+RequiresMountsFor=@NGS_UI_HOME@ @BIOTOOLS_DIR@
 
 [Service]
 Type=oneshot

@@ -26,14 +26,25 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .. import config
+from .. import config, default_paths
 from ..config import (DRAGEN_VCF_ROOTS, INHOUSE_VCF_ROOTS,
                        LEGACY_DRAGEN_JOBS_DIR, TERTIARY_JOBS_DIR,
                        PIPELINE_VCF_INDEX_PATH,
                        PIPELINE_VCF_INDEX_TTL_HOURS, PIPELINE_OUT_ROOT,
-                       LEGACY_PIPELINE_OUT_ROOT, REPO_ROOT,
-                       TERTIARY_NF_WORK_ROOT)
-from . import sample_layout, nextflow_work, category_store
+                       LEGACY_PIPELINE_OUT_ROOT, REPO_ROOT)
+from . import sample_layout, nextflow_work, category_store, job_host
+
+def __getattr__(name):
+    # Host-specific Nextflow work root, resolved on each access (settings page).
+    if name == "TERTIARY_NF_WORK_ROOT":
+        return config.TERTIARY_NF_WORK_ROOT
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _nf_work_root() -> Path:
+    value = globals().get("TERTIARY_NF_WORK_ROOT")
+    return Path(value if value is not None else config.TERTIARY_NF_WORK_ROOT)
+
 
 # Final pipeline steps, in order — the worker writes the current one
 # into state.json so the UI can show progress.
@@ -359,6 +370,9 @@ def is_running(job_id: str) -> bool:
     st = load_state(job_id)
     if st is None or st.get("state") in ("done", "failed", "cancelled"):
         return False
+    if job_host.foreign(st):
+        # Started on the other host: its PID means nothing here.
+        return True
     pid_file = _pid_path(job_id)
     if not pid_file.is_file():
         return False
@@ -613,6 +627,8 @@ def cleanup_nf_work() -> dict:
     """Skip active lineages, adopted work and published output references."""
     busy = set()
     for job in _active_tertiary_jobs():
+        if job_host.foreign(job):
+            continue                    # another host's work root, not this one
         mode = job.get('pipeline_type') or job.get('mode')
         busy.update({'dragen', 'nckuh'} if mode not in {'dragen', 'nckuh', 'inhouse'}
                     else {'nckuh' if mode == 'inhouse' else mode})
@@ -621,13 +637,14 @@ def cleanup_nf_work() -> dict:
         # Also honor the pre-upgrade cache locks. Old workers do not yet hold
         # lifetime leases; process inspection fails closed for manual/orphan runs.
         for scope in ('dragen', 'nckuh'):
-            try:
-                handles.append(nextflow_work.open_lock(
-                    TERTIARY_JOBS_DIR / '.nextflow_locks' / f'{scope}.lock', blocking=False))
-            except BlockingIOError:
-                busy.add(scope)
+            for path in (nextflow_cache_lock_path(scope),
+                         TERTIARY_JOBS_DIR / '.nextflow_locks' / f'{scope}.lock'):
+                try:
+                    handles.append(nextflow_work.open_lock(path, blocking=False))
+                except BlockingIOError:
+                    busy.add(scope)
         return nextflow_work.cleanup(
-            TERTIARY_NF_WORK_ROOT, tertiary=True, busy_scopes=busy,
+            _nf_work_root(), tertiary=True, busy_scopes=busy,
             output_roots=(PIPELINE_OUT_ROOT, LEGACY_PIPELINE_OUT_ROOT),
             preserve_paths=(config.PRS_WORK_ROOT,))
     finally:
@@ -1020,7 +1037,11 @@ def start_job(
         prs_jobs.settings()  # Fail early on missing resources, before a long tertiary run.
 
     scope = "dragen" if mode == "dragen" else "nckuh"
-    with nextflow_work.acquire_lease(TERTIARY_NF_WORK_ROOT, scope) as work_lease:
+    # Locations in force now (settings page); the whole job uses this set.
+    job_env = default_paths.job_env()
+    work_root = _nf_work_root()
+    job_env["NGS_UI_TERTIARY_NF_WORK_ROOT"] = str(work_root)
+    with nextflow_work.acquire_lease(work_root, scope) as work_lease:
         job_id = f"{int(time.time())}-{uuid.uuid4().hex[:8]}"
         jdir = _job_dir(job_id)
         jdir.mkdir(parents=True, exist_ok=True)
@@ -1052,6 +1073,8 @@ def start_job(
             "step_started_at": created_at,
             "step_history":   [{"step": "queued", "started_at": created_at}],
             "nextflow_step_history": [],
+            "paths":          default_paths.snapshot_of(job_env),
+            "host":           job_host.current(),
         })
 
         log_fh = _log_path(job_id).open("w", buffering=1)
@@ -1074,10 +1097,10 @@ def start_job(
             cmd.append("--without-pgx")
         if mito_vcf: cmd += ["--mito-vcf", mito_vcf]
 
-        env = os.environ.copy()
+        env = dict(job_env)
         env.setdefault("PYTHONPATH", str(REPO_ROOT / "backend"))
 
-        env.update(nextflow_work.lease_env(TERTIARY_NF_WORK_ROOT, scope, work_lease))
+        env.update(nextflow_work.lease_env(work_root, scope, work_lease))
         proc = subprocess.Popen(
             cmd,
             stdout=log_fh, stderr=subprocess.STDOUT,
@@ -1090,8 +1113,45 @@ def start_job(
         return job_id
 
 
-def cancel_job(job_id: str) -> bool:
-    """Best-effort: send SIGTERM to the worker process group."""
+def nextflow_cache_lock_path(scope: str) -> Path:
+    """Per-host lock of one mode's shared Nextflow session cache.
+
+    Each host has its own Nextflow work root and cache, so hosts must not
+    wait on each other: ``{host}-{dragen,nckuh}.lock``.
+    """
+    return TERTIARY_JOBS_DIR / ".nextflow_locks" / f"{config.HOST_ROLE}-{scope}.lock"
+
+
+CANCEL_REQUEST = "cancel.request"
+
+
+def cancel_request_path(job_id: str) -> Path:
+    return _job_dir(job_id) / CANCEL_REQUEST
+
+
+def cancel_requested(job_id: str) -> bool:
+    try:
+        return cancel_request_path(job_id).is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def cancel_job(job_id: str, *, user: str = "") -> bool:
+    """Best-effort: SIGTERM the worker process group.
+
+    A job running on another host cannot be signalled from here; write
+    ``cancel.request`` instead, which that worker polls (``dragen_run``) and
+    then terminates itself the same way.
+    """
+    state = load_state(job_id)
+    if job_host.foreign(state):
+        if (state or {}).get("state") not in {"queued", "running"}:
+            return False
+        request = {"requested_at": _now(), "requested_on": job_host.current(), "user": user}
+        # Only the worker writes the state: an update here could overwrite its
+        # final state.  Readers see the request file (cancel_requested()).
+        cancel_request_path(job_id).write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")
+        return True
     pid_file = _pid_path(job_id)
     if not pid_file.is_file():
         return False

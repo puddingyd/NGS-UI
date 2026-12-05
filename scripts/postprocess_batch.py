@@ -100,8 +100,8 @@ def _load_script(name: str):
 
 
 def parse_args(argv=None) -> argparse.Namespace:
-    home = Path(os.environ.get("NGS_UI_HOME") or Path.home() / "NGS_UI")
-    biotools = Path(os.environ.get("NGS_UI_BIOTOOLS_DIR") or home / "biotools")
+    from app.default_paths import biotools_dir
+    biotools = biotools_dir()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--manifest", type=Path, help="batch JSON (see module docstring)")
     ap.add_argument("--tsv", "--work-tsv", dest="work_tsv", type=Path)

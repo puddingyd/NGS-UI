@@ -51,7 +51,7 @@ Score → class mapping (GeneBe acmg_score → 5-tier label):
 
 DB path (flag / env):
     --genebe-db   NGS_UI_GENEBE_DB   (default
-                  $HOME/NGS_UI/biotools/genebe/genebe_hg38.tsv.gz)
+                  $NGS_UI_BIOTOOLS_DIR/genebe/genebe_hg38.tsv.gz)
 
 Live API (optional; active when credentials + SIF are available):
     GENEBE_USER / GENEBE_API_KEY
@@ -78,6 +78,8 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+from app.default_paths import biotools_dir  # noqa: E402  (stdlib only)
 
 try:
     import fcntl
@@ -150,6 +152,13 @@ def _env_enabled(name: str, default: bool = True) -> bool:
     if raw in (None, ""):
         return default
     return raw.strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _genebe_api_allowed() -> bool:
+    """Live API on unless disabled, or the host has no internet (NGS_UI_OFFLINE)."""
+    if _env_enabled("NGS_UI_OFFLINE", False):
+        return False
+    return _env_enabled("NGS_UI_GENEBE_API_ENABLED", True)
 
 
 def _env_int(name: str, default: int, *, minimum: int = 0) -> int:
@@ -1198,8 +1207,7 @@ def main() -> int:
     ap.add_argument("--genebe-db",
                     default=os.environ.get(
                         "NGS_UI_GENEBE_DB",
-                        str(Path.home() / "NGS_UI" / "biotools" / "genebe"
-                            / "genebe_hg38.tsv.gz")),
+                        str(biotools_dir() / "genebe" / "genebe_hg38.tsv.gz")),
                     help="local GeneBe DB (bgzip TSV); env NGS_UI_GENEBE_DB")
     ap.add_argument("--sqlite-db",
                     help="derived SQLite cache path (default: beside "
@@ -1239,7 +1247,7 @@ def main() -> int:
     ap.add_argument("--api-sif",
                     default=os.environ.get(
                         "GENEBE_SIF",
-                        str(Path.home() / "NGS_UI" / "biotools" / "genebe.sif")),
+                        str(biotools_dir() / "genebe.sif")),
                     help="pre-provisioned pygenebe Apptainer SIF")
     ap.add_argument("--api-batch-size", type=int,
                     default=_env_int("NGS_UI_GENEBE_API_BATCH_SIZE", 500, minimum=1))
@@ -1398,7 +1406,7 @@ def annotate_items(
     api_sif = Path(args.api_sif).expanduser().resolve()
     api_enabled = (
         not args.skip_api
-        and _env_enabled("NGS_UI_GENEBE_API_ENABLED", True)
+        and _genebe_api_allowed()
         and bool(username and api_key)
         and api_sif.is_file()
     )
@@ -1502,7 +1510,7 @@ def annotate_items(
         gb.update(live_hits)
     elif not api_first and api_candidates:
         reasons: list[str] = []
-        if args.skip_api or not _env_enabled("NGS_UI_GENEBE_API_ENABLED", True):
+        if args.skip_api or not _genebe_api_allowed():
             reasons.append("disabled")
         if not (username and api_key):
             reasons.append("GENEBE_USER/GENEBE_API_KEY missing")

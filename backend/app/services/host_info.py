@@ -52,4 +52,13 @@ def summary() -> dict:
             "sqlite_journal": storage.sqlite_journal_mode(config.MANUAL_ACMG_DB),
         },
         "warnings": warnings(),
+        "active_host": _active_host(),
     }
+
+
+def _active_host() -> dict:
+    from . import active_host
+    try:
+        return active_host.status()
+    except OSError as exc:
+        return {"error": str(exc)}

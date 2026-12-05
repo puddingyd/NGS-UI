@@ -17,7 +17,7 @@ the same way) are merge-joined in a single streaming pass — no tabix lookups, 
 big memory, no extra deps. Sites with AN=0 or AC=0 are dropped.
 
 Usage:
-  scripts/inhouse_af/publish_af.py --db-dir $NGS_UI_HOME/biotools/inhouse_af \
+  scripts/inhouse_af/publish_af.py --db-dir $NGS_UI_BIOTOOLS_DIR/inhouse_af \
     --ref /home/datalake_Intermediate/pipeline/reference/hg38/Homo_sapiens_assembly38.fasta
 """
 from __future__ import annotations

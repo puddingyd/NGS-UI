@@ -22,7 +22,7 @@
 #
 # Env:
 #   TERTIARY_OUTPUT_ROOT   sample root (default $HOME/NGS_UI/tertiary_output)
-#   NGS_UI_GIAB_STRAT_DIR  BED dir (default $HOME/NGS_UI/biotools/giab_stratification)
+#   NGS_UI_GIAB_STRAT_DIR  BED dir (default $NGS_UI_BIOTOOLS_DIR/giab_stratification)
 # =========================================================
 set -euo pipefail
 

@@ -664,7 +664,17 @@ def get_report(sample_id: str):
 
 @router.put("/samples/{sample_id}/report")
 def put_report(sample_id: str, payload: dict, user: dict = Depends(current_user)):
-    return report_store.save(sample_id, payload, user=user)
+    try:
+        return report_store.save(sample_id, payload, user=user)
+    except report_store.ReportConflict as exc:
+        info = exc.info
+        print(
+            f"[report] {sample_id} save conflict: base {payload.get('base_revision')} "
+            f"stored {info.get('revision')} by {info.get('updated_by') or '-'}"
+            f"@{info.get('updated_from') or '-'} user={(user or {}).get('username') or '-'}",
+            flush=True,
+        )
+        raise HTTPException(409, {"code": "report_conflict", "message": str(exc), **info}) from exc
 
 
 @router.put("/samples/{sample_id}/pgx/choice")

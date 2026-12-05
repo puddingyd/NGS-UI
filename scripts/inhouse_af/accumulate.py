@@ -27,7 +27,7 @@ Idempotent: a sample already in the `samples` table is skipped (counts and the
 AN track both gated by it), so re-running a batch never double-counts.
 
 Usage:
-  scripts/inhouse_af/accumulate.py --db-dir $NGS_UI_HOME/biotools/inhouse_af
+  scripts/inhouse_af/accumulate.py --db-dir $NGS_UI_BIOTOOLS_DIR/inhouse_af
     [--per-sample-dir <dir>]   # default <db-dir>/per_sample
     [--samples id1,id2,...]    # default: every per_sample/ dir not yet ingested
 """

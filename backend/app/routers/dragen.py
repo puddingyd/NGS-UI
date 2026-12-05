@@ -22,8 +22,9 @@ import time
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException
 from fastapi.responses import FileResponse, Response
 
+from .. import config
 from ..auth import current_user
-from ..services import dragen_jobs, litvar2_jobs, file_index
+from ..services import dragen_jobs, litvar2_jobs, file_index, job_host
 
 router = APIRouter(
     prefix="/api/dragen",
@@ -91,12 +92,14 @@ async def post_refresh_index():
 @router.get("/litvar2")
 def get_litvar2_status():
     """Return local bulk/index version plus any active updater state."""
-    return litvar2_jobs.status()
+    return {**litvar2_jobs.status(), "offline": config.HOST_OFFLINE}
 
 
 @router.post("/litvar2/update")
 def post_litvar2_update():
     """Start an atomic local bulk download/index rebuild in the background."""
+    if config.HOST_OFFLINE:
+        raise HTTPException(409, job_host.offline_message("更新 LitVar2"))
     try:
         return litvar2_jobs.start_background_update()
     except OSError as exc:
@@ -161,7 +164,8 @@ def post_dragen_job(payload: dict = Body(...)):
 @router.get("/jobs")
 def get_dragen_jobs():
     """Recent jobs for the topbar status / modal listing."""
-    return dragen_jobs.list_jobs()
+    here = job_host.current()
+    return [{**job, "this_host": here} for job in dragen_jobs.list_jobs()]
 
 
 @router.get("/jobs/{job_id}")
@@ -175,6 +179,8 @@ def get_dragen_job(job_id: str):
     state['prs_active'] = any(c.get('status') in ('queued', 'running', 'cancelling') for c in state['prs_children'])
     state["log_tail"] = dragen_jobs.tail_log(job_id, n=80) + dragen_jobs.prs_followup_log(state, state['prs_children'])
     state['postprocessing_log_available'] = (dragen_jobs._job_dir(job_id)/'postprocessing.log').is_file()
+    state["cancel_requested"] = dragen_jobs.cancel_requested(job_id)
+    state["this_host"] = job_host.current()
     return state
 
 
@@ -200,12 +206,15 @@ def cancel_dragen_job(job_id: str):
         state = dict(state)
         state["running"] = False
         return state
-    if not dragen_jobs.cancel_job(job_id):
+    cancelled = dragen_jobs.cancel_job(job_id)
+    if not cancelled:
         raise HTTPException(409, f"job is not running: {job_id}")
     state = dragen_jobs.load_state(job_id) or {}
     state = dict(state)
     state["running"] = dragen_jobs.is_running(job_id)
     state["log_tail"] = dragen_jobs.tail_log(job_id, n=80)
+    state["cancel_requested"] = dragen_jobs.cancel_requested(job_id)
+    state["this_host"] = job_host.current()
     return state
 
 

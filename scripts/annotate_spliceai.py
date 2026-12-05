@@ -25,20 +25,13 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "backend"))
 
+from app import default_paths  # noqa: E402
 from app.services import snv_review, spliceai_lookup  # noqa: E402
 from app.services.parallel_tsv import fork_map  # noqa: E402
 
-DEFAULT_REF_DIR = "/home/pipeline/reference/hg38"
-DEFAULT_VEP_SIF = "/home/pipeline/nextflow_containers/vep_115.sif"
-DEFAULT_NGS_UI_HOME = os.environ.get("NGS_UI_HOME") or str(Path.home() / "NGS_UI")
-DEFAULT_SPLICEAI_SNV = (
-    f"{DEFAULT_NGS_UI_HOME}/biotools/spliceai/"
-    "spliceai_scores.raw.snv.hg38.vcf.gz"
-)
-DEFAULT_SPLICEAI_INDEL = (
-    f"{DEFAULT_NGS_UI_HOME}/biotools/spliceai/"
-    "spliceai_scores.raw.indel.hg38.vcf.gz"
-)
+DEFAULT_REF_DIR = str(default_paths.ref_dir())
+DEFAULT_VEP_SIF = str(default_paths.container("vep_115.sif"))
+DEFAULT_SPLICEAI_SNV, DEFAULT_SPLICEAI_INDEL = (str(p) for p in spliceai_lookup.default_paths())
 TSV_COL_SPLICEAI = "SPLICEAI_MAX"
 
 

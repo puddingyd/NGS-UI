@@ -14,7 +14,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import sample_layout, specialized
+from . import host_paths, sample_layout, specialized
 
 RULE_VERSION = "2"
 REVIEW_NAME = "pgx_review.json"  # reviewer-owned; deliberately not pipeline-managed
@@ -299,7 +299,7 @@ def _targeted(sample_id):
         if source.get("pipeline_type") != "dragen" or not source.get("source_vcf_path"):
             return {}, ""
         from .gba import discover_json
-        path = discover_json(Path(source["source_vcf_path"]), source_id)
+        path = discover_json(Path(host_paths.localize(source["source_vcf_path"])), source_id)
         if path is None:
             return {}, ""
         data = _read_json(path)

@@ -670,7 +670,7 @@ def test_waiting_manual_prs_does_not_hold_global_slot(tertiary_parent, monkeypat
     jid=jobs.start('CASE',parent_job_id='parent',launch=False)['job_id']
     locks=dragen_run._acquire_sample_locks(['CASE','SOURCE'])
     def waiting(_seconds):
-        with (jobs.root()/'.execution.lock').open('a') as slot:
+        with jobs.execution_lock_path().open('a') as slot:
             fcntl.flock(slot,fcntl.LOCK_EX|fcntl.LOCK_NB)
         raise prs_run.Cancelled('stop waiting')
     monkeypatch.setattr(prs_run.time,'sleep',waiting)
@@ -705,10 +705,10 @@ def test_prs_resource_slot_is_held_until_tool_cleanup_finishes(tertiary_parent, 
     jid=jobs.start('CASE',parent_job_id='parent',launch=False)['job_id']
     cleaned=[]
     def cleanup(worker):
-        with (jobs.root()/'.execution.lock').open('a') as other:
+        with jobs.execution_lock_path().open('a') as other:
             with pytest.raises(BlockingIOError): fcntl.flock(other,fcntl.LOCK_EX|fcntl.LOCK_NB)
         cleaned.append(True)
     monkeypatch.setattr(prs_run.Worker,'stop_process',cleanup)
     prs_run.Worker(jid).run()
     assert cleaned
-    with (jobs.root()/'.execution.lock').open('a') as other: fcntl.flock(other,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    with jobs.execution_lock_path().open('a') as other: fcntl.flock(other,fcntl.LOCK_EX|fcntl.LOCK_NB)

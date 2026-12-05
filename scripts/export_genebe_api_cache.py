@@ -7,6 +7,7 @@ import csv
 import json
 import os
 import sqlite3
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -16,6 +17,9 @@ from annotate_acmg_genebe import (
     _variant_sort_key,
     db_classification,
 )
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+from app.default_paths import biotools_dir  # noqa: E402  (stdlib only)
 
 
 def export_cache(cache: Path, output: Path) -> int:
@@ -81,8 +85,7 @@ def main() -> int:
         type=Path,
         default=Path(os.environ.get(
             "NGS_UI_GENEBE_API_CACHE",
-            Path.home() / "NGS_UI" / "biotools" / "genebe"
-            / "genebe_api_cache.sqlite",
+            biotools_dir() / "genebe" / "genebe_api_cache.sqlite",
         )),
     )
     parser.add_argument("--out", type=Path, required=True)

@@ -54,15 +54,29 @@ import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .. import config
 from ..config import (NGS_UI_HOME, PIPELINE_OUT_ROOT, REPO_ROOT,
-                       TERTIARY_JOBS_DIR, TERTIARY_NF_WORK_ROOT)
+                       TERTIARY_JOBS_DIR)
 from ..services import dragen_jobs, mitomap_mito, roh, sample_layout, dragen_cnv_rescue, gba, specialized
 from ..services import nextflow_work, tertiary_workspace, postprocessing_log, tertiary_progress
 from ..services import parallel_tsv, category_store
 
+
+def __getattr__(name):
+    # Host-specific Nextflow work root, resolved on each access (settings page).
+    if name == "TERTIARY_NF_WORK_ROOT":
+        return config.TERTIARY_NF_WORK_ROOT
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _nf_work_root() -> Path:
+    value = globals().get("TERTIARY_NF_WORK_ROOT")
+    return Path(value if value is not None else config.TERTIARY_NF_WORK_ROOT)
+
+
 TERTIARY_NEXTFLOW_CONFIG = Path(os.environ.get(
     "NGS_UI_TERTIARY_CONFIG",
-    "/home/pipeline/tertiary_code/nextflow_tertiary.config",
+    str(config.TERTIARY_CODE_DIR / "nextflow_tertiary.config"),
 ))
 PIPELINE_CLINVAR_RELEASE = "2026-07-20"
 
@@ -608,7 +622,7 @@ def _nextflow_context(samples: list[dict]) -> tuple[Path, Path]:
     """
     mode = str(samples[0].get("mode") or "") if samples else ""
     scope = "dragen" if mode == "dragen" else "nckuh"
-    context = TERTIARY_NF_WORK_ROOT / "contexts" / f"shared-{scope}"
+    context = _nf_work_root() / "contexts" / f"shared-{scope}"
     launch_dir = context / "launch"
     work_dir = context / "work"
     pointer = context / "work-dir.txt"
@@ -664,10 +678,10 @@ def _validated_nf_work_path(
         return None
     path = Path(raw)
     if not path.is_absolute():
-        path = (relative_to or TERTIARY_NF_WORK_ROOT) / path
+        path = (relative_to or _nf_work_root()) / path
     try:
         resolved = path.resolve()
-        work_root = TERTIARY_NF_WORK_ROOT.resolve()
+        work_root = _nf_work_root().resolve()
         if not resolved.is_relative_to(work_root):
             return None
         if require_exists and not resolved.is_dir():
@@ -713,7 +727,7 @@ def _seed_shared_nextflow_context(
         if value
     }
     candidate_nf_roots: list[Path] = [REPO_ROOT / ".nextflow"]
-    contexts = TERTIARY_NF_WORK_ROOT / "contexts"
+    contexts = _nf_work_root() / "contexts"
     if contexts.is_dir():
         for candidate_launch in sorted(contexts.glob("*/launch")):
             candidate_nf = candidate_launch / ".nextflow"
@@ -802,10 +816,10 @@ def _acquire_nextflow_cache_lock(
     blocking: bool = True,
 ) -> object:
     """Serialize access to one mode-wide Nextflow session cache."""
-    lock_dir = TERTIARY_JOBS_DIR / ".nextflow_locks"
-    lock_dir.mkdir(parents=True, exist_ok=True)
     scope = "dragen" if mode == "dragen" else "nckuh"
-    handle = (lock_dir / f"{scope}.lock").open("a+", encoding="utf-8")
+    path = dragen_jobs.nextflow_cache_lock_path(scope)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open("a+", encoding="utf-8")
     operation = fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB)
     try:
         fcntl.flock(handle.fileno(), operation)
@@ -873,7 +887,7 @@ def _release_sample_locks(handles: list[object]) -> None:
 def _prepare_job_staging(job_id: str, scope: str) -> tuple[Path, Path, Path]:
     # Compute on the work disk. Publication and rollback must stay together
     # on the destination disk, where os.replace remains atomic.
-    staging_root = tertiary_workspace.runtime_paths(TERTIARY_NF_WORK_ROOT, scope, job_id)['stage']
+    staging_root = tertiary_workspace.runtime_paths(_nf_work_root(), scope, job_id)['stage']
     publication_root = PIPELINE_OUT_ROOT / '.staging' / job_id
     rollback_root = PIPELINE_OUT_ROOT / '.rollback' / job_id
     paths = (staging_root, publication_root, rollback_root)
@@ -1366,7 +1380,16 @@ _STATE_LOCK = threading.RLock()
 
 
 def _timing_profile_path() -> Path:
-    return TERTIARY_JOBS_DIR / "_timing_profile.json"
+    """This host's learned timings (DGX speed differs from DGM)."""
+    return TERTIARY_JOBS_DIR / f"_timing_profile.{config.HOST_ROLE}.json"
+
+
+def _load_timing_profile() -> dict:
+    """This host's profile; before its first run, the shared one from v10.101."""
+    path = _timing_profile_path()
+    if path.is_file():
+        return tertiary_progress.load_profile(path)
+    return tertiary_progress.load_profile(TERTIARY_JOBS_DIR / "_timing_profile.json")
 
 
 def _monotonic_progress(st: dict, kw: dict) -> None:
@@ -1610,7 +1633,7 @@ def _record_timing_profile(
     try:
         rows, _offset = tertiary_progress.read_trace(trace_path, 0)
         with _STATE_LOCK:
-            profile = tertiary_progress.load_profile(_timing_profile_path())
+            profile = _load_timing_profile()
             share = tertiary_progress.noncached_share(profile, kind, rows) if rows else 0.0
             tertiary_progress.update_profile(
                 profile,
@@ -1700,6 +1723,44 @@ def _run_prs_postprocessing(samples, job_id):
     return children
 
 
+CANCEL_POLL_SECONDS = 2.0
+
+
+def _start_cancel_watch(job_id: str) -> threading.Thread:
+    """Terminate this job when another host asks (dragen_jobs.cancel_job).
+
+    That host cannot signal our processes; it writes ``cancel.request`` in the
+    shared job directory.  We then SIGTERM our own process group, exactly what
+    a cancel on this host does (Nextflow and tools stop, the main thread runs
+    the normal cancellation cleanup).
+    """
+    request = dragen_jobs.cancel_request_path(job_id)
+
+    def watch() -> None:
+        while True:
+            time.sleep(CANCEL_POLL_SECONDS)
+            try:
+                found = request.is_file()
+            except OSError:
+                continue
+            if found:
+                _log(f"[tertiary_run] cancel requested from another host ({request.name})")
+                try:
+                    # The worker leads its own session (start_new_session);
+                    # never signal a group it does not lead.
+                    if os.getpgid(0) == os.getpid():
+                        os.killpg(os.getpid(), signal.SIGTERM)
+                    else:
+                        os.kill(os.getpid(), signal.SIGTERM)
+                except OSError:
+                    pass
+                return
+
+    thread = threading.Thread(target=watch, name="tertiary-cancel-watch", daemon=True)
+    thread.start()
+    return thread
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--job-id", required=True)
@@ -1732,8 +1793,8 @@ def main() -> int:
 
     scripts = REPO_ROOT / "scripts"
     pipeline_type = "dragen" if mode == "dragen" else "nckuh"
-    work_lease = nextflow_work.acquire_lease(TERTIARY_NF_WORK_ROOT, pipeline_type)
-    os.environ.update(nextflow_work.lease_env(TERTIARY_NF_WORK_ROOT, pipeline_type, work_lease))
+    work_lease = nextflow_work.acquire_lease(_nf_work_root(), pipeline_type)
+    os.environ.update(nextflow_work.lease_env(_nf_work_root(), pipeline_type, work_lease))
     nf_launch, nf_work = _nextflow_context(samples)
     lock_handles: list[object] = []
     nextflow_cache_lock: object | None = None
@@ -1751,10 +1812,11 @@ def main() -> int:
         raise SystemExit(143)
 
     signal.signal(signal.SIGTERM, cleanup_on_sigterm)
+    _start_cancel_watch(job_id)
 
     started_at = _now()
     job_started = time.monotonic()
-    timing_profile = tertiary_progress.load_profile(_timing_profile_path())
+    timing_profile = _load_timing_profile()
     sample_kinds = [
         tertiary_progress.kind_key(pipeline_type, sample["seq_type"]) for sample in samples
     ]
@@ -1793,12 +1855,15 @@ def main() -> int:
         )
         staging_root, publication_root, rollback_root = _prepare_job_staging(job_id, pipeline_type)
         runtime_job = staging_root.parent
-        runtime_env = tertiary_workspace.environment(TERTIARY_NF_WORK_ROOT, pipeline_type, job_id)
+        runtime_env = tertiary_workspace.environment(_nf_work_root(), pipeline_type, job_id)
         previous_environment = {key: os.environ.get(key) for key in runtime_env}
         os.environ.update(runtime_env)
         nf_config = tertiary_workspace.nextflow_config(
-            TERTIARY_NEXTFLOW_CONFIG, TERTIARY_NF_WORK_ROOT, pipeline_type, job_id,
+            TERTIARY_NEXTFLOW_CONFIG, _nf_work_root(), pipeline_type, job_id,
+            config.TERTIARY_PROFILE,
         )
+        _log(f'[pipeline] host={config.HOST_ROLE}; code={config.TERTIARY_CODE_DIR}; '
+             f'config={TERTIARY_NEXTFLOW_CONFIG}; profile={config.TERTIARY_PROFILE}')
         _log(f'[workspace] staging={staging_root}; tmp={runtime_env["TMPDIR"]}; publication={publication_root}')
         nf_launch.mkdir(parents=True, exist_ok=True)
         nf_work.mkdir(parents=True, exist_ok=True)
@@ -1947,8 +2012,8 @@ def main() -> int:
                 nextflow_cmd = [
                     "nextflow",
                     "-c", str(nf_config),
-                    "run", "/home/pipeline/tertiary_code/main_tertiary.nf",
-                    "-profile", "dgm",
+                    "run", str(config.TERTIARY_CODE_DIR / "main_tertiary.nf"),
+                    "-profile", config.TERTIARY_PROFILE,
                     "-work-dir", str(nf_work),
                     "--pipeline_type", pipeline_type,
                     "--samplesheet", str(samplesheet),
@@ -1967,9 +2032,8 @@ def main() -> int:
                 nextflow_run_label = "2b/4 nextflow v3.x"
 
                 nextflow_run_cmd = tertiary_workspace.nextflow_command(
-                    nextflow_cmd, TERTIARY_NF_WORK_ROOT, pipeline_type, job_id,
-                    os.environ.get('NGS_UI_TERTIARY_ENV_SCRIPT',
-                                   '/home/pipeline/pipeline_code/NGS2ndAnalysis_env.sh'),
+                    nextflow_cmd, _nf_work_root(), pipeline_type, job_id,
+                    config.TERTIARY_ENV_SCRIPT,
                     sys.executable, REPO_ROOT / 'backend',
                 )
 

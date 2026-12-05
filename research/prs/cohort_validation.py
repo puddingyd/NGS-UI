@@ -329,7 +329,7 @@ def run_batch(study,cohort,stage,per_run=0,all_healthy=False):
             sid=item['sample_id'];verify_sample(item);verify_current(plan)
             jobs.root().mkdir(parents=True,exist_ok=True)
             print('[cohort] '+str(index)+'/'+str(len(selected))+' '+sid+' 等待PRS名額',flush=True)
-            with (jobs.root()/'.execution.lock').open('a') as slot:
+            with jobs.execution_lock_path().open('a') as slot:
                 fcntl.flock(slot,fcntl.LOCK_EX)
                 verify_sample(item);verify_current(plan)
                 project,effective,layout,config_path=runtime(study,item,cfg)
@@ -519,7 +519,7 @@ def frequency_sensitivity(study):
         from .multidisease.common import plink
         genotypes={s:fingerprint(str(prefix)+s) for s in ('.pgen','.pvar','.psam')}
         jobs.root().mkdir(parents=True,exist_ok=True)
-        with (jobs.root()/'.execution.lock').open('a') as slot:
+        with jobs.execution_lock_path().open('a') as slot:
             fcntl.flock(slot,fcntl.LOCK_EX)
             command(plink(effective,'--pfile',prefix,'--keep',model/'reference_calibration_eas_735.keep',
                           '--freq','--out',output/'eas'),cwd,env,output/'tools.log',lease,slot)
@@ -657,7 +657,7 @@ def reference_benchmark(study,frequency_dir,output,reference_limit,mask_limit):
                 if read(marker)!=dict(iid=iid,sha256=sha(vcf)):raise ValueError('Reference export changed')
             else:
                 keep=dest/'sample.keep';keep.write_text('#IID\n'+iid+'\n')
-                with (jobs.root()/'.execution.lock').open('a') as slot:
+                with jobs.execution_lock_path().open('a') as slot:
                     fcntl.flock(slot,fcntl.LOCK_EX)
                     command(plink(effective,'--pfile',prefix,'--keep',keep,'--export','vcf','bgz',
                                   'id-paste=iid','--out',dest/'truth'),cwd,env,output/'tools.log',lease,slot)

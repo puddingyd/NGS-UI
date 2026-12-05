@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import os
 import shlex
 import subprocess
@@ -304,3 +305,337 @@ def test_generated_secondary_launch_holds_lease_until_runner_finishes(monkeypatc
         proc.communicate("done\n", timeout=10)
     handle = nextflow_work.open_lock(nextflow_work._lock_path(tmp_path / "work", "BATCH"), blocking=False)
     handle.close()
+
+
+def _launch_env(monkeypatch, tmp_path, runner: str):
+    """A DGX-like host: work root, env script, staged samplesheet; isolated tmux."""
+    work = tmp_path / "work"
+    work.mkdir()
+    env_script = tmp_path / "env.sh"
+    env_script.write_text("")
+    monkeypatch.setattr(secondary, "SECONDARY_DGX_WORK_ROOT", work)
+    monkeypatch.setattr(secondary, "SECONDARY_DGX_ENV_SCRIPT", str(env_script))
+    monkeypatch.setattr(secondary, "SECONDARY_DGX_SAMPLESHEET_STAGING_ROOT", tmp_path / "staging")
+    monkeypatch.setattr(secondary, "SECONDARY_DGX_OUTPUT_ROOT", tmp_path / "output")
+    monkeypatch.setattr(secondary, "SECONDARY_JOBS_DIR", tmp_path / "jobs")
+    monkeypatch.setattr(secondary, "SECONDARY_LAUNCH", "auto")
+    monkeypatch.setattr(secondary, "_runner_script", lambda batch, seq: runner)
+    # Own tmux server, so the test never touches the user's sessions.
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+    monkeypatch.delenv("TMUX", raising=False)
+    _touch(tmp_path / "staging" / "B1" / "samplesheet.csv")
+    return work
+
+
+def _wait_for(predicate, timeout=15.0):
+    import time
+    end = time.time() + timeout
+    while time.time() < end:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.2)
+    return predicate()
+
+
+def test_launch_status_needs_the_dgx_work_root(monkeypatch, tmp_path):
+    monkeypatch.setattr(secondary, "SECONDARY_LAUNCH", "auto")
+    monkeypatch.setattr(secondary, "SECONDARY_DGX_WORK_ROOT", tmp_path / "missing")
+    status = secondary.launch_status()
+    assert status["can_launch"] is False and "工作目錄" in status["reason"]
+    monkeypatch.setattr(secondary, "SECONDARY_LAUNCH", "0")
+    assert secondary.launch_status()["can_launch"] is False
+    with pytest.raises(ValueError):
+        secondary.launch("B1", "WES")
+
+
+@pytest.mark.skipif(not __import__("shutil").which("tmux"), reason="tmux not installed")
+def test_launch_runs_the_batch_in_tmux_and_shows_its_log(monkeypatch, tmp_path):
+    work = _launch_env(monkeypatch, tmp_path,
+                       "set -euo pipefail\necho running-batch\ntput cols\n"
+                       "[ -t 1 ] && echo stdout-is-terminal\n"
+                       "printf '\\033[32mgreen-part\\033[0m\\n'\necho '[NGS2] DONE: test'\n")
+    assert secondary.launch_status()["can_launch"] is True
+    try:
+        info = secondary.launch("B1", "wes", user="tester")
+        assert info["session"] == "ngs2_B1" and info["seq_type"] == "WES"
+        log = _wait_for(lambda: secondary.END_MARKER in (r := secondary.launch_log("B1"))["log"] and r)
+        assert log["finished"] == "done"
+        assert "running-batch" in log["log"] and "由 NGS-UI 網頁啟動（tester" in log["log"]
+        # Not piped: Nextflow sees a terminal and keeps its colours/redraw.
+        assert "stdout-is-terminal" in log["log"] and "exit 0" in log["log"]
+        # The pane stays open (exec bash -i) like the copy-and-paste command.
+        assert log["session_open"] is True
+        # Wide pane (Nextflow shows full process names), colours kept.
+        assert str(secondary.PANE_WIDTH) in log["screen"]
+        assert "\x1b[32mgreen-part" in log["screen"]
+        assert [x["batch_name"] for x in secondary.recent_launches()] == ["B1"]
+        # The background loop saves the screen for the other host.
+        saved = _wait_for(lambda: (tmp_path / "jobs" / "B1" / "screen.txt").is_file())
+        assert saved
+        with pytest.raises(secondary.LaunchConflict, match="已存在"):
+            secondary.launch("B1", "WES")
+        # The one-batch guard was released when the runner finished.
+        assert secondary.nextflow_work.running_owner(work) is None
+        # 「完成 (結束 tmux)」 closes the pane.
+        closed = secondary.close_launch("B1", user="tester")
+        assert closed["closed"] and closed["closed_by"] == "tester"
+        assert not secondary._tmux_alive("ngs2_B1")
+        after = secondary.launch_log("B1")
+        assert after["session_open"] is False and after["closed_at"] and after["finished"] == "done"
+        assert secondary.close_launch("B1")["already"] is True
+    finally:
+        subprocess.run(["tmux", "kill-server"], capture_output=True)
+
+
+@pytest.mark.skipif(not __import__("shutil").which("tmux"), reason="tmux not installed")
+def test_launch_refuses_while_another_batch_runs(monkeypatch, tmp_path):
+    work = _launch_env(monkeypatch, tmp_path, "echo x\n")
+    handle = secondary.nextflow_work.acquire_running(work, "OTHER")
+    try:
+        with pytest.raises(secondary.LaunchConflict, match="OTHER"):
+            secondary.launch("B1", "WES")
+        assert not (tmp_path / "jobs" / "B1" / "launch.json").exists()
+    finally:
+        handle.close()
+    with pytest.raises(FileNotFoundError):
+        secondary.launch("B2", "WES")       # no samplesheet
+    with pytest.raises(FileNotFoundError):
+        secondary.launch_log("B2")
+
+
+def test_samplesheet_reports_whether_this_host_can_launch(monkeypatch, tmp_path):
+    fastq = tmp_path / "fastq"
+    f1 = _touch(fastq / "S1_S1_R1_001.fastq.gz")
+    f2 = _touch(fastq / "S1_S1_R2_001.fastq.gz")
+    monkeypatch.setattr(secondary, "SECONDARY_WES_FASTQ_ROOTS", [fastq])
+    monkeypatch.setattr(secondary, "SECONDARY_SAMPLESHEET_STAGING_ROOT", tmp_path / "staging")
+    monkeypatch.setattr(secondary, "SECONDARY_OUTPUT_ROOT", tmp_path / "out")
+    monkeypatch.setattr(secondary, "SECONDARY_DGX_WORK_ROOT", tmp_path / "no-work")
+    monkeypatch.setattr(secondary, "SECONDARY_LAUNCH", "auto")
+    result = secondary.create_samplesheet("WES", [{"sample_id": "S1", "fastq_1": str(f1), "fastq_2": str(f2)}],
+                                          batch_name="B9")
+    assert result["can_launch"] is False and result["reason"]
+    assert "tmux attach" in result["command"]
+
+
+def test_launch_endpoint_returns_the_reason(monkeypatch, caplog):
+    import pytest
+    from fastapi import HTTPException
+    from app.routers import secondary as router
+
+    def refuse(batch, seq, user=""):
+        raise ValueError("這台沒有 tmux。")
+
+    monkeypatch.setattr(router.secondary_analysis, "launch", refuse)
+    with caplog.at_level("WARNING"), pytest.raises(HTTPException) as info:
+        router.post_launch({"batch_name": "B1", "seq_type": "WES"}, user={"username": "u"})
+    assert info.value.status_code == 400
+    assert info.value.detail == "這台沒有 tmux。"
+    assert "這台沒有 tmux。" in caplog.text
+
+
+@pytest.mark.skipif(not __import__("shutil").which("tmux"), reason="tmux not installed")
+def test_launch_log_widens_an_old_narrow_session(monkeypatch, tmp_path):
+    _launch_env(monkeypatch, tmp_path, "echo x\n")
+    job = tmp_path / "jobs" / "OLD"
+    job.mkdir(parents=True)
+    (job / "launch.json").write_text(json.dumps({"session": "ngs2_OLD", "host": secondary._host()}))
+    try:
+        subprocess.run(["tmux", "new-session", "-d", "-s", "ngs2_OLD",
+                        "bash -c 'sleep 1; tput cols; sleep 30'"], check=True)
+        secondary.launch_log("OLD")
+        size = subprocess.run(["tmux", "display", "-p", "-t", "=ngs2_OLD:", "#{window_width}"],
+                              capture_output=True, text=True).stdout.strip()
+        assert size == str(secondary.PANE_WIDTH)
+        log = _wait_for(lambda: (r := secondary.launch_log("OLD"))["screen"] and r)
+        assert log["screen"].strip() == str(secondary.PANE_WIDTH)
+    finally:
+        subprocess.run(["tmux", "kill-server"], capture_output=True)
+
+
+def _ssh_env(monkeypatch, tmp_path, runner: str):
+    """A DGM-like host: no local work root, NGS_UI_SECONDARY_SSH set; the fake
+    ssh runs the remote command with the local bash (stdin passed through)."""
+    work = _launch_env(monkeypatch, tmp_path, runner)
+    monkeypatch.setattr(secondary, "SECONDARY_DGX_ENV_SCRIPT", str(tmp_path / "no-env.sh"))
+    monkeypatch.setattr(secondary, "SECONDARY_DGX_SAMPLESHEET_STAGING_ROOT", tmp_path / "dgx-staging")
+    monkeypatch.setattr(secondary, "SECONDARY_SAMPLESHEET_STAGING_ROOT", tmp_path / "staging")
+    key = tmp_path / "key"
+    key.write_text("k")
+    env_file = tmp_path / "dgx.env"
+    env_file.write_text(f"# DGX\nNGS_UI_HOST=dgx\nPATH={os.environ['PATH']}\n"
+                        "NGS_UI_EMR_CLIENT_ID=secret-value\nJAVA_BIN=/opt/java/bin/java\n")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "ssh_calls.txt"
+    fake = bin_dir / "ssh"
+    fake.write_text(f'#!/bin/bash\nprintf "%s\\n" "$*" >> {calls}\nexec bash -c "${{@: -1}}"\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    monkeypatch.setattr(secondary, "SECONDARY_SSH", "n102968@dgx-test")
+    monkeypatch.setattr(secondary, "SECONDARY_SSH_KEY", key)
+    monkeypatch.setattr(secondary, "SECONDARY_SSH_HOST", "dgx")
+    monkeypatch.setattr(secondary, "SECONDARY_SSH_ENV_FILE", env_file)
+    return work, calls
+
+
+def test_launch_status_offers_ssh_when_this_host_cannot_run(monkeypatch, tmp_path):
+    _ssh_env(monkeypatch, tmp_path, "echo x\n")
+    status = secondary.launch_status()
+    assert status == {"can_launch": True, "reason": "", "via": "ssh", "target": "dgx"}
+    monkeypatch.setattr(secondary, "SECONDARY_SSH_KEY", tmp_path / "missing-key")
+    status = secondary.launch_status()
+    assert status["can_launch"] is False and "金鑰" in status["reason"]
+    monkeypatch.setattr(secondary, "SECONDARY_SSH", "")
+    assert secondary.launch_status()["can_launch"] is False
+    monkeypatch.setattr(secondary, "SECONDARY_SSH", "n102968@dgx-test")
+    monkeypatch.setattr(secondary, "SECONDARY_LAUNCH", "0")
+    assert secondary.launch_status()["can_launch"] is False
+
+
+def test_remote_env_reads_only_path_lang_java():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        env = Path(d) / "dgx.env"
+        env.write_text("PATH=/home/n102968/bin:/usr/bin\nNGS_UI_EMR_CLIENT_ID=abc\n"
+                       "GENEBE_API_KEY=xyz\nexport LANG='C.UTF-8'\nJAVA_BIN=/opt/java\n")
+        old = secondary.SECONDARY_SSH_ENV_FILE
+        secondary.SECONDARY_SSH_ENV_FILE = env
+        try:
+            assert secondary._remote_env() == {
+                "PATH": "/home/n102968/bin:/usr/bin", "LANG": "C.UTF-8", "JAVA_BIN": "/opt/java"}
+        finally:
+            secondary.SECONDARY_SSH_ENV_FILE = old
+
+
+@pytest.mark.skipif(not __import__("shutil").which("tmux"), reason="tmux not installed")
+def test_launch_over_ssh_runs_the_batch_on_the_other_host(monkeypatch, tmp_path):
+    work, calls = _ssh_env(monkeypatch, tmp_path,
+                           "set -euo pipefail\necho remote-batch\necho \"java=$JAVA_BIN\"\n"
+                           "echo '[NGS2] DONE: test'\n")
+    try:
+        info = secondary.launch("B1", "WGS", user="tester")
+        assert info["via"] == "ssh" and info["host"] == "dgx" and info["machine"] == "dgx-test"
+        assert info["launched_from"] == secondary._host()
+        starter = (tmp_path / "jobs" / "B1" / "launch.sh").read_text()
+        assert "JAVA_BIN=/opt/java/bin/java" in starter
+        assert "secret-value" not in starter           # only PATH/LANG/JAVA_BIN
+        lines = calls.read_text().splitlines()
+        assert len(lines) == 2                          # check, then start
+        assert all("-o BatchMode=yes" in line and "n102968@dgx-test" in line for line in lines)
+        assert "running-owner" in lines[0] and "new-session" in lines[1]
+        # The batch ran (the guard released its one-batch lock afterwards).
+        tmux_log = tmp_path / "jobs" / "B1" / "tmux.log"
+        assert _wait_for(lambda: tmux_log.is_file() and "[NGS2] DONE" in tmux_log.read_text(errors="replace"))
+        log_text = (tmp_path / "jobs" / "B1" / "tmux.log").read_text()
+        assert "remote-batch" in log_text and "java=/opt/java/bin/java" in log_text
+        assert "經 SSH 啟動（tester" in log_text
+        assert secondary.nextflow_work.running_owner(work) is None
+        # This host does not see the other host's tmux: shown from screen.txt.
+        monkeypatch.setattr(secondary, "_host", lambda: "dgm")
+        assert _wait_for(lambda: (tmp_path / "jobs" / "B1" / "screen.txt").is_file())
+        log = _wait_for(lambda: (r := secondary.launch_log("B1"))["finished"] and r)
+        assert log["finished"] == "done" and log["session_open"] is None and log["this_host"] is False
+        # Session still open (exec bash -i): a second launch is refused before
+        # any file is rewritten.
+        before = (tmp_path / "jobs" / "B1" / "run.sh").stat().st_mtime_ns
+        with pytest.raises(secondary.LaunchConflict, match="已存在"):
+            secondary.launch("B1", "WGS")
+        assert (tmp_path / "jobs" / "B1" / "run.sh").stat().st_mtime_ns == before
+        # 「完成 (結束 tmux)」 from this host closes the session on the other one.
+        closed = secondary.close_launch("B1", user="tester")
+        assert closed["closed"] and closed["closed_from"] == "dgm"
+        assert not secondary._tmux_alive("ngs2_B1")
+        assert "kill-session" in calls.read_text().splitlines()[-1]
+        assert secondary.launch_log("B1")["session_open"] is False
+    finally:
+        subprocess.run(["tmux", "kill-server"], capture_output=True)
+
+
+@pytest.mark.skipif(not __import__("shutil").which("tmux"), reason="tmux not installed")
+def test_launch_over_ssh_refuses_while_another_batch_runs(monkeypatch, tmp_path):
+    work, _calls = _ssh_env(monkeypatch, tmp_path, "echo x\n")
+    handle = secondary.nextflow_work.acquire_running(work, "OTHER")
+    try:
+        with pytest.raises(secondary.LaunchConflict, match="OTHER"):
+            secondary.launch("B1", "WES")
+        assert not (tmp_path / "jobs" / "B1" / "launch.json").exists()
+        assert not (tmp_path / "jobs" / "B1" / "run.sh").exists()
+    finally:
+        handle.close()
+
+
+def test_launch_over_ssh_reports_a_connection_failure(monkeypatch, tmp_path):
+    _ssh_env(monkeypatch, tmp_path, "echo x\n")
+    fake = tmp_path / "bin" / "ssh"
+    fake.write_text("#!/bin/bash\necho 'Host key verification failed.' >&2\nexit 255\n")
+    with pytest.raises(RuntimeError, match="Host key verification failed"):
+        secondary.launch("B1", "WES")
+
+
+@pytest.mark.skipif(not __import__("shutil").which("tmux"), reason="tmux not installed")
+def test_close_refuses_while_the_batch_runs(monkeypatch, tmp_path):
+    _launch_env(monkeypatch, tmp_path, "echo started\nsleep 30\n")
+    try:
+        secondary.launch("B1", "WES")
+        _wait_for(lambda: secondary.nextflow_work.running_owner(tmp_path / "work"))
+        with pytest.raises(secondary.LaunchConflict, match="尚未結束"):
+            secondary.close_launch("B1")
+        assert secondary._tmux_alive("ngs2_B1")
+        # Even with a DONE line on screen, the one-batch lock still names it.
+        job = tmp_path / "jobs" / "B1"
+        (job / "tmux.log").write_text("[NGS2] DONE: fake\n")
+        monkeypatch.setattr(secondary, "_capture_screen", lambda session, job_dir: "")
+        with pytest.raises(secondary.LaunchConflict, match="執行中"):
+            secondary.close_launch("B1")
+        assert secondary._tmux_alive("ngs2_B1")
+    finally:
+        subprocess.run(["tmux", "kill-server"], capture_output=True)
+
+
+@pytest.mark.skipif(not __import__("shutil").which("tmux"), reason="tmux not installed")
+def test_relaunch_does_not_read_the_previous_run_as_finished(monkeypatch, tmp_path):
+    _launch_env(monkeypatch, tmp_path, "echo started\nsleep 30\n")
+    job = tmp_path / "jobs" / "B1"
+    job.mkdir(parents=True)
+    (job / "tmux.log").write_text("[NGS2] B1：old\n[NGS2] FAILED: Nextflow; exit status 1\n")
+    (job / "screen.txt").write_text("[NGS2] FAILED: Nextflow; exit status 1\n")
+    try:
+        secondary.launch("B1", "WES")
+        log = _wait_for(lambda: "started" in (r := secondary.launch_log("B1"))["screen"] and r)
+        assert log["finished"] is None and log["session_open"] is True
+        assert "FAILED" in (job / "tmux.log.prev").read_text()
+        # Even if an old end line is still in the log, only this run's lines count.
+        with (job / "tmux.log").open("w") as f:
+            f.write("[NGS2] FAILED: old\n[NGS2] B1：由 NGS-UI 網頁啟動\nstarted\n")
+        monkeypatch.setattr(secondary, "_capture_screen", lambda session, job_dir: "")
+        assert secondary.launch_log("B1")["finished"] is None
+    finally:
+        subprocess.run(["tmux", "kill-server"], capture_output=True)
+
+
+def test_static_files_are_revalidated(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app import main
+    app = FastAPI()
+    app.mount("/", main._RevalidatedStatic(directory=str(main.FRONTEND_DIR), html=True))
+    client = TestClient(app)
+    resp = client.get("/app.js")
+    assert resp.status_code == 200 and resp.headers["cache-control"] == "no-cache"
+    again = client.get("/app.js", headers={"If-None-Match": resp.headers["etag"]})
+    assert again.status_code == 304
+
+
+def test_close_endpoint_returns_the_reason(monkeypatch):
+    from fastapi import HTTPException
+    from app.routers import secondary as router
+
+    def refuse(batch, user=""):
+        raise router.secondary_analysis.LaunchConflict("B1 尚未結束")
+
+    monkeypatch.setattr(router.secondary_analysis, "close_launch", refuse)
+    with pytest.raises(HTTPException) as info:
+        router.post_close_launch("B1", user={"username": "u"})
+    assert info.value.status_code == 409 and "尚未結束" in info.value.detail

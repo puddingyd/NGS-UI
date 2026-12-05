@@ -24,6 +24,7 @@ import time
 import uuid
 
 from .. import config
+from . import host_paths
 
 SCHEMA = 1
 TAIPEI = timezone(timedelta(hours=8))
@@ -51,8 +52,10 @@ def data_roots():
         "wgs": list(secondary.SECONDARY_WGS_FASTQ_ROOTS),
         "dragen": list(tertiary.DRAGEN_VCF_ROOTS),
         "inhouse": list(tertiary.INHOUSE_VCF_ROOTS),
-        "dragen_bam": paths("NGS_UI_DRAGEN_BAM_ROOT", "/home/datalake_Raw/Novaseq:/home/datalake_Intermediate/n102968"),
-        "inhouse_bam": paths("NGS_UI_INHOUSE_BAM_ROOT", os.environ.get("NGS_UI_BAM_ROOT", "/home/datalake_Intermediate/pipeline/nextflow_output")),
+        "dragen_bam": paths("NGS_UI_DRAGEN_BAM_ROOT", host_paths.host_default(
+            "/datalake_Raw/datalake_Raw/Novaseq:/datalake_Intermediate/n102968")),
+        "inhouse_bam": paths("NGS_UI_INHOUSE_BAM_ROOT", os.environ.get(
+            "NGS_UI_BAM_ROOT", host_paths.host_default("/datalake_Intermediate/pipeline/nextflow_output"))),
     }
 
 

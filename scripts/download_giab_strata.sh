@@ -21,12 +21,15 @@
 #
 # Env:
 #   NGS_UI_GIAB_STRAT_DIR      output dir (default
-#                              $HOME/NGS_UI/biotools/giab_stratification)
+#                              $NGS_UI_BIOTOOLS_DIR/giab_stratification)
 #   GIAB_STRAT_TARBALL_URL     tarball URL (default v3.6 GRCh38 @all)
 # =========================================================
 set -euo pipefail
 
-OUT_DIR="${NGS_UI_GIAB_STRAT_DIR:-$HOME/NGS_UI/biotools/giab_stratification}"
+# Platform reference of this host (settings page; app/default_paths.py).
+NGS_UI_BIOTOOLS_DEFAULT=$(python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../backend/app/default_paths.py" biotools_dir 2>/dev/null \
+  || echo "${NGS_UI_REF_DIR:-/home/pipeline/reference/hg38}/ngs_ui")
+OUT_DIR="${NGS_UI_GIAB_STRAT_DIR:-${NGS_UI_BIOTOOLS_DIR:-$NGS_UI_BIOTOOLS_DEFAULT}/giab_stratification}"
 TARBALL_URL="${GIAB_STRAT_TARBALL_URL:-https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab/release/genome-stratifications/v3.6/genome-stratifications-GRCh38@all.tar.gz}"
 LOCAL_TARBALL=""
 KEEP_EXTRACT=0

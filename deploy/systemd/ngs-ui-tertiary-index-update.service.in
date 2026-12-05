@@ -3,7 +3,7 @@
 [Unit]
 Description=Refresh the NGS-UI tertiary-analysis VCF index (@HOST@)
 After=remote-fs.target
-RequiresMountsFor=@NGS_UI_HOME@
+RequiresMountsFor=@NGS_UI_HOME@ @BIOTOOLS_DIR@
 
 [Service]
 Type=oneshot

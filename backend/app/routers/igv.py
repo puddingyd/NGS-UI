@@ -20,8 +20,9 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
+from .. import default_paths
 from ..auth import current_user
-from ..services import sample_layout
+from ..services import host_paths, sample_layout
 
 router = APIRouter(
     prefix="/api/igv",
@@ -34,13 +35,13 @@ _INHOUSE_BAM_ROOTS = [
     Path(p).resolve() for p in (
         os.environ.get("NGS_UI_INHOUSE_BAM_ROOT")
         or os.environ.get("NGS_UI_BAM_ROOT")
-        or "/home/datalake_Intermediate/pipeline/nextflow_output"
+        or host_paths.host_default("/datalake_Intermediate/pipeline/nextflow_output")
     ).split(":") if p
 ]
 _DRAGEN_BAM_ROOTS = [
     Path(p).resolve() for p in (
         os.environ.get("NGS_UI_DRAGEN_BAM_ROOT")
-        or "/home/datalake_Raw/Novaseq:/home/datalake_Intermediate/n102968"
+        or host_paths.host_default("/datalake_Raw/datalake_Raw/Novaseq:/datalake_Intermediate/n102968")
     ).split(":") if p
 ]
 _ALL_BAM_ROOTS = tuple(dict.fromkeys([*_INHOUSE_BAM_ROOTS, *_DRAGEN_BAM_ROOTS]))
@@ -48,9 +49,10 @@ _ALL_BAM_ROOTS = tuple(dict.fromkeys([*_INHOUSE_BAM_ROOTS, *_DRAGEN_BAM_ROOTS]))
 # Reference genome dir (fasta + .fai). Shipped to igv.js as a custom
 # genome config so we can stay on hospital intranet — the default
 # igv.js hg38 config points at AWS S3, which is firewalled here.
-_REF_DIR = Path(os.environ.get(
-    "NGS_UI_IGV_REF_DIR",
-    "/home/pipeline/reference/hg38")).resolve()
+def _ref_dir() -> Path:
+    """Resolved on each request: the platform reference may change on the
+    settings page."""
+    return Path(os.environ.get("NGS_UI_IGV_REF_DIR") or default_paths.ref_dir()).resolve()
 
 _SID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _ALLOWED_SUFFIXES = (".bam", ".bai", ".cram", ".crai",
@@ -122,7 +124,7 @@ def _path_ok(p: Path) -> bool:
         rp = p.resolve()
     except OSError:
         return False
-    for root in (*_ALL_BAM_ROOTS, _REF_DIR):
+    for root in (*_ALL_BAM_ROOTS, _ref_dir()):
         try:
             rp.relative_to(root)
             return True
@@ -464,22 +466,22 @@ def igv_genome(build: str = Query("hg38")):
     """
     if build != "hg38":
         raise HTTPException(400, "only hg38 supported")
-    if not _REF_DIR.is_dir():
-        return {"ok": False, "reason": f"ref dir not found: {_REF_DIR}"}
+    if not _ref_dir().is_dir():
+        return {"ok": False, "reason": f"ref dir not found: {_ref_dir()}"}
     fasta = None
     for name in _REF_FASTA_NAMES:
-        p = _REF_DIR / name
+        p = _ref_dir() / name
         if p.is_file():
             fasta = p
             break
     if fasta is None:
         # last-ditch: any .fa / .fasta in the dir
-        for p in sorted(_REF_DIR.iterdir()):
+        for p in sorted(_ref_dir().iterdir()):
             if p.suffix.lower() in (".fa", ".fasta") and p.is_file():
                 fasta = p
                 break
     if fasta is None:
-        return {"ok": False, "reason": f"no fasta under {_REF_DIR}"}
+        return {"ok": False, "reason": f"no fasta under {_ref_dir()}"}
     fai = fasta.with_suffix(fasta.suffix + ".fai")
     if not fai.is_file():
         # Some refs are named hg38.fa + hg38.fai (no double-suffix).
@@ -497,7 +499,7 @@ def igv_genome(build: str = Query("hg38")):
         },
         "fasta_path": str(fasta),
         "fai_path":   str(fai),
-        "ref_dir":    str(_REF_DIR),
+        "ref_dir":    str(_ref_dir()),
     }
 
 

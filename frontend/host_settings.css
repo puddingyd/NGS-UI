@@ -1,0 +1,62 @@
+/* 設定 modal: per-host platform reference / Nextflow work root. */
+#host-settings-modal { z-index: 1200; }
+.host-settings-card { max-width: 1100px; width: 95%; }
+.host-settings-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.host-settings-head h2 { margin: 0; }
+.host-settings-intro { line-height: 1.6; }
+.host-settings-warn {
+  background: #fff7ed; border: 1px solid #fdba74; border-radius: 6px; padding: 8px 10px;
+  overflow-wrap: anywhere;
+}
+.host-settings-table { width: 100%; border-collapse: collapse; table-layout: fixed; margin: 8px 0; }
+.host-settings-table th, .host-settings-table td {
+  border-bottom: 1px solid var(--border, #d0d7de); padding: 6px 4px; text-align: left; vertical-align: middle;
+}
+.host-settings-table th:nth-child(1) { width: 12%; }
+.host-settings-table th:nth-child(2) { width: 14%; }
+.host-settings-table th:nth-child(5) { width: 120px; }
+.modal-card .host-settings-table input[type="text"] { width: 100%; padding: 5px 6px; font-size: 13px; }
+.modal-card .host-settings-table input[readonly] { background: #f6f8fa; }
+.host-settings-current { background: #f0f7ff; }
+.host-settings-badge {
+  display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 9px;
+  background: #0969da; color: #fff; font-size: 11px; line-height: 18px;
+}
+.host-settings-actions { white-space: nowrap; text-align: right; }
+.host-settings-actions .btn { padding: 3px 10px; }
+.host-settings-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+.host-settings-effective, .host-settings-path { font-size: 12px; overflow-wrap: anywhere; }
+.host-settings-error { color: #b42318; white-space: pre-wrap; overflow-wrap: anywhere; }
+.host-settings-ok { color: #1a7f37; }
+.host-settings-check-list { list-style: none; padding: 0; margin: 6px 0; font-size: 13px; }
+.host-settings-check-list { max-height: 40vh; overflow-y: auto; border: 1px solid var(--border, #d0d7de); border-radius: 6px; padding: 4px 8px; }
+.host-settings-check-list li {
+  display: grid; grid-template-columns: 1.2em minmax(8em, 13em) minmax(0, 1fr); gap: 2px 8px;
+  align-items: baseline; padding: 2px 0;
+}
+.host-settings-check-list code { font-size: 12px; color: #57606a; overflow-wrap: anywhere; }
+.host-settings-check-list li > .muted { grid-column: 3; font-size: 12px; }
+.host-check-icon { width: 1.2em; text-align: center; font-weight: 700; }
+.host-check-ok .host-check-icon { color: #1a7f37; }
+.host-check-warn .host-check-icon { color: #9a6700; }
+.host-check-missing .host-check-icon { color: #b42318; }
+.host-settings-history-box { margin-top: 10px; font-size: 12px; }
+.host-settings-history { width: 100%; border-collapse: collapse; margin-top: 6px; }
+.host-settings-history th, .host-settings-history td {
+  border-bottom: 1px solid var(--border, #d0d7de); padding: 3px 4px; text-align: left; overflow-wrap: anywhere;
+}
+@media (max-width: 720px) {
+  .host-settings-table, .host-settings-table tbody, .host-settings-table tr, .host-settings-table td { display: block; width: 100%; }
+  .host-settings-table thead { display: none; }
+  .host-settings-table tr { border-bottom: 1px solid var(--border, #d0d7de); padding: 6px 0; }
+  .host-settings-table td { border: 0; padding: 3px 0; }
+  .host-settings-actions { text-align: left; }
+  .host-settings-table td[data-label]::before { content: attr(data-label); display: block; font-size: 12px; color: #57606a; }
+}
+
+.host-settings-subtitle {
+  font-size: 14px;
+  margin: 14px 0 6px;
+}
+.host-settings-running td.host-state-on { color: #1a7f37; font-weight: 600; }
+.host-settings-running td.host-state-off { color: #6e7781; }

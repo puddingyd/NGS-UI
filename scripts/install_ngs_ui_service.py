@@ -9,7 +9,11 @@ Units handled:
   ngs-ui.service              the web service (skip with --no-web)
   ngs-ui-worker.service       the Exomiser/LIRICAL RQ worker, with the web
                               service when it is installed here (or --worker)
-  ngs-ui-*-update.{service,timer}
+  ngs-ui-redis.service        Redis from a container image, for a host without
+                              a system Redis (DGX); with --redis, or when it is
+                              already installed here.  Needs NGS_UI_REDIS_SIF
+                              and NGS_UI_REDIS_DIR in hosts/<host>.env.
+  ngs-ui-*-update.{service,timer}, ngs-ui-reference-sync.{service,timer}
                               scheduled jobs: with --timers every one already
                               installed on this host is re-rendered; --timer NAME
                               (e.g. --timer litvar2-update) adds one that is not
@@ -40,6 +44,7 @@ import difflib
 import getpass
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -51,6 +56,7 @@ TEMPLATE = UNIT_DIR / "ngs-ui.service.in"
 SYSTEM_DIR = Path("/etc/systemd/system")
 WEB_UNIT = "ngs-ui.service"
 WORKER_UNIT = "ngs-ui-worker.service"
+REDIS_UNIT = "ngs-ui-redis.service"
 UNIT_PATH = SYSTEM_DIR / WEB_UNIT
 HOSTS = ("dgm", "dgx")
 TASKS = (
@@ -59,7 +65,14 @@ TASKS = (
     "ngs-ui-clinvar-update",
     "ngs-ui-secondary-index-update",
     "ngs-ui-tertiary-index-update",
+    "ngs-ui-reference-sync",          # DGM only: local reference → datalake master
 )
+
+
+# Platform reference of each host: the settings page (data/host_settings.json,
+# app.default_paths), unless hosts/<host>.env overrides it.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+from app import default_paths  # noqa: E402  (standard library only)
 
 
 def die(message: str) -> None:
@@ -112,7 +125,7 @@ def installed_host() -> str:
     """Host of the installed web unit, from its EnvironmentFile hosts/<host>.env."""
     for match in re.finditer(r"(\S+)\.env\b", systemctl_show("EnvironmentFiles")):
         name = Path(match.group(1)).name
-        if name in HOSTS:
+        if default_paths.HOST_RE.match(name):
             return name
     return ""
 
@@ -135,9 +148,12 @@ def render(values: dict[str, str], template: Path = TEMPLATE) -> str:
 
 def env_file_text(host: str, emr: str) -> str:
     example = REPO / "deploy" / "hosts" / f"{host}.env.example"
-    if not example.is_file():
-        die(f"missing {example}")
-    text = example.read_text(encoding="utf-8")
+    if example.is_file():
+        text = example.read_text(encoding="utf-8")
+    else:   # a new host (e.g. b200): start from the offline standby template
+        text = (REPO / "deploy" / "hosts" / "dgx.env.example").read_text(encoding="utf-8")
+        text = re.sub(r"^NGS_UI_HOST=.*$", "NGS_UI_HOST=" + host, text, flags=re.M)
+        text = re.sub(r"^# NGS-UI host settings for DGX.*$", f"# NGS-UI host settings for {host}.", text, count=1, flags=re.M)
     if emr:
         text = re.sub(r"^NGS_UI_EMR_CLIENT_ID=.*$", "NGS_UI_EMR_CLIENT_ID=" + emr, text, flags=re.M)
     return text
@@ -194,37 +210,62 @@ def sudo(*args: str) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--host", choices=HOSTS, help="default: host of the installed ngs-ui.service")
+    ap.add_argument("--host", help="host name (dgm, dgx, ...); default: host of the installed ngs-ui.service")
     ap.add_argument("--home", type=Path, help="NGS_UI_HOME (default: parent of this repo)")
     ap.add_argument("--python", type=Path, help="python of the NGS-UI virtualenv")
     ap.add_argument("--user", default=getpass.getuser())
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-web", action="store_true", help="leave ngs-ui.service and the worker alone")
     ap.add_argument("--worker", action="store_true", help="also install ngs-ui-worker.service if missing")
+    ap.add_argument("--redis", action="store_true",
+                    help="also install ngs-ui-redis.service (Redis in a container) if missing")
     ap.add_argument("--timers", action="store_true", help="re-render the scheduled jobs installed on this host")
     ap.add_argument("--timer", action="append", default=[], metavar="NAME",
                     help="also install this scheduled job (repeatable), e.g. litvar2-update")
     ap.add_argument("--install", action="store_true")
     args = ap.parse_args()
 
-    host = args.host or installed_host()
+    host = (args.host or installed_host()).strip().lower()
     if not host:
         die("cannot tell which host this is from the installed ngs-ui.service; pass --host dgm or --host dgx")
+    if not default_paths.HOST_RE.match(host):
+        die(f"invalid host name: {host!r}")
     home = args.home or default_home()
     env_file = home / "hosts" / f"{host}.env"
     python = args.python or default_python(home, env_file)
+    if env_file_value(env_file, "NGS_UI_BIOTOOLS_DIR"):
+        biotools = env_file_value(env_file, "NGS_UI_BIOTOOLS_DIR")
+    elif env_file_value(env_file, "NGS_UI_REF_DIR"):
+        biotools = str(Path(env_file_value(env_file, "NGS_UI_REF_DIR")) / default_paths.BIOTOOLS_SUBDIR)
+    else:
+        os.environ.setdefault("NGS_UI_HOME", str(home))
+        biotools = str(default_paths.biotools_dir(host))
     values = {
         "HOST": host, "USER": args.user, "REPO": str(REPO), "NGS_UI_HOME": str(home),
+        "BIOTOOLS_DIR": biotools,
         "ENV_FILE": str(env_file), "PYTHON": str(python), "PORT": str(args.port),
         "VENV_BIN": str(Path(python).parent),
     }
+
+    redis = args.redis or is_installed(REDIS_UNIT)
+    if redis:
+        # Before the first install the host file is created from the example.
+        source = env_file if env_file.exists() else REPO / "deploy" / "hosts" / f"{host}.env.example"
+        sif = env_file_value(source, "NGS_UI_REDIS_SIF")
+        data = env_file_value(source, "NGS_UI_REDIS_DIR")
+        if not sif or not data:
+            die(f"--redis needs NGS_UI_REDIS_SIF and NGS_UI_REDIS_DIR in {env_file}")
+        if args.install and not Path(sif).is_file():
+            die(f"Redis image not found: {sif}")
+        apptainer = shutil.which("apptainer") or "/usr/bin/apptainer"
+        values.update({"REDIS_SIF": sif, "REDIS_DIR": data, "APPTAINER": apptainer})
 
     tasks = [task_name(t) for t in args.timer]
     if args.timers:
         tasks += [t for t in TASKS if is_installed(t + ".timer") or is_installed(t + ".service")]
     tasks = list(dict.fromkeys(tasks))
-    web = [] if args.no_web else [WEB_UNIT] + (
-        [WORKER_UNIT] if args.worker or is_installed(WORKER_UNIT) else [])
+    web = ([REDIS_UNIT] if redis else []) + ([] if args.no_web else [WEB_UNIT] + (
+        [WORKER_UNIT] if args.worker or is_installed(WORKER_UNIT) else []))
     names = web + [u for t in tasks for u in (t + ".service", t + ".timer")]
     if not names:
         die("nothing selected (use the web unit, --timers or --timer NAME)")
@@ -291,10 +332,12 @@ def main() -> int:
             sudo("install", "-m", "0644", staged, str(target))
         finally:
             os.unlink(staged)
+    if redis:
+        Path(values["REDIS_DIR"]).mkdir(mode=0o700, parents=True, exist_ok=True)
     sudo("systemctl", "daemon-reload")
     print("\ninstalled: " + ", ".join(item["unit"] for item in changed))
     print("Not restarted; timers keep their enabled/disabled state.")
-    restart = [u for u in (WEB_UNIT, WORKER_UNIT) if any(item["unit"] == u for item in changed)]
+    restart = [u for u in (REDIS_UNIT, WEB_UNIT, WORKER_UNIT) if any(item["unit"] == u for item in changed)]
     if restart:
         print("When no job is running:  sudo systemctl restart " + " ".join(restart))
     if backups:

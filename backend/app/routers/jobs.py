@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ..auth import current_user
 from ..config import REDIS_URL
-from ..services import analyses_store, job_store, sample_layout
+from ..services import analyses_store, job_host, job_store, sample_layout
 
 router = APIRouter(prefix="/api", tags=["jobs"], dependencies=[Depends(current_user)])
 
@@ -36,7 +36,8 @@ def _rq_status(job_id: str) -> dict:
 
 def _with_live_status(job: dict) -> dict:
     out = dict(job)
-    live = _rq_status(out["job_id"])
+    # Each host has its own Redis: another host's job is only in the shared record.
+    live = {} if job_host.foreign(out) else _rq_status(out["job_id"])
     out.update(live)
     if (
         out.get("status") in {"queued", "running"}
@@ -89,6 +90,7 @@ def _enqueue(
         "version":   target_version,
         "status":    "queued",
         "step":      "queued",
+        "host":      job_host.current(),
     })
     try:
         conn = Redis.from_url(REDIS_URL)

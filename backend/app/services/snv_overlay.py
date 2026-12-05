@@ -52,7 +52,10 @@ def is_current(raw_tsv: Path, overlay_path: Path) -> bool:
             meta = _read_meta(conn)
     except sqlite3.Error:
         return False
-    return all(meta.get(key) == value for key, value in expected.items())
+    # The raw TSV's location is not compared (size/mtime are): the same file is
+    # reached through /home/datalake_* or /datalake_* (host_paths).
+    return all(meta.get(key) == value for key, value in expected.items()
+               if key != "source_path")
 
 
 def build_overlay(raw_tsv: Path, annotated_tsv: Path, overlay_path: Path) -> Path:

@@ -14,7 +14,7 @@
 # Usage:
 #   scripts/build_mito_clinvar_vcf.sh \\
 #       --in  /home/pipeline/reference/hg38/tertiary/clinvar/clinvar_20260510.vcf.gz \\
-#       --out $HOME/NGS_UI/biotools/clinvar/clinvar_mito_20260510.vcf.gz
+#       --out $NGS_UI_BIOTOOLS_DIR/clinvar/clinvar_mito_20260510.vcf.gz
 #
 # The output VCF always uses `chrM` (rename MT→chrM if the input uses
 # the Ensembl name). Indexed with tabix.

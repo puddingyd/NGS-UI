@@ -1,8 +1,9 @@
+import html
 import logging
 import threading
 
-from fastapi import FastAPI
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
@@ -10,8 +11,10 @@ from starlette.middleware.sessions import SessionMiddleware
 from .config import FRONTEND_DIR, PHENO_DATA_DIR
 from .routers import acmg, analyses, auth, documents, dragen, emr, files, host, igv, jobs, omim_capture, phenotype, phenotype_tool, pheno_engine, prs, references, samples, secondary, somatic
 from .services import (
+    active_host,
     clinvar_mito,
     host_info,
+    host_settings,
     hpo_ontology,
     hpo_update,
     inhouse_af_mito,
@@ -41,6 +44,22 @@ app.add_middleware(
     same_site="lax",
     https_only=False,  # internal hospital network may not be HTTPS yet
 )
+
+
+@app.middleware("http")
+async def _only_active_host(request: Request, call_next):
+    # Another host is serving (services/active_host.py): answer 503 instead
+    # of reading or writing the shared data.
+    if active_host.blocked() and request.url.path not in active_host.ALLOWED_WHEN_BLOCKED:
+        message = active_host.blocked_message()
+        if request.url.path.startswith("/api/"):
+            return JSONResponse({"detail": message}, status_code=503)
+        return HTMLResponse(
+            "<!doctype html><meta charset='utf-8'><title>NGS-UI 暫停服務</title>"
+            "<body style='font-family:sans-serif;max-width:720px;margin:60px auto;line-height:1.7'>"
+            f"<h2>NGS-UI 暫停服務</h2><p>{html.escape(message)}</p></body>",
+            status_code=503)
+    return await call_next(request)
 
 
 def _warm_caches() -> None:
@@ -96,6 +115,10 @@ def _warm_caches() -> None:
 
 @app.on_event("startup")
 def _start_cache_warm() -> None:
+    if not active_host.start():
+        # Another host serves: write nothing shared (no index refresh,
+        # phenotype backfill or settings registration) until restarted.
+        return
     # Keep HTTP startup fast: phenotype_to_genes.txt can take more than
     # a minute to parse on the deployment host. Loaders are thread-safe
     # and still fall back to synchronous loading if a request arrives
@@ -109,6 +132,10 @@ def _start_cache_warm() -> None:
     thread.start()
     logger.info("started background cache warm-up")
     try:
+        host_settings.register_this_host()
+    except Exception:  # noqa: BLE001 — must never block startup
+        logger.exception("host settings registration failed")
+    try:
         info = host_info.summary()
         logger.info(
             "NGS-UI host=%s (explicit=%s) data_root=%s fstype=%s sqlite_journal=%s",
@@ -119,6 +146,11 @@ def _start_cache_warm() -> None:
             logger.warning("host check: %s", warning)
     except Exception:  # noqa: BLE001 — diagnostics must never block startup
         logger.exception("host check failed")
+
+
+@app.on_event("shutdown")
+def _release_active_host() -> None:
+    active_host.stop()
 
 
 @app.get("/api/healthz")
@@ -178,5 +210,19 @@ def _omim_capture_old_url(rest: str = ""):
     return RedirectResponse(f"/omim/{rest}", status_code=301)
 
 
+class _RevalidatedStatic(StaticFiles):
+    """Pages, scripts and styles: the browser asks again on every load.
+
+    Without a Cache-Control header browsers may keep using an old app.js for
+    hours after an update (heuristic caching, even on a normal reload).  With
+    no-cache they revalidate with the ETag and get 304 when nothing changed.
+    """
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers.setdefault("Cache-Control", "no-cache")
+        return response
+
+
 if FRONTEND_DIR.exists():
-    app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
+    app.mount("/", _RevalidatedStatic(directory=str(FRONTEND_DIR), html=True), name="frontend")

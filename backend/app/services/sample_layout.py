@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Iterable
 
 from .. import config
+from . import host_paths
 
 
 POSTPROCESSING_DIRNAME = "08_postprocessing"
@@ -238,7 +239,7 @@ def snv_raw_tsv(sample_id: str) -> Path:
         source = _pipeline_source(sample_id)
         raw_value = str(marker.get("raw_tsv") or source.get("source_path") or "")
         if raw_value:
-            raw_path = Path(raw_value)
+            raw_path = Path(host_paths.localize(raw_value))
             if not raw_path.is_absolute():
                 raw_path = sample / raw_path
             if raw_path.is_file():

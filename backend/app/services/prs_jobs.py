@@ -16,8 +16,8 @@ import sys
 import time
 import uuid
 
-from .. import config
-from . import prs, prs_paths, sample_layout, postprocessing_log, prs_presentation
+from .. import config, default_paths
+from . import host_paths, job_host, prs, prs_paths, sample_layout, postprocessing_log, prs_presentation
 
 ACTIVE = {'queued', 'running', 'cancelling'}
 SCORING = config.REPO_ROOT / 'research/prs/scoring_v211'
@@ -33,6 +33,11 @@ DEFAULT_TEMPLATES = {
 
 def root():
     return config.DATA_ROOT / 'jobs/prs'
+
+
+def execution_lock_path():
+    """One PRS run at a time per host (each host computes on its own CPUs)."""
+    return root() / f'.execution.{config.HOST_ROLE}.lock'
 
 
 def job_dir(jid):
@@ -52,6 +57,8 @@ def settings():
     if not path.is_file():
         raise ValueError('尚未設定 PRS 執行環境（NGS_UI_PRS_CONFIG）')
     cfg, digest = prs.read_json(path)
+    # ${ref_dir}, ${biotools_dir}, ${prs_dir}: this host's platform reference.
+    cfg = default_paths.expand(cfg)
     for key in ('project', 'raw_work', 'raw_script', 'original_scorefile', 'fasta', 'dbsnp',
                 'plink_img', 'raw_nextflow_config', 'ancestry_nextflow_config', 'reference_panel',
                 'method2_model_dir', 'method2_lock'):
@@ -105,7 +112,7 @@ def source(sid):
         raise ValueError('缺少三級分析來源紀錄，無法核對原始 gVCF')
     marker, digest = prs.read_json(path)
     source_id = prs.validate_sid(marker.get('source_sample_id'))
-    anchor = Path(marker.get('source_vcf_path', ''))
+    anchor = Path(host_paths.localize(marker.get('source_vcf_path', '')))
     if not anchor.is_file():
         raise ValueError('三級分析的原始 VCF 來源不存在')
     seq_type = marker.get('seq_type')
@@ -171,7 +178,8 @@ def validate_gvcf(path, source_id):
 
 def read_job(jid):
     value, _ = prs.read_json(job_dir(jid)/'state.json')
-    if value['status'] in ACTIVE and time.time()-value.get('updated', 0) > 30:
+    if (value['status'] in ACTIVE and not job_host.foreign(value)
+            and time.time()-value.get('updated', 0) > 30):
         pid = value.get('pid')
         if not pid:
             try: pid = int((job_dir(jid)/'pid').read_text())
@@ -256,7 +264,8 @@ def start(sid, candidate_id=None, username='', parent_job_id=None, new_run=False
         record = dict(job_id=jid, sample_id=sid, source_sample_id=info['source_sample_id'],
                       status='queued', step='等待執行', created=time.time(), updated=time.time(),
                       requested_by=username, parent_job_id=parent_job_id, plan=plan,
-                      pipeline_run_id=prior['pipeline_run_id'] if prior else 'ui_prs_'+jid)
+                      pipeline_run_id=prior['pipeline_run_id'] if prior else 'ui_prs_'+jid,
+                      locations=default_paths.snapshot(), host=job_host.current())
         prs.atomic_json(directory/'state.json', record)
         prs.atomic_json(directory/'config.json', effective)
         if not launch:

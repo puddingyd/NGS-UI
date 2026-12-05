@@ -26,7 +26,8 @@ def default_paths() -> tuple[Path, Path]:
         from .. import config
         base = Path(config.BIOTOOLS_DIR) / "spliceai"
     except Exception:  # noqa: BLE001 — scripts without the app config
-        base = Path(os.environ.get("NGS_UI_HOME") or Path.home() / "NGS_UI") / "biotools" / "spliceai"
+        from ..default_paths import biotools_dir
+        base = biotools_dir() / "spliceai"
     return (base / "spliceai_scores.raw.snv.hg38.vcf.gz",
             base / "spliceai_scores.raw.indel.hg38.vcf.gz")
 

@@ -25,11 +25,14 @@
 #
 #   SRC   freshly built/downloaded DB (default: the DEST itself = clean
 #         it in place). DEST default = $NGS_UI_GENEBE_DB or
-#         $HOME/NGS_UI/biotools/genebe/genebe_hg38.tsv.gz.
+#         $NGS_UI_BIOTOOLS_DIR/genebe/genebe_hg38.tsv.gz.
 # =========================================================
 set -euo pipefail
 
-DEST="${NGS_UI_GENEBE_DB:-$HOME/NGS_UI/biotools/genebe/genebe_hg38.tsv.gz}"
+# Platform reference of this host (settings page; app/default_paths.py).
+NGS_UI_BIOTOOLS_DEFAULT=$(python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../backend/app/default_paths.py" biotools_dir 2>/dev/null \
+  || echo "${NGS_UI_REF_DIR:-/home/pipeline/reference/hg38}/ngs_ui")
+DEST="${NGS_UI_GENEBE_DB:-${NGS_UI_BIOTOOLS_DIR:-$NGS_UI_BIOTOOLS_DEFAULT}/genebe/genebe_hg38.tsv.gz}"
 SRC=""
 SORT=0
 KEEP_SRC=0

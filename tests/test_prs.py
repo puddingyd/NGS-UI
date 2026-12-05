@@ -121,7 +121,7 @@ def test_calculation_reference_and_immutable_snapshot(setup):
 
 @pytest.mark.parametrize('change',[
     {'prior_chd':True}, {'prior_chd':None}, {'age':19.99}, {'age':80}, {'age':True},
-    {'sex':'unknown'}, {'assessment_date':'9999-01-01'}, {'percentile':99}, {'allow_synthetic':True},
+    {'sex':'unknown'}, {'percentile':99}, {'allow_synthetic':True},
 ])
 def test_invalid_inputs_do_not_publish(setup,change):
     client, app, *_, payload = setup

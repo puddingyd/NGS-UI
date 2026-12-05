@@ -12,6 +12,7 @@ import argparse
 import csv
 import gzip
 import os
+import sys
 import tempfile
 from pathlib import Path
 
@@ -109,8 +110,10 @@ def main() -> int:
 
     mane = args.mane_summary
     if mane is None:
-        ngs_home = Path(os.environ.get("NGS_UI_HOME", Path.home() / "NGS_UI"))
-        biotools = Path(os.environ.get("NGS_UI_BIOTOOLS_DIR", ngs_home / "biotools"))
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+        from app.default_paths import biotools_dir  # noqa: PLC0415
+
+        biotools = biotools_dir()
         mane = Path(os.environ.get("NGS_UI_MANE_SUMMARY", biotools / "MANE.GRCh38.v1.5.summary.txt.gz"))
     if not mane.is_file():
         print(f"[mane-refseq] MANE summary not found, skipped: {mane}")

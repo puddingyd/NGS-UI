@@ -2,11 +2,33 @@
 
 `scripts/acmg_engine/show_clinvar_record.py VARIATION_ID`：唯讀查某個 ClinVar 紀錄的每筆提交是否被算進 PS4（受影響個案）與原因。
 
+v10.98：datalake 預設改用 `/datalake_Intermediate`、`/datalake_Raw/datalake_Raw`（本機沒掛時退回 `/home/datalake_*`；已存紀錄的舊路徑讀取時自動換成本機有掛的那個，`services/host_paths.py`）；三級容器自動 bind 這兩個路徑。
+
+v10.97：平台參考資料庫與工具改放各主機本機 `/home/pipeline/reference/hg38/ngs_ui/`（`NGS_UI_BIOTOOLS_DIR`，`scripts/ngs_ui_reference.py` check／relocate／sync）；UI 新增的 custom panel 改存 `NGS_UI_HOME/custom_panels/`（`scripts/move_user_custom_panels.py` 搬移既有的）；CNV rescue 改用 AnnotSV 容器。
+
 v10.90：個案清單與分類清單改為只 stat 各案登錄檔、有變動才重讀（`tertiary_output/_sample_list.json`），NFS v4.2 下主畫面不再每次開約 4,500 個小檔。
-v10.97：候選清單排除 VAF < 0.2 的非 Somatic 點（也不當隱性配對；`prioritization.LOW_VAF`，清單「顯示低 VAF」可列入）；院內常見第一級與隱藏門檻改為 WES 病人 ≥2%、本院 AF ≥0.02（`inhouse_common.py`）。
+v10.108：候選清單排除 VAF < 0.2 的非 Somatic 點（也不當隱性配對；`prioritization.LOW_VAF`，清單「顯示低 VAF」可列入）；院內常見第一級與隱藏門檻改為 WES 病人 ≥2%、本院 AF ≥0.02（`inhouse_common.py`）。
 v10.96：SpliceAI 改為直接查預先計算檔（`services/spliceai_lookup.py`），修正 VEP 插件因基因改名漏給分數；Research-only 個案的 In-house 引擎缺 SpliceAI 時自行補查（`runner.fill_spliceai`）。
 
 v10.95：In-house ACMG 規則 v1.17 開啟依基因頻率門檻（`frequency.gene_threshold`：by_class "3"、classes lof／coding、PM2 × 0.2），需 `gene_af.sqlite` 並 `build_engine_results.py --all --force`。
+
+v10.107：同一個案在兩台（或兩個瀏覽器）同時編輯時不再互相覆蓋：儲存帶上版本（`report_revision`），被別人先存時伺服器回 409，網頁自動合併不同的修改，兩邊改了同一項才跳出對話框讓你選保留哪一邊。
+
+v10.106：DGM 網頁的「二級分析」可按「在 DGX 啟動」，經 SSH 在 DGX 的 tmux 執行同一套 runner 與一次一批鎖（`NGS_UI_SECONDARY_SSH`、`NGS_UI_SECONDARY_SSH_KEY`；只從 DGX 的 `hosts/dgx.env` 帶 PATH／LANG／JAVA_BIN），狀態畫面從 DGX 寫的 `screen.txt` 顯示。批次直接輸出到 tmux pane（不經 tee，保留顏色），tmux.log 於結束後寫入 pane 歷史；批次結束後可按「完成 (結束 tmux)」（`POST /api/secondary/launches/{batch}/close`）關閉 tmux。網頁靜態檔改為每次確認是否更新（`Cache-Control: no-cache`），更新後不再沿用瀏覽器裡的舊 app.js；同名批次重新啟動時不會把上一次的結束訊息當成這次已結束。
+
+v10.105：DGX 網頁的「二級分析」建立 sample sheet 後可按「在這台啟動」，直接在 DGX 開 tmux 執行（與複製指令貼上相同的 runner 與一次一批鎖），網頁顯示執行狀態與輸出（`data/jobs/secondary/{批次}/tmux.log`）；DGM 網頁維持複製指令。見 `docs/ops/DGM_DGX_DUAL_HOST_PLAN.md` G-6；執行狀態顯示 tmux 畫面（含顏色，`screen.txt`）。
+
+v10.104：DGM 新排程 `ngs-ui-reference-sync` 每天 05:30 把本機 reference 同步到 datalake 母本（`ngs_ui_reference.py sync --push --apply --if-idle`），DGX 有工作在跑時跳過隔天再試；DGX 直接讀母本，所以每週 ClinVar、每月 LitVar2、GeneBe 快取等更新最多晚一天到 DGX。安裝見 `docs/ops/DGM_DGX_DUAL_HOST_PLAN.md` G-5。
+
+v10.103：Exomiser 以 `-Dexomiser.data-directory` 指定這台主機的資料目錄（`config.EXOMISER_DATA_DIR`＝`EXOMISER_HOME/data`，env `EXOMISER_DATA_DIR`），覆寫共用 `application.properties` 寫死的 DGM 舊路徑；修正 DGX 上 Exomiser 啟動失敗。
+
+v10.102：DGM 與 DGX 可同時提供服務（各自網址，讀寫同一份資料）；在哪台網頁送出三級就在那台跑。每台各自的 Nextflow 快取鎖、PRS／PGx／Somatic 名額與進度預估；另一台按「終止」以取消檔通知執行的主機；右上角「設定」顯示兩台的服務狀態與程式版本（版本不同時警告）；`NGS_UI_OFFLINE=1` 的主機不做需要網路的更新；NGS-UI 產生的二級啟動指令一次只跑一批。`NGS_UI_ACTIVE_HOST_MODE=exclusive` 可恢復一次一台。步驟見 `docs/ops/DGM_DGX_DUAL_HOST_PLAN.md` 第 0.6.7 節。
+
+v10.101：DGX 可當備援啟動。同一時間只有一台主機服務（`data/active_host.json` 心跳；另一台啟動時回 503「暫停服務」，`scripts/active_host.py` 查看）；工作記錄執行主機，另一台不會把它判為失敗或終止它；三級的 Nextflow 程式、profile、環境腳本可依主機設定（`NGS_UI_TERTIARY_CODE_DIR`、`NGS_UI_TERTIARY_PROFILE`、`NGS_UI_TERTIARY_ENV_SCRIPT`）。步驟見 `docs/ops/DGM_DGX_DUAL_HOST_PLAN.md` 第 0.6.6 節。
+
+v10.100：PRS 風險計算不再擋「評估日期晚於今天」（瀏覽器本機日期與伺服器 UTC 日期在台灣 0–8 點會差一天）；只要臨床資訊填好就能計算。
+
+v10.99：右上角新增「設定」，指定每台主機的平台 reference 與 Nextflow 工作目錄（存在 `data/host_settings.json`，儲存後立即生效、不需重啟）。PRS 資源與 NGS-UI 用的容器改放平台 reference（`scripts/ngs_ui_reference.py import-prs`、`import-containers`），PRS model lock 改依內容檢查，不再限定原本的帳號與路徑。步驟見 `docs/ops/DGM_DGX_DUAL_HOST_PLAN.md` 第 0.6.5 節。
 
 v10.94：基因頻率門檻新增 `classes`（只套用的類別，`["lof","coding"]` 讓非編碼／同義維持原門檻）與 `exclude_genes`（CYP21A2），評估規則 `gene_af_class3_coding_pm2x0.2`、`gene_af_class3_coding_excl_pm2x0.2`。
 
@@ -210,7 +232,7 @@ Clinical presentation 的 Documents 圖片預覽可用左右按鈕或鍵盤 ←�
 
 DRAGEN 三級 post-processing 會救回原始 CNV 只有 `cnvLength`／`cnvQual`、且有 SV 支持的事件：A 為整合檔 `PASS + DJ + MatchSv`；B 為明確斷點連結、同染色體同 DEL/DUP、支持 SV 通過 FILTER／樣本 FT、GT 有 alt 且無明確基因型衝突，整合後區間的雙向重疊均 ≥50%。不放寬其他原始 filter，不新增人工候選流程，也不因 rescue 改變 ACMG。原本 PASS 沿用；只對新增 CNV 補 AnnotSV，原始 FILTER／QUAL、座標與支持 SV ID 可在卡片展開查看。in-house 不受影響。
 
-新步驟由 worker 自動執行（CNV/SV 基本註解一律來自 pipeline `06_cnv_sv/`，NGS-UI 已無本機 AnnotSV fallback），讀取同目錄同 sample 的 `.cnv.vcf.gz` 與 `.cnv_sv.vcf.gz`，不另讀原始 SV。需要 AnnotSV：可設定 `ANNOTSV_BIN`；否則使用 `NGS_UI_ANNOTSV_SIF` 指定 image，預設先找 `/home/datalake_Intermediate/pipeline/nextflow_containers/annotsv_3.5.10.sif`，再找舊 `/home/pipeline/nextflow_containers/`。`ANNOTSV_ANNOTATIONS` 指向 reference 的 `share/AnnotSV`；未設定時先找 `/home/pipeline/reference/hg38/tertiary/annotsv_annotations/share/AnnotSV`，再找 `NGS_UI_HOME/biotools/AnnotSV/share/AnnotSV`。缺少輸入檔會留下 warning／skipped 記錄並沿用原本結果；有可救回事件卻無法完成註解時，job 失敗且不發布不完整結果。舊個案需重新執行三級分析才產生 rescue（既有 Nextflow 步驟可沿用 resume cache）。
+新步驟由 worker 自動執行（CNV/SV 基本註解一律來自 pipeline `06_cnv_sv/`，NGS-UI 已無本機 AnnotSV fallback），讀取同目錄同 sample 的 `.cnv.vcf.gz` 與 `.cnv_sv.vcf.gz`，不另讀原始 SV。需要 AnnotSV：可設定 `ANNOTSV_BIN`；否則使用 `NGS_UI_ANNOTSV_SIF` 指定 image，預設先找 `/home/datalake_Intermediate/pipeline/nextflow_containers/annotsv_3.5.10.sif`，再找舊 `/home/pipeline/nextflow_containers/`。`ANNOTSV_ANNOTATIONS` 指向 reference 的 `share/AnnotSV`；未設定時用 `NGS_UI_REF_DIR`（預設 `/home/pipeline/reference/hg38`）下的 `tertiary/annotsv_annotations/share/AnnotSV`；平台不再附帶自己的 AnnotSV。缺少輸入檔會留下 warning／skipped 記錄並沿用原本結果；有可救回事件卻無法完成註解時，job 失敗且不發布不完整結果。舊個案需重新執行三級分析才產生 rescue（既有 Nextflow 步驟可沿用 resume cache）。
 
 ---
 
@@ -221,8 +243,7 @@ DRAGEN 三級 post-processing 會救回原始 CNV 只有 `cnvLength`／`cnvQual`
 ```
 NGS_UI/                    ← NGS_UI_HOME
 ├── NGS-UI/                ← 這個 git checkout（REPO_ROOT）
-├── biotools/              ← Exomiser / LIRICAL CLI + data
-│   └── litvar2/           ← 官方 bulk JSON、slim SQLite、版本/更新狀態
+├── custom_panels/         ← UI 新增的 custom panel（程式附帶的仍在 repo）
 ├── vcf/                   ← per-sample VCF
 ├── tertiary_output/       ← 舊 UI sample root；只在舊個案遷移期間讀取
 ├── patient_phenotype/     ← {MRN}_phenotype.txt（病人層級 HPO/panel 主檔）
@@ -353,7 +374,7 @@ PYTHONPATH=backend NGS_UI_HOME=/path/to/NGS_UI python3 -m app.workers.run   # �
 | `NGS_UI_MANUAL_ACMG_DB` | `$NGS_UI_HOME/data/manual_acmg.sqlite` | hg38 + normalized chr-pos-ref-alt 全域 manual ACMG revisions/current 與 active Causative/Other observations |
 | `NGS_UI_SNV_CACHE_MAX` | `2` | uvicorn process 內保留的 SNV review payload LRU 筆數；設 `0` 可關閉 |
 | `NGS_UI_SNV_CACHE_MAX_RAW_MB` | `100` | 只有小於此大小的完整 `03_acmg` raw TSV fallback 解析結果才可進 SNV cache；gene search 缺 index 時串流掃描，不會整份物件化 |
-| `NGS_UI_TERTIARY_NF_WORK_ROOT` | `$NGS_UI_HOME/nf_work` | 三級分析 Nextflow cache/work root；DRAGEN 與 NCKUH 分別共用 `contexts/shared-dragen/`、`contexts/shared-nckuh/` 的 launch/session lineage；新 lineage 的 work 預設在其 `work/`，若承接舊 session 則持續使用該 session 原 work root |
+| `NGS_UI_TERTIARY_NF_WORK_ROOT` | 設定頁的「Nextflow 工作目錄」，未設定為 `$NGS_UI_HOME/nf_work` | 三級分析 Nextflow cache/work root；DRAGEN 與 NCKUH 分別共用 `contexts/shared-dragen/`、`contexts/shared-nckuh/` 的 launch/session lineage；新 lineage 的 work 預設在其 `work/`，若承接舊 session 則持續使用該 session 原 work root |
 | `NGS_UI_VCF_DIR` | `$NGS_UI_HOME/vcf` | per-sample VCF |
 | `NGS_UI_PHENOTYPE_DIR` | `$NGS_UI_HOME/patient_phenotype` | `{MRN}_phenotype.txt`、`{MRN}_clinical_presentation.txt`；舊 `{LIS}_{MRN}` / `{LIS}` phenotype 檔只作 fallback |
 | `NGS_UI_PATIENT_DOCUMENTS_DIR` | `$NGS_UI_HOME/patient_documents` | 登入後從主畫面或 `/phenotype/` 管理的 MRN-level PDF/JPG/PNG/TIFF 病歷附件與 `documents.sqlite` |
@@ -370,15 +391,18 @@ PYTHONPATH=backend NGS_UI_HOME=/path/to/NGS_UI python3 -m app.workers.run   # �
 | `NGS_UI_OMIM_XLSX` | `$NGS_UI_HOME/OMIM/OMIM.xlsx` | OMIM 疾病註解（缺檔 = 停用） |
 | `NGS_UI_OMIM_CAPTURE_DIR` | `$NGS_UI_HOME/OMIM/captures` | OMIM 擷取擴充功能送回的頁面原文（append-only，不進 git） |
 | `NGS_UI_OMIM_DB` | `$NGS_UI_HOME/OMIM/omim.sqlite` | 平台 OMIM 資料庫；存在時取代 OMIM.xlsx 作為疾病資料來源（`scripts/omim_db.py init` 建立） |
-| `NGS_UI_BIOTOOLS_DIR` | `$NGS_UI_HOME/biotools` | Exomiser / LIRICAL |
-| `NGS_UI_GPN_STAR_DIR` | `$NGS_UI_HOME/biotools/gpn_star` | 固定 hg38 GPN-Star V/M Parquet bundle＋manifest；只有 Research-only case 以 Polars 補 final review SNV 分數，失敗只 warning／記狀態 |
-| `NGS_UI_GPN_MSA_DB` | `$NGS_UI_HOME/biotools/gpn_msa/scores.tsv.bgz` | 所有三級 case 與 Somatic 都使用；保留 `.tbi`／tabix |
-| `NGS_UI_GENEBE_DB` | `$NGS_UI_HOME/biotools/genebe/genebe_hg38.tsv.gz` | GeneBe 主 DB；永遠優先於 API cache/live API |
+| `NGS_UI_REF_DIR` | 設定頁的「平台 reference」，未設定為 `/home/pipeline/reference/hg38` | 各主機的平台 reference；env 有設定時蓋過設定頁 |
+| `NGS_UI_BIOTOOLS_DIR` | `$NGS_UI_REF_DIR/ngs_ui` | 平台參考資料庫與工具（原 `NGS_UI_HOME/biotools`），其下 `containers/`（NGS-UI 用的容器）、`prs/intervene/`（PRS 資源）；`scripts/ngs_ui_reference.py` 檢查、搬移、同步 |
+| `NGS_UI_HOST_SETTINGS` | `$NGS_UI_DATA_ROOT/host_settings.json` | 設定頁存的各主機路徑（各主機共用，儲存後立即生效） |
+| `NGS_UI_USER_CUSTOM_PANELS_DIR` | `$NGS_UI_HOME/custom_panels` | UI 新增的 custom panel |
+| `NGS_UI_GPN_STAR_DIR` | `$NGS_UI_BIOTOOLS_DIR/gpn_star` | 固定 hg38 GPN-Star V/M Parquet bundle＋manifest；只有 Research-only case 以 Polars 補 final review SNV 分數，失敗只 warning／記狀態 |
+| `NGS_UI_GPN_MSA_DB` | `$NGS_UI_BIOTOOLS_DIR/gpn_msa/scores.tsv.bgz` | 所有三級 case 與 Somatic 都使用；保留 `.tbi`／tabix |
+| `NGS_UI_GENEBE_DB` | `$NGS_UI_BIOTOOLS_DIR/genebe/genebe_hg38.tsv.gz` | GeneBe 主 DB；永遠優先於 API cache/live API |
 | `NGS_UI_GENEBE_API_CACHE` | 主 DB 同目錄 `genebe_api_cache.sqlite` | live API 成功結果與 30-day no-result cache |
 | `NGS_UI_GENEBE_API_PENDING_DIR` | 主 DB 同目錄 `api_pending/` | 可匯入主 DB 的精確 7 欄去重 TSV + JSON sidecar |
 | `NGS_UI_GENEBE_API_ENABLED` | `true` | 設 `false` 關閉 live fallback；主 DB 查詢不受影響 |
-| `GENEBE_USER` / `GENEBE_API_KEY` / `GENEBE_SIF` | 空／`$NGS_UI_HOME/biotools/genebe.sif` | optional GeneBe live API 帳密與預先部署的 pygenebe Apptainer image；可放 mode 0600、git-ignored 的 `$NGS_UI_HOME/secrets.env` |
-| `NGS_UI_LITVAR2_DIR` | `$NGS_UI_HOME/biotools/litvar2` | LitVar2 bulk、SQLite、manifest、更新狀態與 log |
+| `GENEBE_USER` / `GENEBE_API_KEY` / `GENEBE_SIF` | 空／`$NGS_UI_BIOTOOLS_DIR/genebe.sif` | optional GeneBe live API 帳密與預先部署的 pygenebe Apptainer image；可放 mode 0600、git-ignored 的 `$NGS_UI_HOME/secrets.env` |
+| `NGS_UI_LITVAR2_DIR` | `$NGS_UI_BIOTOOLS_DIR/litvar2` | LitVar2 bulk、SQLite、manifest、更新狀態與 log |
 | `NGS_UI_LITVAR2_BULK_PATH` / `NGS_UI_LITVAR2_DB` | 上述目錄內 `litvar2_variants.json.gz` / `litvar2.sqlite` | 可個別覆寫 bulk 與 slim index 路徑 |
 | `NGS_UI_LITVAR2_BULK_URL` | NCBI LitVar 官方 bulk URL | 每月／手動更新來源；三級分析本身不呼叫 LitVar2 API |
 | `phenotype_reference/` | `REPO_ROOT/phenotype_reference` | git-tracked Exomiser / LIRICAL rerun YAML templates |
@@ -516,7 +540,7 @@ NCKUH 二級 ensemble 若在男性 chrX 仍輸出 diploid `1/1`，三級 TSV 的
 
 最新版 v3.8 的 DRAGEN compound 規則不改 TSV 欄位：只有 phase 已知且屬同一 phase set 的 het 才能合成；沒有 PS 但使用 phased `|` 的紀錄依 VCF 規格視為同一 set。重疊只有落在 indel 錨定鹼基時可合成，其餘缺失內 SNV、巢狀／互相重疊缺失、錨在缺失內的插入及 symbolic ALT 都由 pipeline 原樣保留；同一鹼基則先套 SNV 再套 indel。GUI 不依座標重做 compound，會保留 pipeline 輸出的各自 variant ID。DRAGEN 多等位拆分後的 `GT=0/0`／`ZYGOSITY=ref` 假列另在共用 raw-row eligibility 防禦性排除，和 `CALLERS=NONE` 一樣不進 review、index、search 或衍生 VCF。
 
-dbNSFP 完全由 Nextflow v3.6 負責：預設 4.9c；勾 `Research-only` 時用 5.3a 並提供 REVEL、MutPred2、VEST4、CADD_phred。Post-processing 的 `annotate_spliceai.py` 只讀 `$NGS_UI_HOME/biotools/spliceai/spliceai_scores.raw.{snv,indel}.hg38.vcf.gz` 及各自 `.tbi`，且只對 final-review variants 補 `SPLICEAI_MAX`，不載入 dbNSFP；未勾 Research-only 時整步略過，勾選但 reference/index 缺失則明確失敗。GPN-MSA 保留為所有 case 的 final-review annotation，可用 `scripts/download_gpn_msa_scores.sh` 部署 BGZF/TBI。GPN-Star 是額外的 Research-only final-review annotation：使用官方 `gpn-star-hg38-v100-200m/llr` 與 `gpn-star-hg38-m447-200m/llr` Parquet，座標為 1-based，保留 Float32 精度，缺值不補 0；不對 indel/MNV 拆分推分。採固定 revision，不設更新 timer。Somatic 保留原 GPN-MSA。[官方資料說明](https://huggingface.co/datasets/songlab/gpn-star-scores) 的資料授權為 Apache-2.0；下載 manifest 保留來源、授權、checksum 及 revision。最新版 ClinVar 由 `ngs-ui-clinvar-update.timer` 每週三台北時間 04:00 下載官方 GRCh38 VCF、驗證並原子重建 `$NGS_UI_HOME/biotools/clinvar_latest/clinvar_latest.sqlite`；三級 post-processing 對整份 working TSV 串流比對，將最新分類、review status 與日期分開保存在 UI overlay，marker 寫入 `{LIS_ID}.clinvar_comparison.json`。最新版不覆寫 baseline ClinVar 或 tier，只驅動箭頭 hover；診斷／健檢 DOCX 的日期、ClinVar 值及健檢候選集合固定使用 Nextflow 20260720 基準。安裝 timer：`scripts/install_clinvar_update_timer.sh`。
+dbNSFP 完全由 Nextflow v3.6 負責：預設 4.9c；勾 `Research-only` 時用 5.3a 並提供 REVEL、MutPred2、VEST4、CADD_phred。Post-processing 的 `annotate_spliceai.py` 只讀 `$NGS_UI_BIOTOOLS_DIR/spliceai/spliceai_scores.raw.{snv,indel}.hg38.vcf.gz` 及各自 `.tbi`，且只對 final-review variants 補 `SPLICEAI_MAX`，不載入 dbNSFP；未勾 Research-only 時整步略過，勾選但 reference/index 缺失則明確失敗。GPN-MSA 保留為所有 case 的 final-review annotation，可用 `scripts/download_gpn_msa_scores.sh` 部署 BGZF/TBI。GPN-Star 是額外的 Research-only final-review annotation：使用官方 `gpn-star-hg38-v100-200m/llr` 與 `gpn-star-hg38-m447-200m/llr` Parquet，座標為 1-based，保留 Float32 精度，缺值不補 0；不對 indel/MNV 拆分推分。採固定 revision，不設更新 timer。Somatic 保留原 GPN-MSA。[官方資料說明](https://huggingface.co/datasets/songlab/gpn-star-scores) 的資料授權為 Apache-2.0；下載 manifest 保留來源、授權、checksum 及 revision。最新版 ClinVar 由 `ngs-ui-clinvar-update.timer` 每週三台北時間 04:00 下載官方 GRCh38 VCF、驗證並原子重建 `$NGS_UI_BIOTOOLS_DIR/clinvar_latest/clinvar_latest.sqlite`；三級 post-processing 對整份 working TSV 串流比對，將最新分類、review status 與日期分開保存在 UI overlay，marker 寫入 `{LIS_ID}.clinvar_comparison.json`。最新版不覆寫 baseline ClinVar 或 tier，只驅動箭頭 hover；診斷／健檢 DOCX 的日期、ClinVar 值及健檢候選集合固定使用 Nextflow 20260720 基準。安裝 timer：`scripts/install_clinvar_update_timer.sh`。
 
 GPN-Star 在 MSA 下方以同一行顯示：`GPN-Star-V/M -7.0/-8.0`，固定 V/M 順序、一位小數；缺值以 `—` 佔位，兩者皆缺則隱藏，0 為有效分數。底層仍保留完整 Float32 精度，V100 以原值判定套色（`S=-V100`）：`S≤1.7` 與 `1.7<S≤3.8` 為 Moderate 綠 `#a5d6a7`；`3.8<S≤5.1` 淺綠 `#dcedc8`；`5.1<S<8.4` 黃 `#fff4a3`；`8.4≤S<9.8` 淺紅 `#ffcdd2`；`9.8≤S<11.6` 與 `S≥11.6` 為 Moderate 深紅 `#ef9a9a`。兩端 Strong 候選因少數類別稀疏，僅借用 Moderate 顏色。所有有效 V 分數皆套色，不依 consequence 或 AF 額外限制；只有 V 數字著色，M 維持中性。M 沿用 `GPN_STAR_SCORE`／`GPN_STAR_score`，V 使用 `GPN_STAR_V_SCORE`／`GPN_STAR_V_score`；兩者各自紀錄 annotation、signature 與成功來源（`gpn_star*`／`gpn_star_v*`）。已 opt-in 的舊 M 個案在補裝 V 後，載入時只刷新 V，不重掃 raw；尚未 opt-in 者須明確選 Research-only 或執行下方 backfill。任何模型缺失／失敗不會清掉另一套或既有成功分數。
 

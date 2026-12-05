@@ -109,10 +109,12 @@ def test_service_template_renders_without_placeholders():
     text = module.render({
         "HOST": "dgx", "USER": "n102968", "REPO": "/r/NGS-UI", "NGS_UI_HOME": "/r",
         "ENV_FILE": "/r/hosts/dgx.env", "PYTHON": "/r/venv/bin/python", "PORT": "8765",
+        "BIOTOOLS_DIR": "/home/pipeline/reference/hg38/ngs_ui",
     })
     assert "@" not in text
     assert "EnvironmentFile=/r/hosts/dgx.env" in text
     assert "KillMode=process" in text and "UMask=0002" in text
+    assert "RequiresMountsFor=/r /home/pipeline/reference/hg38/ngs_ui" in text
     env = module.env_file_text("dgm", "abc123")
     assert "NGS_UI_HOST=dgm" in env and "NGS_UI_EMR_CLIENT_ID=abc123" in env
     assert "NGS_UI_HOST=dgx" in module.env_file_text("dgx", "")
@@ -208,7 +210,8 @@ def test_every_unit_template_renders_and_timers_point_at_their_service(monkeypat
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     values = {"HOST": "dgx", "USER": "n102968", "REPO": "/r/NGS-UI", "NGS_UI_HOME": "/r",
-              "ENV_FILE": "/r/hosts/dgx.env", "PYTHON": "/r/venv/bin/python", "PORT": "8765"}
+              "ENV_FILE": "/r/hosts/dgx.env", "PYTHON": "/r/venv/bin/python", "PORT": "8765",
+              "BIOTOOLS_DIR": "/ref/ngs_ui"}
     for task in module.TASKS:
         service = module.render(values, module.UNIT_DIR / f"{task}.service.in")
         assert "@" not in service and "/home/n102968" not in service
@@ -230,7 +233,7 @@ def test_worker_template_and_python_from_host_file(tmp_path):
     spec.loader.exec_module(module)
     worker = module.render({"HOST": "dgm", "USER": "u", "REPO": "/r/NGS-UI", "NGS_UI_HOME": "/r",
                             "ENV_FILE": "/r/hosts/dgm.env", "PYTHON": "/v/bin/python", "PORT": "8765",
-                            "VENV_BIN": "/v/bin"}, module.UNIT_DIR / "ngs-ui-worker.service.in")
+                            "VENV_BIN": "/v/bin", "BIOTOOLS_DIR": "/ref/ngs_ui"}, module.UNIT_DIR / "ngs-ui-worker.service.in")
     assert "ExecStart=/v/bin/rq worker --url redis://127.0.0.1:6379/0 ngs-ui" in worker
     assert "EnvironmentFile=/r/hosts/dgm.env" in worker and "@" not in worker
     env = tmp_path / "dgm.env"
@@ -238,3 +241,73 @@ def test_worker_template_and_python_from_host_file(tmp_path):
     assert module.default_python(tmp_path, env) == Path("/local/.venv/bin/python")
     for host in ("dgm", "dgx"):
         assert module.env_file_value(ROOT / "deploy" / "hosts" / f"{host}.env.example", "NGS_UI_VENV_PYTHON")
+
+
+def test_apply_journal_mode_keeps_working_when_another_reader_blocks_the_switch(tmp_path, monkeypatch):
+    db = tmp_path / "busy.sqlite"
+    first = sqlite3.connect(db)
+    first.execute("PRAGMA journal_mode=WAL")
+    first.execute("CREATE TABLE t (a)")
+    first.commit()
+    reader = sqlite3.connect(db)
+    reader.execute("SELECT * FROM t").fetchall()
+    monkeypatch.setattr(storage, "sqlite_journal_mode", lambda path: "DELETE")
+    writer = sqlite3.connect(db, timeout=0.1)
+    assert storage.apply_sqlite_journal_mode(writer, db) == "WAL"   # no exception
+    writer.execute("INSERT INTO t VALUES (1)")
+    writer.commit()
+    for c in (writer, reader, first):
+        c.close()
+
+
+def test_sqlite_journal_modes_lists_and_converts(tmp_path, monkeypatch, capsys):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("sjm", ROOT / "scripts" / "sqlite_journal_modes.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    home = tmp_path / "home"
+    (home / "data").mkdir(parents=True)
+    (home / "nf_work").mkdir()
+    wal = home / "data" / "rec.sqlite"
+    conn = sqlite3.connect(wal)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE t (a)")
+    conn.commit()
+    conn.close()
+    sqlite3.connect(home / "data" / "plain.sqlite").execute("CREATE TABLE t (a)").connection.close()
+    (home / "data" / "h2.mv.db").write_bytes(b"H2 not sqlite")
+    skipped = home / "nf_work" / "x.sqlite"
+    c2 = sqlite3.connect(skipped)
+    c2.execute("PRAGMA journal_mode=WAL")
+    c2.execute("CREATE TABLE t (a)")
+    c2.close()
+    monkeypatch.setattr(tool.storage, "is_network_fs", lambda path: True)
+    monkeypatch.setattr(tool, "services_running", lambda: [])
+    assert tool.main(["--home", str(home)]) == 0
+    out = capsys.readouterr().out
+    assert "2 SQLite databases" in out and "WAL  data/rec.sqlite" in out and "nf_work" not in out
+    assert tool.header_mode(wal) == "WAL"
+    assert tool.main(["--home", str(home), "--convert"]) == 0
+    assert tool.header_mode(wal) == "DELETE"
+    monkeypatch.setattr(tool, "services_running", lambda: ["ngs-ui"])
+    assert tool.main(["--home", str(home), "--convert"]) == 1
+
+
+def test_redis_template_and_new_host_env_file():
+    spec = importlib.util.spec_from_file_location(
+        "install_ngs_ui_service", ROOT / "scripts" / "install_ngs_ui_service.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    example = ROOT / "deploy" / "hosts" / "dgx.env.example"
+    sif = module.env_file_value(example, "NGS_UI_REDIS_SIF")
+    data = module.env_file_value(example, "NGS_UI_REDIS_DIR")
+    assert sif.endswith(".sif") and data.startswith("/raid/")
+    unit = module.render({"HOST": "dgx", "USER": "u", "ENV_FILE": "/r/hosts/dgx.env",
+                          "REDIS_SIF": sif, "REDIS_DIR": data, "APPTAINER": "/usr/bin/apptainer"},
+                         module.UNIT_DIR / "ngs-ui-redis.service.in")
+    assert "@" not in unit
+    assert f"--bind {data}:/data {sif} redis-server --bind 127.0.0.1" in unit
+    assert "Before=ngs-ui.service ngs-ui-worker.service" in unit
+    assert module.env_file_value(example, "PATH").startswith("/home/n102968/bin:")
+    text = module.env_file_text("b200", "")
+    assert "NGS_UI_HOST=b200" in text and text.startswith("# NGS-UI host settings for b200.")

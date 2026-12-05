@@ -12,13 +12,9 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ..config import (
-    LITVAR2_DIR,
-    LITVAR2_UPDATE_LOG_PATH,
-    LITVAR2_UPDATE_STATE_PATH,
-    REPO_ROOT,
-)
-from . import litvar2_store
+from .. import config, default_paths
+from ..config import REPO_ROOT
+from . import job_host, litvar2_store
 
 
 def _now() -> str:
@@ -26,18 +22,19 @@ def _now() -> str:
 
 
 def _atomic_state(payload: dict) -> None:
-    LITVAR2_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = LITVAR2_UPDATE_STATE_PATH.with_suffix(".json.tmp")
+    payload = job_host.stamp(dict(payload))
+    config.LITVAR2_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = config.LITVAR2_UPDATE_STATE_PATH.with_suffix(".json.tmp")
     tmp.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
-    os.replace(tmp, LITVAR2_UPDATE_STATE_PATH)
+    os.replace(tmp, config.LITVAR2_UPDATE_STATE_PATH)
 
 
 def _read_state() -> dict:
     try:
-        value = json.loads(LITVAR2_UPDATE_STATE_PATH.read_text(encoding="utf-8"))
+        value = json.loads(config.LITVAR2_UPDATE_STATE_PATH.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
     return value if isinstance(value, dict) else {}
@@ -69,11 +66,9 @@ def _exclusive_lock(path: Path, *, blocking: bool):
 
 def status() -> dict:
     state = _read_state()
-    running = (
-        state.get("state") in {"queued", "running"}
-        and _pid_alive(state.get("pid"))
-    )
-    if state.get("state") in {"queued", "running"} and not running:
+    active = state.get("state") in {"queued", "running"}
+    running = active and (job_host.foreign(state) or _pid_alive(state.get("pid")))
+    if active and not running:
         state = {
             **state,
             "state": "failed",
@@ -93,8 +88,8 @@ def status() -> dict:
 
 def start_background_update() -> dict:
     """Spawn the same updater used by the monthly systemd timer."""
-    LITVAR2_DIR.mkdir(parents=True, exist_ok=True)
-    spawn_lock = LITVAR2_DIR / ".spawn.lock"
+    config.LITVAR2_DIR.mkdir(parents=True, exist_ok=True)
+    spawn_lock = config.LITVAR2_DIR / ".spawn.lock"
     with _exclusive_lock(spawn_lock, blocking=True):
         current = status()
         if current.get("running"):
@@ -112,7 +107,7 @@ def start_background_update() -> dict:
             "error": None,
         }
         _atomic_state(queued)
-        env = os.environ.copy()
+        env = default_paths.job_env()
         backend_path = str(REPO_ROOT / "backend")
         existing_pythonpath = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = (
@@ -120,7 +115,7 @@ def start_background_update() -> dict:
             if not existing_pythonpath
             else backend_path + os.pathsep + existing_pythonpath
         )
-        log_handle = LITVAR2_UPDATE_LOG_PATH.open("a", buffering=1, encoding="utf-8")
+        log_handle = config.LITVAR2_UPDATE_LOG_PATH.open("a", buffering=1, encoding="utf-8")
         try:
             proc = subprocess.Popen(
                 [
@@ -149,8 +144,8 @@ def start_background_update() -> dict:
 
 def run_update(*, trigger: str, run_id: str = "") -> dict:
     """Run an update in the foreground; safe for systemd or detached worker."""
-    LITVAR2_DIR.mkdir(parents=True, exist_ok=True)
-    lock_path = LITVAR2_DIR / ".update.lock"
+    config.LITVAR2_DIR.mkdir(parents=True, exist_ok=True)
+    lock_path = config.LITVAR2_DIR / ".update.lock"
     try:
         lock_context = _exclusive_lock(lock_path, blocking=False)
         with lock_context:

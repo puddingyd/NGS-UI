@@ -6,7 +6,7 @@
 #
 # Usage:
 #   scripts/inhouse_af/ingest_batch.sh \
-#     --out-dir $NGS_UI_HOME/biotools/inhouse_af/per_sample \
+#     --out-dir $NGS_UI_BIOTOOLS_DIR/inhouse_af/per_sample \
 #     [--ref <fasta>] [--jobs 8] \
 #     ( --run /home/datalake_Raw/Novaseq/<RUN>   # all other/* under a run
 #     | --dirs-file <file of sample dirs>         # one other/{id} dir per line

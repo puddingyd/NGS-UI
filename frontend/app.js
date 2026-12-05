@@ -5,6 +5,7 @@
 
 import { resetPrsSample, prsClinicalInformationPending } from './prs.js';
 import { setupFileInventory, resetFileInventory } from './files.js';
+import { setupHostSettings } from './host_settings.js';
 
 const API_BASE = "/api";
 const OMIM_DISEASE_SLOT_COUNT = 16;
@@ -137,8 +138,23 @@ async function apiFetch(path, init = {}) {
     throw new Error("not authenticated");
   }
   if (resp.status === 404) return null;
-  if (!resp.ok) throw new Error(`${resp.status} ${resp.statusText} on ${path}`);
+  if (!resp.ok) throw await _apiError(resp, path);
   return await resp.json();
+}
+
+// Error with the server's reason (FastAPI "detail") appended, so alerts
+// say why a request failed instead of only "400 Bad Request".
+async function _apiError(resp, path) {
+  let detail = "";
+  try {
+    const body = await resp.json();
+    const d = body?.detail;
+    detail = typeof d === "string" ? d : (d ? JSON.stringify(d) : "");
+  } catch (_) { /* not JSON */ }
+  const err = new Error(`${resp.status} ${resp.statusText} on ${path}${detail ? `：${detail}` : ""}`);
+  err.status = resp.status;
+  err.detail = detail;
+  return err;
 }
 
 // Server paths shown in the delete confirmation come from /api/host, so the
@@ -173,7 +189,13 @@ async function apiPut(path, body) {
   if (resp.status === 401) { showLoginModal(); throw new Error("not authenticated"); }
   if (!resp.ok) {
     const body = await resp.json().catch(() => ({}));
-    throw new Error(typeof body.detail === "string" ? body.detail : `${resp.status} ${resp.statusText} on ${path}`);
+    const detail = body.detail;
+    const message = typeof detail === "string" ? detail
+      : (detail && typeof detail.message === "string" ? detail.message : `${resp.status} ${resp.statusText} on ${path}`);
+    const err = new Error(message);
+    err.status = resp.status;
+    err.detail = detail;
+    throw err;
   }
   return await resp.json();
 }
@@ -312,6 +334,8 @@ async function _loadSample(LIS_ID) {
   state.snvSearchVariants = {};
   _litvar2PendingIds.clear();
   state.reports    = reports;
+  _reportBase      = _reportSnapshot(reports);
+  _mergeNotice     = "";
   state.currentLIS = LIS_ID;
   const loadedTestType = currentSampleTestType();
   state.diagnosticAnalysisVisible = loadedTestType === "TITAN-WGS"
@@ -4382,6 +4406,8 @@ function setLoggedInUser(username) {
   if (files) files.hidden = !username;
   const omimCapture = document.getElementById("btn-omim-capture");
   if (omimCapture) omimCapture.hidden = !username;
+  const hostSettings = document.getElementById("btn-host-settings");
+  if (hostSettings) hostSettings.hidden = !username;
   if (username) checkOmimUpdateReminder();
   if (!username) resetFileInventory();
   const pipelineList = document.getElementById("btn-pipeline-list");
@@ -6267,6 +6293,10 @@ async function saveAcmgEditor() {
       ACMG_score: saved.score,
       ACMG_criteria: saved.criteria_text,
     });
+    if (_reportBase) {
+      _reportBase.edits ||= {};
+      _reportBase.edits[_acmgEditor.id] = JSON.parse(JSON.stringify(state.reports.edits[_acmgEditor.id]));
+    }
     if (result.variant) {
       state.data.variants[_acmgEditor.id] = result.variant;
       if (state.snvSearchVariants?.[_acmgEditor.id]) {
@@ -9695,8 +9725,9 @@ function renderHpoUpdateState(st) {
   const out = document.getElementById("hpo-update-result");
   const btn = document.getElementById("btn-hpo-update");
   if (btn) {
-    btn.disabled = !!st.running;
+    btn.disabled = !!st.running || !!st.offline;
     btn.textContent = st.running ? "更新中…" : "更新 HPO";
+    btn.title = st.offline && !st.running ? "這台主機沒有對外網路，請到 DGM 的網頁更新" : "";
   }
   if (!label || !out) return;
   if (st.running) {
@@ -10014,6 +10045,8 @@ let _autoSaveTimer = null;
 let _saveInflight = false;
 let _saveError = "";
 let _lastSavedAt = null;   // Date of the most recent successful save, for the hint label
+let _mergeNotice = "";           // shown in the save hint after an automatic merge (same-case edits)
+let _reportConflictOpen = false; // autosave pauses while the same-case conflict dialog is open
 
 function scheduleAutoSave(delayMs = 1500) {
   if (!state.currentLIS) return;
@@ -10045,6 +10078,8 @@ function updateSaveHint() {
   let msg;
   if (_saveError) {
     msg = "⚠ 儲存失敗：" + _saveError;
+  } else if (_reportConflictOpen) {
+    msg = "另一位使用者也修改了這個個案，請在對話框選擇要保留的版本";
   } else if (_saveInflight) {
     msg = "儲存中…";
   } else if (state.dirty) {
@@ -10055,7 +10090,7 @@ function updateSaveHint() {
     // reviewer knows whether the auto-save fired recently. Locale
     // toLocaleTimeString output is e.g. "下午2:30:15" / "14:30:15".
     msg = _lastSavedAt
-      ? `已儲存（${_lastSavedAt.toLocaleTimeString()}）`
+      ? `已儲存（${_lastSavedAt.toLocaleTimeString()}${_mergeNotice ? `；${_mergeNotice}` : ""}）`
       : "已儲存";
   }
   // Update every save-hint span on the page (top / mid / bottom).
@@ -10507,13 +10542,198 @@ function encodePath(p) {
   return p.split("/").map(encodeURIComponent).join("/");
 }
 
+// ---------- Concurrent edits of the same case ---------------------
+// Both hosts (and any number of browsers) can open the same case. Each
+// save carries the revision this page last saw; when someone else saved
+// in between, the server answers 409 instead of overwriting. The page then
+// fetches the latest report and merges three ways: base (what this page
+// last loaded or saved), mine (this page now), theirs (the server now).
+// Changes to different variants or fields merge without asking; when both
+// sides changed the same item, a dialog asks which version to keep.
+
+// Reviewer fields and how deep to merge them: 0 = whole value,
+// 1 = per key (e.g. per variant), 2 = per key, then per field.
+const REPORT_MERGE_FIELDS = {
+  status: 1, edits: 2, panels: 2, secondary_findings: 2,
+  manual_variants: 0, cnv_sv_merges: 0, tags: 0, comment: 0,
+  clinical_description: 0, genetic_counseling: 0, category: 0, sry_confirmed: 0,
+};
+const REPORT_FIELD_LABEL = {
+  status: "狀態", edits: "變異編輯", panels: "Secondary panel 勾選",
+  secondary_findings: "Secondary findings 勾選", manual_variants: "手動新增變異",
+  cnv_sv_merges: "CNV/SV 合併", tags: "Tags", comment: "Comment",
+  clinical_description: "Clinical presentation", genetic_counseling: "Genetic counseling",
+  category: "分類", sry_confirmed: "SRY 確認",
+};
+let _reportBase = null;          // reviewer fields as the server last had them
+let _reportConflictResolve = null;
+
+function _reportSnapshot(reports) {
+  const out = {};
+  for (const key of Object.keys(REPORT_MERGE_FIELDS)) {
+    if (reports && reports[key] !== undefined) out[key] = JSON.parse(JSON.stringify(reports[key]));
+  }
+  return out;
+}
+
+function _reportSame(a, b) {
+  return JSON.stringify(a === undefined ? null : a) === JSON.stringify(b === undefined ? null : b);
+}
+
+function _reportPlain(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+// Three-way merge of one value. Returns the merged value (`undefined` =
+// key absent) and pushes {path, mine, theirs} for items both sides changed
+// differently; those take `theirs` here and are settled by the caller.
+function _reportMergeValue(base, mine, theirs, depth, path, conflicts) {
+  if (_reportSame(mine, base)) return theirs;
+  if (_reportSame(theirs, base) || _reportSame(mine, theirs)) return mine;
+  if (depth > 0 && (_reportPlain(mine) || mine === undefined)
+      && (_reportPlain(theirs) || theirs === undefined)) {
+    const b = _reportPlain(base) ? base : {};
+    const m = _reportPlain(mine) ? mine : {};
+    const t = _reportPlain(theirs) ? theirs : {};
+    const out = {};
+    for (const key of new Set([...Object.keys(b), ...Object.keys(m), ...Object.keys(t)])) {
+      const value = _reportMergeValue(b[key], m[key], t[key], depth - 1, [...path, key], conflicts);
+      if (value !== undefined) out[key] = value;
+    }
+    return out;
+  }
+  conflicts.push({ path, mine, theirs });
+  return theirs;
+}
+
+function _reportMerge(base, mine, theirs) {
+  const conflicts = [];
+  const merged = {};
+  for (const [key, depth] of Object.entries(REPORT_MERGE_FIELDS)) {
+    const value = _reportMergeValue(
+      base?.[key], mine?.[key], theirs?.[key], depth, [key], conflicts,
+    );
+    if (value !== undefined) merged[key] = value;
+  }
+  return { merged, conflicts };
+}
+
+// Put `value` at `path` inside `target` (removing it when undefined).
+function _reportSetPath(target, path, value) {
+  let node = target;
+  for (const key of path.slice(0, -1)) {
+    if (!_reportPlain(node[key])) node[key] = {};
+    node = node[key];
+  }
+  const last = path[path.length - 1];
+  if (value === undefined) delete node[last];
+  else node[last] = JSON.parse(JSON.stringify(value));
+}
+
+function _reportValueText(value) {
+  if (value === undefined || value === null || value === "") return "（空白）";
+  if (value === true) return "是";
+  if (value === false) return "否";
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  return text.length > 80 ? `${text.slice(0, 80)}…` : text;
+}
+
+function _reportConflictItem(path) {
+  const [field, key, sub] = path;
+  const label = REPORT_FIELD_LABEL[field] || field;
+  if (key === undefined) return label;
+  const v = state.data?.variants?.[key] || state.data?.cnv_sv?.[key] || state.data?.mito?.[key];
+  const gene = v?.gene_symbol || v?.gene || "";
+  const name = gene ? `${gene} ${key}` : key;
+  return sub === undefined ? `${name} 的${label}` : `${name} 的 ${sub}`;
+}
+
+function _reportWhoText(info) {
+  const who = info?.updated_by || "另一位使用者";
+  const host = info?.updated_from ? `（在 ${String(info.updated_from).toUpperCase()}）` : "";
+  const when = info?.updated_at ? new Date(info.updated_at).toLocaleTimeString() : "";
+  return `${who}${host}${when ? ` 於 ${when}` : ""}`;
+}
+
+function _showReportConflict(info, conflicts) {
+  const intro = document.getElementById("report-conflict-intro");
+  const list = document.getElementById("report-conflict-list");
+  if (intro) {
+    intro.textContent = `${_reportWhoText(info)} 儲存了這個個案。兩邊不同的修改已合併；`
+      + `以下 ${conflicts.length} 項兩邊都改了，請選擇要保留哪一邊。`;
+  }
+  if (list) {
+    list.innerHTML = `<table class="report-conflict-table"><thead><tr>
+      <th>項目</th><th>我的修改</th><th>對方的修改</th></tr></thead><tbody>${
+      conflicts.map(c => `<tr><td>${escapeHtml(_reportConflictItem(c.path))}</td>
+        <td>${escapeHtml(_reportValueText(c.mine))}</td>
+        <td>${escapeHtml(_reportValueText(c.theirs))}</td></tr>`).join("")
+    }</tbody></table>`;
+  }
+  _reportConflictOpen = true;
+  updateSaveHint();
+  showModal("report-conflict-modal");
+  return new Promise(resolve => { _reportConflictResolve = resolve; });
+}
+
+function _closeReportConflict(choice) {
+  hideModal("report-conflict-modal");
+  _reportConflictOpen = false;
+  const resolve = _reportConflictResolve;
+  _reportConflictResolve = null;
+  if (resolve) resolve(choice);
+}
+document.addEventListener("click", ev => {
+  const button = ev.target.closest?.("[data-report-conflict]");
+  if (button) _closeReportConflict(button.dataset.reportConflict);
+});
+
+// The same defaults the page applies when it loads a case, so a merged
+// report compares equal to the server copy when nothing of ours is left.
+function _reportFillDefaults(reports) {
+  if (!reports.secondary_findings || typeof reports.secondary_findings !== "object") reports.secondary_findings = {};
+  if (!Array.isArray(reports.tags)) reports.tags = [];
+  if (!Array.isArray(reports.manual_variants)) reports.manual_variants = [];
+  if (!Array.isArray(reports.cnv_sv_merges)) reports.cnv_sv_merges = [];
+  return reports;
+}
+
+// After a 409: fetch the latest report, merge, and leave state.reports
+// holding the merged result on top of the latest revision. Returns false
+// when the case changed under us (switched away) and nothing was merged.
+async function _mergeLatestReport(sid, lis, info) {
+  const latest = await apiFetch(`/samples/${encodeURIComponent(sid)}/report`);
+  if (!latest || state.currentLIS !== lis) return false;
+  _reportFillDefaults(latest);
+  const theirs = _reportSnapshot(latest);
+  const { merged, conflicts } = _reportMerge(_reportBase, _reportSnapshot(state.reports), theirs);
+  if (conflicts.length) {
+    const choice = await _showReportConflict(latest, conflicts);
+    if (state.currentLIS !== lis) return false;
+    if (choice === "mine") conflicts.forEach(c => _reportSetPath(merged, c.path, c.mine));
+  }
+  for (const key of Object.keys(REPORT_MERGE_FIELDS)) {
+    if (merged[key] === undefined) delete state.reports[key];
+    else state.reports[key] = merged[key];
+  }
+  _reportFillDefaults(state.reports);
+  for (const key of ["revision", "updated_at", "updated_by", "updated_from", "category_revision"]) {
+    if (latest[key] !== undefined) state.reports[key] = latest[key];
+  }
+  _reportBase = theirs;
+  _mergeNotice = `已合併 ${_reportWhoText(info || latest)} 的修改`;
+  renderAll();
+  return true;
+}
+
 async function saveChanges(opts = {}) {
   // opts.silent: don't pop an alert on failure (auto-save calls this
   // with silent=true; manual 💾 clicks pass nothing → loud failure).
-  if (!state.currentLIS || _saveInflight || _categoryEditor.busy) return;
+  if (!state.currentLIS || _saveInflight || _categoryEditor.busy || _reportConflictOpen) return;
   if (!state.dirty) return;
   _saveInflight = true;
   _saveError = "";
+  _mergeNotice = "";
   // Cancel any pending debounced save; this call is the save.
   clearTimeout(_autoSaveTimer);
 
@@ -10529,11 +10749,37 @@ async function saveChanges(opts = {}) {
       m => m.status === "1" && (m.position || "").trim() !== ""
     );
     state.reports.yield = (hasAutoCausative || hasManualCausative) ? 1 : 0;
-    const row = (state.index || []).find(r => r.LIS_ID === state.currentLIS);
-    const sid = row?.sample_id || state.currentLIS;
-    await apiPut(`/samples/${encodeURIComponent(sid)}/report`, state.reports);
+    const lis = state.currentLIS;
+    const row = (state.index || []).find(r => r.LIS_ID === lis);
+    const sid = row?.sample_id || lis;
+    let saved = null;
+    let sent = null;
+    // A conflict merges and tries again; a second conflict right away is
+    // unusual (three people saving at once), so stop after a few rounds.
+    for (let attempt = 0; attempt < 3 && !saved; attempt += 1) {
+      sent = _reportSnapshot(state.reports);
+      try {
+        saved = await apiPut(`/samples/${encodeURIComponent(sid)}/report`,
+          { ...state.reports, base_revision: state.reports.revision ?? 0 });
+      } catch (e) {
+        if (e.status !== 409 || e.detail?.code !== "report_conflict") throw e;
+        if (!(await _mergeLatestReport(sid, lis, e.detail))) return;
+        if (_reportSame(_reportSnapshot(state.reports), _reportBase)) {
+          // Nothing of ours left after the merge: the server already has it.
+          sent = _reportSnapshot(state.reports);
+          saved = {};
+        }
+      }
+    }
+    if (!saved) throw new Error("其他人同時在儲存這個個案，請稍後再按儲存");
+    if (state.currentLIS !== lis) return;
+    for (const key of ["revision", "updated_at", "updated_by", "updated_from"]) {
+      if (saved[key] !== undefined) state.reports[key] = saved[key];
+    }
+    _reportBase = sent;
     if (row) row.Category = state.reports.category || "";
-    state.dirty = false;
+    // Edits made while the request was in flight stay dirty and are saved next.
+    state.dirty = !_reportSame(_reportSnapshot(state.reports), sent);
     _lastSavedAt = new Date();
     refreshCategoryOptions().catch(() => {});
   } catch (e) {
@@ -12093,7 +12339,7 @@ document.addEventListener("click", ev => {
   // is the only direct child; everything else (the dim) is the modal
   // itself. Route through hideModal() so per-modal teardown runs.
   if (t.matches?.(".modal")) {
-    if (t.id === "sample-loading-modal") return;
+    if (t.id === "sample-loading-modal" || t.id === "report-conflict-modal") return;
     hideModal(t.id);
   }
 });
@@ -12105,7 +12351,7 @@ document.addEventListener("keydown", ev => {
       hideModal("category-manager-modal");
       return;
     }
-    document.querySelectorAll(".modal:not(.hidden):not(#sample-loading-modal)").forEach(m => m.classList.add("hidden"));
+    document.querySelectorAll(".modal:not(.hidden):not(#sample-loading-modal):not(#report-conflict-modal)").forEach(m => m.classList.add("hidden"));
   }
 });
 
@@ -13600,6 +13846,7 @@ function _secondaryRenderResult(result) {
     meta.textContent = `${result.samplesheet_path || ""} → ${result.dgx_output_dir || ""}${warn}`;
   }
   if (command) command.textContent = result.command || "";
+  _secondaryRenderLaunchButton(result);
   if (qc) {
     qc.hidden = !result.qc_report_path;
     qc.textContent = result.qc_report_path
@@ -13607,6 +13854,228 @@ function _secondaryRenderResult(result) {
       : "";
   }
   if (attach) attach.textContent = `tmux attach -t ${result.tmux_session || ""}`;
+}
+
+// DGX: start the prepared batch in tmux on this host (DGM: on DGX over SSH)
+// and show its output.
+function _secondaryLaunchLabel(result) {
+  return result?.via === "ssh" ? `在 ${String(result.target || "DGX").toUpperCase()} 啟動` : "在這台啟動";
+}
+
+function _secondaryRenderLaunchButton(result) {
+  const btn = document.getElementById("secondary-launch-btn");
+  const note = document.getElementById("secondary-launch-note");
+  _SECONDARY_STATE.lastResult = result || null;
+  if (btn) {
+    btn.hidden = !result?.can_launch;
+    btn.disabled = false;
+    btn.textContent = _secondaryLaunchLabel(result);
+    btn.title = result?.via === "ssh"
+      ? `經 SSH 在 ${String(result.target || "DGX").toUpperCase()} 的 tmux 執行這一批（與複製指令到該台終端機貼上相同）`
+      : "在這台主機的 tmux 直接執行這一批（與複製指令到終端機貼上相同）";
+  }
+  if (note) {
+    note.hidden = !result || !!result.can_launch;
+    note.textContent = result && !result.can_launch
+      ? `這台不能直接啟動：${result.reason || ""}請複製下方指令到 DGX 終端機貼上。`
+      : "";
+  }
+  _secondaryStopLaunchPoll();
+  const panel = document.getElementById("secondary-launch-panel");
+  if (panel) panel.hidden = true;
+}
+
+async function _secondaryLaunch() {
+  const result = _SECONDARY_STATE.lastResult;
+  if (!result?.batch_name) return;
+  const where = result.via === "ssh" ? String(result.target || "DGX").toUpperCase() : "這台主機";
+  if (!confirm(`在${where}啟動二級分析 ${result.batch_name}（${result.seq_type}）？`)) return;
+  const btn = document.getElementById("secondary-launch-btn");
+  if (btn) { btn.disabled = true; btn.textContent = "啟動中…"; }
+  try {
+    const resp = await fetch(`${API_BASE}/secondary/launch`, {
+      method: "POST",
+      cache: "no-store",
+      credentials: "same-origin",
+      headers: { "Accept": "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify({ batch_name: result.batch_name, seq_type: result.seq_type }),
+    });
+    if (resp.status === 401) { showLoginModal(); throw new Error("請先登入"); }
+    if (!resp.ok) {
+      const err = await _apiError(resp, "/secondary/launch");
+      throw new Error(err.detail || err.message);
+    }
+    if (btn) btn.textContent = "已啟動";
+    _SECONDARY_STATE.launchedBatch = result.batch_name;
+    await _secondaryRefreshLaunchLog();
+    _secondaryStartLaunchPoll();
+  } catch (e) {
+    alert("啟動失敗：" + (e?.message || e));
+    if (btn) { btn.disabled = false; btn.textContent = _secondaryLaunchLabel(result); }
+  }
+}
+
+async function _secondaryRefreshLaunchLog() {
+  const batch = _SECONDARY_STATE.launchedBatch;
+  const panel = document.getElementById("secondary-launch-panel");
+  const meta = document.getElementById("secondary-launch-meta");
+  const logEl = document.getElementById("secondary-launch-log");
+  if (!batch || !panel) return;
+  let info;
+  try {
+    info = await apiFetch(`/secondary/launches/${encodeURIComponent(batch)}/log`);
+  } catch (e) {
+    if (meta) meta.textContent = `讀取失敗：${e?.message || e}`;
+    panel.hidden = false;
+    return;
+  }
+  if (_SECONDARY_STATE.launchedBatch !== batch) return;   // switched batches meanwhile
+  panel.hidden = false;
+  const closed = !!info.closed_at || info.session_open === false;
+  const state = (info.finished === "done" ? "已完成"
+    : info.finished === "failed" ? "失敗"
+    : closed ? "tmux 已關閉"
+    : "執行中") + (info.finished && closed ? "（tmux 已關閉）" : "");
+  _SECONDARY_STATE.launchRunning = !info.finished && !closed;
+  const closeBtn = document.getElementById("secondary-launch-close");
+  if (closeBtn) {
+    closeBtn.hidden = !info.finished || closed;
+    closeBtn.disabled = false;
+  }
+  if (meta) {
+    const host = String(info.host || "DGX").toUpperCase();
+    const via = info.via === "ssh" ? `（由 ${String(info.launched_from || "").toUpperCase()} 經 SSH 啟動）` : "";
+    meta.textContent = `${batch} · ${state}${via} · tmux session ${info.session}（${host} 終端機：tmux attach -t ${info.session}）`;
+  }
+  if (logEl) {
+    const atBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 4;
+    // The tmux screen (as in the terminal, with colours) when available;
+    // otherwise the plain output log.
+    const screen = info.screen || "";
+    logEl.classList.toggle("secondary-launch-screen", !!screen);
+    if (screen) logEl.innerHTML = _ansiToHtml(screen);
+    else logEl.textContent = info.log || "（尚無輸出）";
+    if (atBottom) logEl.scrollTop = logEl.scrollHeight;
+  }
+  if (!_SECONDARY_STATE.launchRunning) _secondaryStopLaunchPoll();
+}
+
+// 「完成 (結束 tmux)」: close the pane of a finished batch (here, or on DGX over SSH).
+async function _secondaryCloseLaunch() {
+  const batch = _SECONDARY_STATE.launchedBatch;
+  if (!batch) return;
+  if (!confirm(`結束 ${batch} 的 tmux 視窗？（批次已結束；畫面會保留最後的內容）`)) return;
+  const btn = document.getElementById("secondary-launch-close");
+  if (btn) btn.disabled = true;
+  try {
+    const resp = await fetch(`${API_BASE}/secondary/launches/${encodeURIComponent(batch)}/close`, {
+      method: "POST",
+      cache: "no-store",
+      credentials: "same-origin",
+      headers: { "Accept": "application/json" },
+    });
+    if (resp.status === 401) { showLoginModal(); throw new Error("請先登入"); }
+    if (!resp.ok) {
+      const err = await _apiError(resp, "/secondary/launches/close");
+      throw new Error(err.detail || err.message);
+    }
+  } catch (e) {
+    alert("結束 tmux 失敗：" + (e?.message || e));
+  }
+  await _secondaryRefreshLaunchLog();
+}
+
+// Terminal colours (SGR codes from tmux capture-pane -e) → escaped HTML spans.
+const _ANSI_COLORS = [
+  "#6e7681", "#ff7b72", "#3fb950", "#d29922", "#58a6ff", "#bc8cff", "#39c5cf", "#b1bac4",
+  "#8b949e", "#ffa198", "#56d364", "#e3b341", "#79c0ff", "#d2a8ff", "#56d4dd", "#ffffff",
+];
+function _ansi256(n) {
+  if (n < 16) return _ANSI_COLORS[n];
+  if (n >= 232) { const v = 8 + (n - 232) * 10; return `rgb(${v},${v},${v})`; }
+  const i = n - 16, c = [Math.floor(i / 36), Math.floor(i / 6) % 6, i % 6].map(x => (x ? 55 + x * 40 : 0));
+  return `rgb(${c[0]},${c[1]},${c[2]})`;
+}
+function _ansiToHtml(text) {
+  const esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  let st = {};
+  let out = "";
+  const open = () => {
+    const css = [];
+    if (st.fg) css.push(`color:${st.fg}`);
+    if (st.bg) css.push(`background:${st.bg}`);
+    if (st.bold) css.push("font-weight:600");
+    if (st.dim) css.push("opacity:.65");
+    if (st.italic) css.push("font-style:italic");
+    if (st.underline) css.push("text-decoration:underline");
+    return css.length ? `<span style="${css.join(";")}">` : "";
+  };
+  const parts = String(text).split(/(\x1b\[[0-9;]*m)/);
+  for (const part of parts) {
+    const m = /^\x1b\[([0-9;]*)m$/.exec(part);
+    if (!m) {
+      if (part) { const tag = open(); out += tag + esc(part.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "")) + (tag ? "</span>" : ""); }
+      continue;
+    }
+    const codes = (m[1] || "0").split(";").map(Number);
+    for (let i = 0; i < codes.length; i++) {
+      const c = codes[i];
+      if (c === 0) st = {};
+      else if (c === 1) st.bold = true;
+      else if (c === 2) st.dim = true;
+      else if (c === 3) st.italic = true;
+      else if (c === 4) st.underline = true;
+      else if (c === 22) { st.bold = false; st.dim = false; }
+      else if (c === 23) st.italic = false;
+      else if (c === 24) st.underline = false;
+      else if (c >= 30 && c <= 37) st.fg = _ANSI_COLORS[c - 30];
+      else if (c >= 90 && c <= 97) st.fg = _ANSI_COLORS[c - 90 + 8];
+      else if (c === 39) st.fg = null;
+      else if (c >= 40 && c <= 47) st.bg = _ANSI_COLORS[c - 40];
+      else if (c >= 100 && c <= 107) st.bg = _ANSI_COLORS[c - 100 + 8];
+      else if (c === 49) st.bg = null;
+      else if ((c === 38 || c === 48) && codes[i + 1] === 5) {
+        st[c === 38 ? "fg" : "bg"] = _ansi256(codes[i + 2] || 0); i += 2;
+      } else if ((c === 38 || c === 48) && codes[i + 1] === 2) {
+        st[c === 38 ? "fg" : "bg"] = `rgb(${codes[i + 2] || 0},${codes[i + 3] || 0},${codes[i + 4] || 0})`; i += 4;
+      }
+    }
+  }
+  return out;
+}
+
+// Refresh once; keep polling while the batch is still running.
+async function _secondaryResumeLaunchLog() {
+  if (!_SECONDARY_STATE.launchedBatch) {
+    // After a page reload: show the newest web-started batch of the last 3 days.
+    try {
+      const data = await apiFetch("/secondary/launches");
+      const latest = (data?.items || [])[0];
+      const when = latest ? Date.parse(String(latest.launched_at || "").replace(" ", "T")) : NaN;
+      if (latest?.batch_name && !_SECONDARY_STATE.launchedBatch
+          && (Number.isNaN(when) || Date.now() - when < 3 * 86400 * 1000)) {
+        _SECONDARY_STATE.launchedBatch = latest.batch_name;
+      }
+    } catch (_e) { /* no history */ }
+  }
+  if (!_SECONDARY_STATE.launchedBatch) return;
+  _secondaryStopLaunchPoll();
+  await _secondaryRefreshLaunchLog();
+  if (_SECONDARY_STATE.launchRunning) _secondaryStartLaunchPoll();
+}
+
+function _secondaryStartLaunchPoll() {
+  _secondaryStopLaunchPoll();
+  _SECONDARY_STATE.launchTimer = setInterval(() => {
+    const modal = document.getElementById("secondary-modal");
+    if (!modal || modal.classList.contains("hidden")) { _secondaryStopLaunchPoll(); return; }
+    _secondaryRefreshLaunchLog();
+  }, 5000);
+}
+
+function _secondaryStopLaunchPoll() {
+  if (_SECONDARY_STATE.launchTimer) clearInterval(_SECONDARY_STATE.launchTimer);
+  _SECONDARY_STATE.launchTimer = null;
 }
 
 async function _secondaryWriteClipboard(text) {
@@ -13708,6 +14177,7 @@ function setupSecondaryButton() {
   if (!btn) return;
   btn.addEventListener("click", async () => {
     showModal("secondary-modal");
+    _secondaryResumeLaunchLog();
     await loadSecondaryFastqList();
   });
   _secondaryWireCombobox("wes");
@@ -13723,6 +14193,9 @@ function setupSecondaryButton() {
   document.getElementById("secondary-add-folder-btn")?.addEventListener("click", _secondaryAddFolderToBatch);
   document.getElementById("secondary-create-btn")?.addEventListener("click", _secondaryCreateSamplesheet);
   document.getElementById("secondary-copy-command")?.addEventListener("click", _secondaryCopyCommand);
+  document.getElementById("secondary-launch-btn")?.addEventListener("click", _secondaryLaunch);
+  document.getElementById("secondary-launch-refresh")?.addEventListener("click", _secondaryResumeLaunchLog);
+  document.getElementById("secondary-launch-close")?.addEventListener("click", _secondaryCloseLaunch);
   document.getElementById("secondary-copy-clean-command")?.addEventListener("click", _secondaryCopyCleanupCommand);
 }
 
@@ -14130,8 +14603,9 @@ function _dragenRenderLitvar2Status(status) {
   const btn = document.getElementById("dragen-litvar2-update-btn");
   if (!el || !btn) return;
   const running = !!status?.running;
-  btn.disabled = running;
+  btn.disabled = running || !!status?.offline;
   btn.textContent = running ? "更新 LitVar2 中…" : "更新 LitVar2";
+  btn.title = status?.offline && !running ? "這台主機沒有對外網路，請到 DGM 的網頁更新" : "";
   const database = status?.database || {};
   const version = status?.dataset_date || database.dataset_date || "";
   if (running) {
@@ -14216,7 +14690,8 @@ function _dragenSetJob(state) {
       const label = state.sample_count && state.sample_count > 1
         ? `${state.sample_count} samples`
         : state.sample_id;
-      top.textContent = `· 三級分析 [${mode}]: ${label} (${pct}%)`;
+      const where = state.host ? ` @${state.host}` : "";
+      top.textContent = `· 三級分析 [${mode}${where}]: ${label} (${pct}%)`;
     }
   }
   // Modal panel
@@ -14234,6 +14709,12 @@ function _dragenSetJob(state) {
     if (stateEl) stateEl.textContent = state.error
       ? `failed — ${state.error}`
       : [state.state, ...(state.annotation_warnings || [])].join("；");
+    if (stateEl && state.host && state.this_host && state.host !== state.this_host) {
+      stateEl.textContent += `；在 ${state.host} 上執行`;
+    }
+    if (stateEl && state.cancel_requested && state.state !== "cancelled") {
+      stateEl.textContent += "；已送出終止要求，等待執行的主機終止";
+    }
     if (stateEl && state.prs_children?.length) {
       stateEl.textContent += '；PRS：' + state.prs_children.map(c => `${c.sample_id} ${c.status}`).join('、');
     }
@@ -14246,7 +14727,7 @@ function _dragenSetJob(state) {
     if (cancelBtn) {
       const running = state.state === "queued" || state.state === "running" || !!state.running;
       cancelBtn.hidden = !running;
-      cancelBtn.disabled = !running;
+      cancelBtn.disabled = !running || !!state.cancel_requested;
     }
     if (isNewJob && logEl) logEl.hidden = true;
     if (isNewJob && logToggle) {
@@ -14474,7 +14955,11 @@ function _dragenStartRecoveryPolling() {
 async function _dragenCancelCurrentJob() {
   const jobId = _DRAGEN_STATE.job?.job_id;
   if (!jobId) return;
-  if (!confirm("確定要終止這次三級分析？正在執行的 Nextflow / post-processing 會收到終止訊號。")) return;
+  const job = _DRAGEN_STATE.job || {};
+  const where = job.host && job.this_host && job.host !== job.this_host
+    ? `\n這個工作在 ${job.host} 上執行，會通知 ${job.host} 終止（約數秒內生效）。`
+    : "";
+  if (!confirm("確定要終止這次三級分析？正在執行的 Nextflow / post-processing 會收到終止訊號。" + where)) return;
   const btn = document.getElementById("dragen-job-cancel-btn");
   if (btn) { btn.disabled = true; btn.textContent = "終止中…"; }
   try {
@@ -14844,6 +15329,7 @@ function setupPipelineList() {
 // Wire it up at boot — sits alongside setupCombobox / setupGeneSearch.
 document.addEventListener("DOMContentLoaded", () => {
   setupFileInventory({apiFetch, showModal, icons: {copy: COPY_ICON_SVG}});
+  setupHostSettings();
   try { setupSecondaryButton(); } catch (_e) {}
   try { setupDragenButton(); } catch (_e) {}
   try { setupPipelineList(); } catch (_e) {}

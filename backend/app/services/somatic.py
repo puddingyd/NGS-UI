@@ -20,8 +20,8 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from .. import config
-from . import panel_deadzone, sample_layout
+from .. import config, default_paths
+from . import job_host, panel_deadzone, sample_layout
 
 ACTIVE = {"queued", "running", "cancelling"}
 SID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -181,7 +181,8 @@ def settings() -> dict:
     path = Path(os.environ.get("NGS_UI_SOMATIC_CONFIG", config.DATA_ROOT / "somatic_config.json"))
     if not path.is_file():
         raise ValueError("尚未設定 Somatic 執行環境：請設定 NGS_UI_SOMATIC_CONFIG")
-    cfg = read_json(path)
+    # ${ref_dir}, ${biotools_dir}, ${containers_dir}, ${binds}: this host's locations.
+    cfg = default_paths.expand(read_json(path))
     if cfg.get("assembly") != "GRCh38":
         raise ValueError("Somatic reference assembly 必須為 GRCh38")
     for key in ("reference", "gene_regions", "vep_cache", "germline_resource", "clinvar_vcf"):
@@ -328,7 +329,8 @@ def sample_bams(sid: str) -> list[dict]:
 
 def read_job(run_id: str) -> dict:
     job = read_json(job_dir(run_id) / "state.json")
-    if job.get("status") in ACTIVE and time.time() - job.get("updated", 0) > 30:
+    if (job.get("status") in ACTIVE and not job_host.foreign(job)
+            and time.time() - job.get("updated", 0) > 30):
         pid = job.get("pid")
         try:
             if not pid:
@@ -389,19 +391,21 @@ def start(sid: str, payload: dict, username: str = "") -> dict:
     with submission_lock():
         if sid in dragen_jobs.active_sample_ids():
             raise ValueError("此個案已有分析工作執行中")
-        if len(active_ids()) >= int(cfg.get("max_concurrent_jobs", 1)):
+        local = [j for j in jobs() if j.get("status") in ACTIVE and not job_host.foreign(j)]
+        if len(local) >= int(cfg.get("max_concurrent_jobs", 1)):
             raise ValueError("Somatic 執行名額已滿，請待目前工作完成後再試")
         run_id = uuid.uuid4().hex
         directory = job_dir(run_id)
         directory.mkdir()
         record = {"run_id": run_id, "sample_id": sid, "status": "queued", "step": "queued",
                   "created": time.time(), "updated": time.time(), "requested_by": username,
+                  "host": job_host.current(),
                   "targets": targets, "bam_path": bam, "bam_signature": signature(Path(bam)),
                   "raw_signature": signature(raw), "replace_run_id": replace,
                   "request": {k: payload.get(k, "") for k in ("genes", "positions", "region_mode")}}
         atomic_json(directory / "state.json", record)
         atomic_json(directory / "config.json", cfg)
-        env = dict(os.environ, PYTHONPATH=str(config.REPO_ROOT / "backend"))
+        env = dict(default_paths.job_env(), PYTHONPATH=str(config.REPO_ROOT / "backend"))
         try:
             with (directory / "log.txt").open("a") as log:
                 subprocess.Popen([sys.executable, "-m", "app.workers.somatic_run", run_id],

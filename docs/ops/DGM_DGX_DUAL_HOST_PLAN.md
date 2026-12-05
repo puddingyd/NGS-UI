@@ -2,6 +2,10 @@
 
 **狀態：規劃稿（2026-11-30），尚未實作任何程式或搬移。**
 
+**2026-12-04 更新**：DGM 已完成第 0.6.5 節步驟 E；階段 2（DGX 備援啟動）的程式見第 0.6.6 節（v10.101）。使用者決定兩台同時服務（方案 A），見第 0.6.7 節（v10.102）。
+
+**2026-12-03 更新**：階段 0、1 已完成。biotools 改放各主機本機 `/home/pipeline/reference/hg38/ngs_ui/`、datalake 改掛在 `/` 的新規劃見第 0.6 節（取代第 0.1 節第 2 點與第 3 節 B1／B2）。
+
 目標：
 
 1. 程式與資料從 `/home/n102968/NGS_UI/` 搬到共用的 `datalake_Intermediate/pipeline/NGS_UI/`
@@ -176,6 +180,7 @@ DGX 當備援時（DGM 停機），在 DGX 上就直接本機啟動二級，不�
 **2026-12-02 現場處理後 `enp1s0` 恢復 1000 Mb/s**；搬家 `--copy` 改用預設目標路徑、`--bwlimit 60` 繼續。
 **第一次 `--copy` 完成（2026-12-02）**：實際以 `--bwlimit 30` 執行，309 分鐘、共 546 GB、46,323 個檔案，平台照常使用。下一步：停機前再跑一次 `--copy` 補差異，然後依步驟 4–8 停機切換。biotools 先照 B1 放 datalake；若切換後第一批三級的後處理（尤其 GeneBe）明顯變慢，可在 `hosts/dgm.env` 暫設 `NGS_UI_BIOTOOLS_DIR=/home/n102968/NGS_UI/biotools`（舊目錄仍在）改讀本機，再評估 B2。
 **階段 1 切換完成（2026-12-02 13:39 UTC，台北 21:39）**：停服務與三個排程 → `--final`（第一次因 Exomiser H2 `*.mv.db` 被 SQLite quick_check 誤判、`NGS_UI_VENV_PYTHON` 被列為舊路徑而未寫標記，修正工具後重跑：差異 0、修改時間調整 0、SQLite all ok，22 分鐘）→ `data/prs_config.json` 的 biotools 路徑改到 datalake（備份 `prs_config.json.bak-premove`）→ 從新 repo `install_ngs_ui_service.py --host dgm --timers --install`（7 個 unit 備份 `*.bak-20261202-133906`）→ 啟動。確認：web／worker active，cwd 與 `NGS_UI_HOME` 為 `/home/datalake_Intermediate/pipeline/NGS_UI`，`NGS_UI_TERTIARY_NF_WORK_ROOT` 仍為本機 nf_work，三個排程有下次執行時間，啟動 log 無錯誤。之後：`git pull` 改在新 repo 執行；主機設定改編輯 `/home/datalake_Intermediate/pipeline/NGS_UI/hosts/dgm.env`；舊目錄 `/home/n102968/NGS_UI` 保留作回退與本機 `.venv`／nf_work，觀察一段時間再清理（含 `NGS_UI/_setup/`）。待確認：瀏覽器實測、第一批三級後處理時間（B1）。
+**第一批三級（2026-12-03，1 例 WES 23WE0053，Nextflow 全部 cached）**：完成，但後處理 1,928 秒（約 32 分鐘），本機時期 1 例 WES 約 710 秒。分步（秒，括號為本機預設值）：clinvar-latest 163（約 31）、genebe 476（約 330）、spliceai 245（約 108）、litvar2 251（約 30）、gpn-prefetch 411（約 164）、acmg-engine 327（約 3，但規則與參考表 11/20 後已增加，不能全算在 NFS）；giab、院內 AF、MANE 幾乎不變。慢的都是大量查詢 biotools 裡 SQLite／tabix／parquet 的步驟。推測主因：NFS 上 SQLite 每次查詢都要加檔案鎖，Linux NFS 用戶端加鎖時會丟掉該檔的快取，查詢一直重讀網路。另：發布後 `[acmg-recurrence] update failed: database is locked`——`acmg_wes_recurrence.sqlite` 從本機帶來 WAL 模式，web 長駐唯讀連線使寫入端無法切換成 DELETE；已修正為不中斷（v10.89 補充），並以 `scripts/sqlite_journal_modes.py --convert` 在停機時轉換，再 `update_wes_recurrence.py --sample 23WE0053-nckuh` 補回。下一步：先把 `NGS_UI_BIOTOOLS_DIR` 指回本機 `/home/n102968/NGS_UI/biotools`（先把 datalake biotools 新增的 GeneBe API 快取同步回本機），同一例重跑比較；若回到約 12 分鐘，就維持本機 biotools，另評估參考資料庫以唯讀 immutable 開啟後 B1 是否可行。
 
 **階段 0 主機準備全部完成（2026-11-30）**：0-1 UID 統一、0-2 DGX bind mount、0-3 DGX Pangolin 快取與 Somatic reference、0-4 DGX Python 3.12 環境（`NGS_UI/python3.12`、`NGS_UI/venv`）、0-5 DGM→DGX ssh 金鑰、0-6 DGM 改 NFS v4.2。未做：DGM 端反向補 `/datalake_*` 路徑（第 0.1 節第 2 點，選做，目前不需要）；`NGS_UI/_setup/`（安裝檔與測試用程式快照）待階段 1 結束後清除。
 
@@ -200,7 +205,731 @@ DGX 當備援時（DGM 停機），在 DGX 上就直接本機啟動二級，不�
   - `strchive/strchive_thresholds.json`：0 bytes 的空檔，可忽略。
 - DGX 有另一個 sudo 帳號，可以執行 `usermod`。
 
+## 0.6 架構調整（2026-12-03，使用者決定）：biotools 移到本機 reference、datalake 改掛在 `/`
+
+本節取代第 0.1 節第 2 點「平台內部一律使用 `/home/datalake_*`」與第 3 節的 biotools B1／B2 比較。
+第 1–11 節其餘內容仍有效，但凡是提到 `/home/datalake_*` 為平台內部路徑、或 biotools 放在 `NGS_UI_HOME` 底下的地方，以本節為準。
+
+### 0.6.1 起因與量測
+
+切到 datalake 後的第一例 WES（23WE0053，Nextflow 全部 cached）：
+
+| 後處理步驟 | biotools 在 datalake | biotools 改回 DGM 本機 |
+|---|---|---|
+| clinvar-latest | 163 秒 | 2 秒 |
+| genebe | 476 秒 | 3 秒 |
+| spliceai | 245 秒 | 31 秒 |
+| litvar2 | 251 秒 | 3 秒 |
+| gpn-prefetch | 411 秒 | 364 秒 |
+| acmg-engine | 327 秒 | 127 秒 |
+| **後處理合計** | **1,928 秒** | **577 秒** |
+
+結論：
+- 參考資料庫（SQLite、tabix、parquet）放在 NFS 會讓後處理慢 3 倍以上，**一律放各主機本機**，datalake 只放用來複製的母本。B1 不採用。
+- gpn-prefetch 放本機也只快一點，瓶頸是 GPN-Star 逐條染色體掃描 parquet，之後另外優化。
+- acmg-engine 仍有一部分時間花在讀 `data/` 裡的出現次數表與人工 ACMG 資料庫。這兩個是兩台共用、會被寫入的狀態，只能留在 datalake。
+- `git pull` 變慢（repo 在 NFS）屬預期：每開關一次檔案都要經網路往返，平台只在啟動時載入程式，執行中不受影響。之後若要改成各主機各放一份 repo，要先把 custom panel 目錄（UI 會寫入 repo 內 `phenotype_data/custom_panels/`）移到 `NGS_UI_HOME`。
+
+### 0.6.2 決定
+
+1. **整個 biotools 搬到 `/home/pipeline/reference/hg38/ngs_ui/`**：工具與資料庫不再分開。Exomiser／LIRICAL 的 H2 資料庫、AnnotSV 註解同樣大量讀取，放本機也比較快。
+   - `NGS_UI_BIOTOOLS_DIR` 的預設值改成這個路徑。
+   - 程式裡寫死 `NGS_UI_HOME/biotools`、`~/NGS_UI/biotools` 的地方全部改成跟著 `NGS_UI_BIOTOOLS_DIR`。目前這些地方即使設了 env 仍讀舊位置。
+2. **每台主機都用同一個路徑** `/home/pipeline/reference/hg38/`（pipeline 的 reference）加上 `ngs_ui/`（平台資料）。
+   - 母本放在 `/datalake_Intermediate/pipeline/reference/hg38/`，結構相同。它也是目前 DGX `dgx` profile 的 `ref_dir`。
+   - 另開 `ngs_ui/` 子目錄，不混進 `tertiary/`，原因有三：
+     - 名稱會撞，例如 clinvar 與 clinvar_latest、gnomad。
+     - 更新方式不同：`tertiary/` 跟 pipeline 版本綁定（ClinVar 固定 2026-07-20），`ngs_ui/` 由平台每週／每月更新。
+     - 整包一起同步、比對版本比較單純。
+3. **datalake 一律用 `/datalake_Intermediate`、`/datalake_Raw` 這兩個路徑**（掛在 `/` 下）。之後加入的 B200 與 DGX 一樣不連網、datalake 也掛在 `/`。
+   - `/datalake_Raw` 是 Raw 的根目錄（`/ifs/Genomics/Raw`）。DGM 舊的 `/home/datalake_Raw/X` 對應 `/datalake_Raw/datalake_Raw/X`。
+   - `NGS_UI_HOME` 改成 `/datalake_Intermediate/pipeline/NGS_UI`。
+   - DGM／DGX 的 `/home/datalake_*` 先保留，觀察一段時間後再拆。
+4. **只有 DGM 能上網**：
+   - ClinVar 每週、LitVar2 每月、ACMG 參考表、ClinVar 病例表、院內 AF、GPN 等下載或建置，以及 GeneBe 線上查詢，都只在 DGM 做。
+   - DGX／B200 透過 datalake 母本取得更新。它們查不到 GeneBe 線上 API 時照現行規則只會警告、照常完成。
+
+### 0.6.3 目標配置
+
+```
+各主機本機（DGM、DGX、B200 路徑相同）
+/home/pipeline/reference/hg38/
+├── Homo_sapiens_assembly38.fasta …、tertiary/ …   ← pipeline（由 pipeline 維護者管理）
+└── ngs_ui/                                       ← 原 biotools 全部內容（NGS_UI_BIOTOOLS_DIR）
+    ├── genebe/ gpn_msa/ gpn_star/ spliceai/ litvar2/ clinvar_latest/ clinvar/
+    ├── inhouse_af/ acmg_refs/ giab_stratification/ gnomad/ prs/ glnexus/
+    ├── exomiser-cli-14.1.0/ lirical-cli-2.2.1/ AnnotSV/ genebe.sif
+    └── MANE…summary.txt.gz、cds_combined.bed、gene_body.protein_coding.bed、gencode.v50…
+
+datalake（所有主機都掛在 /datalake_Intermediate）
+/datalake_Intermediate/pipeline/reference/hg38/   ← 母本（pipeline reference＋ngs_ui/），只用來複製
+/datalake_Intermediate/pipeline/NGS_UI/           ← NGS_UI_HOME：repo、data、patient_*、OMIM、phenotype_data、hosts（兩台共用、會被寫入的狀態）
+```
+
+- **不搬、之後刪**：本機 biotools 裡的 `dbnsfp/`（47G，只有已退役的 `annotate_extra_vep.py` 用）、`hg38_gnomad41_genome.txt`（96G，只有舊轉檔腳本用）及其 `.idx`。
+- **DGX**：本機沒有 `/home/pipeline`，`/home` 只剩約 304G。改在 `/raid` 建 `/raid/DGM/reference/hg38`，bind mount 到 `/home/pipeline/reference/hg38`，用 bind 不用 symlink。B200 依其磁碟比照辦理。
+- **同步一律保留修改時間**（rsync `-a`）：各台檔案的大小／時間相同，review 與 ACMG 結果簽章（v10.89 起不看路徑）一致，個案在哪台開都不會重建。
+
+### 0.6.4 執行步驟
+
+依序做，每一步都可單獨回退。步驟 B、C 各需一次停機（約 10–20 分鐘）。
+
+**步驟 A：程式修改（v10.97，2026-12-03 完成）**
+
+- `backend/app/default_paths.py`：`NGS_UI_REF_DIR`（預設 `/home/pipeline/reference/hg38`）與 `NGS_UI_BIOTOOLS_DIR`（預設 `$NGS_UI_REF_DIR/ngs_ui`）。`config` 與所有原本寫死 `NGS_UI_HOME/biotools`、`~/NGS_UI/biotools` 的後端、腳本、shell 都改用它，env 仍可覆寫。
+- 使用者決定省掉 biotools 的 AnnotSV（32G）：CNV rescue 改用 `annotsv_3.5.10.sif`（與三級相同）＋ pipeline `tertiary/annotsv_annotations`，`ANNOTSV_BIN` 仍可指定。relocate 不搬它。
+- 使用者決定把 custom panel 移出 repo：UI 新增的 panel 寫到 `NGS_UI_HOME/custom_panels/`（含自己的 `panel_metadata.tsv`），程式附帶的仍在 repo，兩處都讀；另一台主機新增的 panel 30 秒內生效。`scripts/move_user_custom_panels.py` 搬移 repo 內既有的（預設預覽）。
+- systemd 範本 `RequiresMountsFor` 加上 biotools 目錄（DGX 是 bind mount）。
+- `scripts/ngs_ui_reference.py`（系統 python3，預設只預覽）：
+  - `check`：列出各資源路徑與是否存在，以及 `hosts/*.env`、`data/prs_config.json`、`secrets.env`（只列變數名稱）中仍指向舊 biotools 的設定。沒有比對個案簽章，改在步驟 B 以 journal 確認沒有重建。
+  - `relocate --from OLD --to NEW [--apply]`：同一檔案系統逐項 rename；要求服務與工作都停止；`dbnsfp`、`hg38_gnomad41_genome.txt*`、`gnomad`、`AnnotSV` 留在舊處；`data/prs_config.json` 內舊 biotools 路徑（本機舊位置與 `NGS_UI_HOME/biotools`）改寫並留 `.bak-relocate-*`；可 `--rollback --apply` 搬回。
+  - `sync --push|--pull [--init] [--apply]`：只在名為 `ngs_ui/` 的目錄之間進行；目標沒有 `.ngs_ui_reference` 標記時要 `--init`。以 rsync `-a --delete --delete-excluded` 執行：
+    - 不送、且從目標刪除：inhouse_af 建置目錄（只送發布的 VCF＋tbi）、`genebe/api_pending/`、`*.backup`、退役項目。
+    - 兩端都保留、不送：`*.tmp`、`*.lock`、`-wal/-shm/-journal`。
+    - `genebe_api_cache.sqlite` 另以 SQLite backup 快照並保留修改時間。
+  - pull 時若有 NGS-UI 工作在跑會拒絕。
+- 排程（push／pull timer）尚未做，等步驟 D 再加。
+
+**步驟 B：DGM 整理 biotools（使用者執行）**
+
+B-1：更新程式、刪除殘留（服務照常運作即可）。殘留的 74G 暫存檔來自 9/21 中斷的程序（PID 1494183）；先確認該程序已不存在再刪。datalake 那份若沒有該檔，`rm -f` 會略過。
+
+```bash
+cd /home/datalake_Intermediate/pipeline/NGS_UI/NGS-UI && git pull
+ps -p 1494183 >/dev/null && echo "PID 1494183 still running: STOP" || for B in /home/n102968/NGS_UI/biotools /home/datalake_Intermediate/pipeline/NGS_UI/biotools; do rm -fv $B/genebe/.genebe_hg38.sqlite.1494183.tmp $B/genebe/genebe_hg38.tsv.gz.backup $B/genebe/genebe_hg38.tsv.gz.tbi.backup $B/inhouse_af/.inhouse_af_deploy.*; done
+ls -ld /home/pipeline/reference/hg38 /home/datalake_Intermediate/pipeline/reference/hg38
+```
+
+B-2：停機搬移（約 5 分鐘，確認沒有工作在跑）。先預覽：
+
+```bash
+cd /home/datalake_Intermediate/pipeline/NGS_UI/NGS-UI
+python3 scripts/ngs_ui_reference.py relocate --from /home/n102968/NGS_UI/biotools --to /home/pipeline/reference/hg38/ngs_ui
+python3 scripts/move_user_custom_panels.py
+```
+
+確認預覽後執行：
+
+```bash
+bash <<'EOF'
+set -e
+cd /home/datalake_Intermediate/pipeline/NGS_UI/NGS-UI
+sudo install -d -o n102968 -g dgm_nckuh -m 2775 /home/pipeline/reference/hg38/ngs_ui
+sudo systemctl stop ngs-ui-file-index-update.timer ngs-ui-litvar2-update.timer ngs-ui-clinvar-update.timer
+sudo systemctl stop ngs-ui ngs-ui-worker
+python3 scripts/ngs_ui_reference.py relocate --from /home/n102968/NGS_UI/biotools --to /home/pipeline/reference/hg38/ngs_ui --apply
+sed -i.bak-relocate '/^NGS_UI_BIOTOOLS_DIR=/d' /home/datalake_Intermediate/pipeline/NGS_UI/hosts/dgm.env
+python3 scripts/move_user_custom_panels.py --apply
+NGS_UI_HOST=dgm python3 scripts/ngs_ui_reference.py check
+python3 scripts/install_ngs_ui_service.py --host dgm --timers --install
+sudo systemctl start ngs-ui ngs-ui-worker
+sudo systemctl start ngs-ui-file-index-update.timer ngs-ui-litvar2-update.timer ngs-ui-clinvar-update.timer
+systemctl is-active ngs-ui ngs-ui-worker
+EOF
+```
+
+- `check` 若仍列出 `OLD`，先停下處理再啟動（`set -e` 會在 check 回傳非 0 時停止，服務維持停止狀態）。
+- installer 只會改 `RequiresMountsFor`。
+
+B-3：驗證。
+- 瀏覽器開一個舊個案，`journalctl -u ngs-ui --since "10 min ago" | grep -c rebuild_start` 應為 0。
+- 開「輸入臨床表徵」確認既有 custom panel 都還在。
+- 三級重跑 23WE0053，後處理約 577 秒。
+
+B-4：建 datalake 母本（服務照常）。datalake 的 `NGS_UI/biotools` 是 12/2 的副本，同一個 NFS export 內改名即可，不必重新複製 400G。再 push 一次補差異，同時刪掉 AnnotSV、gnomad、inhouse 建置目錄：
+
+```bash
+D=/home/datalake_Intermediate/pipeline
+mv $D/NGS_UI/biotools $D/reference/hg38/ngs_ui
+cd $D/NGS_UI/NGS-UI
+python3 scripts/ngs_ui_reference.py sync --push --master $D/reference/hg38/ngs_ui --init
+python3 scripts/ngs_ui_reference.py sync --push --master $D/reference/hg38/ngs_ui --init --apply
+```
+
+`mv` 需要對 `reference/hg38` 有寫入權限（B-1 的 `ls -ld` 會顯示）；沒有的話請擁有者代為 mv，或改用 `sudo mv` 再 `chown -R`。
+
+回退：
+
+```bash
+sudo systemctl stop ngs-ui ngs-ui-worker
+python3 scripts/ngs_ui_reference.py relocate --to /home/pipeline/reference/hg38/ngs_ui --rollback --apply
+```
+
+再把 `hosts/dgm.env.bak-relocate` 複製回 `dgm.env`，然後啟動服務。custom panel 搬移不必回退：程式維持新版，會讀 `NGS_UI_HOME/custom_panels/`。
+
+**步驟 B 結果（2026-12-03）**：B-1～B-3 完成。19 項 rename 到 `/home/pipeline/reference/hg38/ngs_ui`（退役 5 項留在舊目錄），`data/prs_config.json` 已改寫，`dgm.env` 的暫時覆寫已刪；custom panel 15 個檔與 11 列新 metadata，加上伺服器上改過報告名稱的 60 列（底線改空格、首字大寫），已移到 `NGS_UI_HOME/custom_panels/`；`check` 無舊路徑；7 個 unit 只多了 `RequiresMountsFor`（備份 `*.bak-20261203-060912`）。開舊個案沒有 `rebuild_start`，custom panel 都在。23WE0053 重跑後處理 368.5 秒（clinvar-latest 30、genebe 9、spliceai 29、giab 10、inhouse-af 30、litvar2 44、gpn-prefetch 94、acmg-engine 117）。待做：B-4 建 datalake 母本。
+
+**步驟 C：DGM 改用 `/datalake_*` 路徑（v10.98 程式完成；停機一次，使用者執行）**
+
+B-4 試掛結果（2026-12-03）：
+- 以唯讀把 `hlake.hosp.ncku:/ifs/Genomics/Raw` 掛到 `/mnt/rawtest`，`datalake_Raw/Novaseq` 與 `/home/datalake_Raw/Novaseq` inode 相同（7893029563）。
+- Raw 根目錄對 DGM 只看得到 `datalake_Raw`、`NextSeq550`、`33datalake_Intermediate`，看不到 `Other`：NFS v4 只顯示開放給這台主機的子目錄。DGM 仍看不到 Reanalysis，要看到需請儲存管理者開放。
+- 因此 DGM 不另外掛 NFS，改以 bind 把既有掛載接到新路徑，共用同一個 NFS 連線與快取：
+  - `/home/datalake_Intermediate` → `/datalake_Intermediate`
+  - `/home/datalake_Raw` → `/datalake_Raw/datalake_Raw`
+
+程式（v10.98）：
+- `services/host_paths.py`：
+  - `canonical()`：`/home/datalake_Intermediate` → `/datalake_Intermediate`、`/home/datalake_Raw` → `/datalake_Raw/datalake_Raw`，比對完整路徑元件。
+  - `localize()`：讀取既有紀錄裡的路徑時，換成本機有掛的那個；兩邊都有掛（DGM 過渡期）時不改。
+  - `host_default()`：設定預設值寫成 `/datalake_*`，本機沒掛時退回 `/home/datalake_*`，所以先部署程式、後加掛載也不會壞。
+  - 判斷「有掛」＝目錄存在且非空：掛載失敗留下的空掛載點不算；每個程序只判斷一次。
+- `config` 的三級 root、VCF／FASTQ／BAM 搜尋 root、二級 output／staging，以及 IGV、檔案清單、PGx／AnnotSV／AutoMap 容器路徑都改用 `host_default`。
+- 讀取紀錄時套用 `localize`：`sample_layout.snv_raw_tsv`、未登錄清單、PGx 比對、PRS gVCF anchor 的已存路徑。
+- `tertiary_workspace.nextflow_config` 對有掛的 `/datalake_Intermediate`、`/datalake_Raw` 加容器 bind（`dgm` profile 只 bind `/home`；已 bind 者不重複）。
+- 影響：
+  - 檔案清單、未登錄清單、三級 VCF 索引的 root 改變，會重建一次。
+  - review／ACMG 結果不重建。
+  - **既有個案第一次重跑三級時 Nextflow 會整個重算一次**，因為輸入 VCF 的路徑變了。
+- 部署必須在服務停止、沒有工作時進行：掛上後才啟動的程序與已在執行的程序看到的路徑會不同。
+
+DGM 步驟（指令同時寫在對話中）：
+1. 停排程與服務。
+2. 在 `/datalake_Intermediate/...`（掛上後）或 `/home/datalake_Intermediate/...` 的 repo `git pull`。
+3. 備份 `/etc/fstab`，加兩行 bind（已存在則略過）：
+   - `/home/datalake_Intermediate /datalake_Intermediate none bind,nofail,x-systemd.requires-mounts-for=/home/datalake_Intermediate 0 0`
+   - `/home/datalake_Raw /datalake_Raw/datalake_Raw none bind,nofail,x-systemd.requires-mounts-for=/home/datalake_Raw 0 0`
+   - 然後 `findmnt --verify`、`daemon-reload`、`mount`，以 inode 確認兩邊相同。
+4. 從 `/datalake_Intermediate/pipeline/NGS_UI/NGS-UI` 執行 `install_ngs_ui_service.py --host dgm --home /datalake_Intermediate/pipeline/NGS_UI --timers --install`：`WorkingDirectory`、`NGS_UI_HOME`、`RequiresMountsFor` 改成新路徑。
+5. 啟動，確認服務的 `NGS_UI_HOME`、開舊個案沒有 `rebuild_start`。
+6. 之後一律在 `/datalake_Intermediate/pipeline/NGS_UI/NGS-UI` 操作 git。
+
+回退：
+- 停服務，從舊路徑重跑 installer（`--home /home/datalake_Intermediate/pipeline/NGS_UI`），啟動。
+- bind 可以留著：兩邊都有掛時程式會用新路徑。要完全回到舊路徑，需移除 fstab 兩行並 `umount`。
+
+**步驟 C 結果（2026-12-03）**：DGM fstab 加兩行 bind，inode 兩兩相同（Intermediate 8179832272、Raw Novaseq 7893029563）；7 個 unit 改為 `/datalake_Intermediate/...`（`WorkingDirectory`、`NGS_UI_HOME`、`EnvironmentFile`、`RequiresMountsFor`，備份 `*.bak-20261203-080241`）。切換後開 23WE0079 時 review 被重建且少了 overlay 註解：overlay／gene index 的 `is_current` 比對了 meta 裡的原始 TSV 路徑，已修正為不看路徑（0d723c4）；更新後重開又重建一次並帶回註解，再 `build_engine_results.py --sample 23WE0079-nckuh` 重算 In-house。檔案清單更新後路徑已是 `/datalake_*`。之後 git 操作在 `/datalake_Intermediate/pipeline/NGS_UI/NGS-UI`。
+
+**步驟 D：DGX、B200（改用設定頁，v10.99）**
+
+使用者決定（2026-12-03）：DGX 是備援，**先直接讀 datalake 母本**（慢沒關係），不複製到本機；B200 也要能跑 UI，且**沒有 sudo**（不能 bind mount、不能改 fstab），帳號與路徑也還不確定。所以各主機的路徑不再靠「每台同一個路徑」，改由右上角「設定」頁指定（見第 0.6.5 節）：
+
+1. DGX：設定頁新增 `dgx`，平台 reference＝`/datalake_Intermediate/pipeline/reference/hg38`（母本），Nextflow 工作目錄＝`/raid/DGM/ngs_ui_nf_work`，機器名稱填 DGX 的 hostname。不需要建 `/home/pipeline/reference/hg38` 或 bind。
+2. 日後 DGX 若要改用本機副本：複製母本到 `/raid/DGM/reference/hg38`，再到設定頁把平台 reference 改成那裡即可（不必 bind、不必重啟）。`sync --pull --local /raid/DGM/reference/hg38/ngs_ui` 之後保持更新。
+3. B200：同上，只要兩個路徑；服務由 `install_ngs_ui_service.py --host b200 --user-unit`（之後再做；無 sudo 時用 systemd user unit 或 tmux）。
+4. pipeline 維護者評估把 `dgx` profile 的 `ref_dir` 改成本機副本（屬於 pipeline 設定，不在 NGS-UI repo）。
+5. DGX 的 `/home/datalake_*` bind 可在觀察期後拆除。B200 不需要 `/home/datalake_*`。
+6. DGX 二級 config（`nextflow config -profile dgx -flat`，`dgx_single` 相同）有 4 個容器檔名拼錯（指向不存在的檔案），請轉告 pipeline 維護者 n101569：
+   - `withName:EXPANSION.*` → `expansionhunter_5.0.0.si`（少 `f`）
+   - `withName:COMBINE_PHASED` → `tertiary_python_1.0.0sif`（少 `.`）
+   - `withName:GATK_POSTPROCESS_CNV` → `gatk_4.6.2.0.si`（少 `f`）
+   - `withName:MITO_SORT_INDEX_SHIFTED` → `gatk_4.6.2.0sif`（少 `.`）
+
+   **2026-12-04 查證**：4 個 process 都存在（`MITO_SORT_INDEX_SHIFTED` 是 include 別名），且 DGX 7–9 月多批 WES 的 execution trace 都是 COMPLETED／CACHED，所以實際用的容器檔是存在的；先前看到的拼錯很可能是複製終端機長行時漏字，不是設定檔本身錯。用下面「所有容器檔是否存在」的指令直接確認，沒有 MISSING 就不必轉告。
+
+   ```bash
+   source /datalake_Intermediate/pipeline/pipeline_code/NGS2ndAnalysis_env.sh >/dev/null 2>&1
+   for p in dgx dgx_single; do nextflow -c "$PIPELINE_CONFIG" config "$PIPELINE_CODE" -profile $p -flat 2>/dev/null | grep '\.container = ' | sed "s/.*= '//; s/'\$//" | sort -u | while read f; do [ -e "$f" ] || echo "MISSING ($p) $f"; done; echo "checked $p"; done
+   ```
+
+   影響：只有 process 名稱真的符合這 4 個選擇器、而且這次有執行到時才會出錯（Apptainer 找不到映像檔，該 task 失敗）。DGX 目前照常完成二級，可能是這幾個選擇器沒有套到實際的 process（名稱不同，或被其他選擇器取代），也可能是那些步驟沒有執行到；尚未在 DGX 查證。在 DGX 查（唯讀）：
+
+   ```bash
+   cd /datalake_Intermediate/pipeline/pipeline_code
+   grep -rhoE '^\s*process\s+[A-Za-z0-9_]+' main.nf modules | awk '{print $2}' | sort -u | grep -E 'EXPANSION|COMBINE_PHASED|POSTPROCESS_CNV|SORT_INDEX_SHIFTED'
+   ```
+
+   ```bash
+   for t in /datalake_Intermediate/pipeline/nextflow_output/*/pipeline_info/execution_trace*.txt; do awk -F'\t' -v f="$t" 'NR>1 && $4 ~ /EXPANSION|COMBINE_PHASED|POSTPROCESS_CNV|SORT_INDEX_SHIFTED/ {sub(/ \(.*/,"",$4); print f"\t"$4"\t"$5}' "$t"; done | sort | uniq -c | tail -40
+   ```
+
+**B-0 盤點結果（2026-12-03）**：
+
+- 舊 biotools（`/home/n102968/NGS_UI/biotools`）與 `/home/pipeline/reference/hg38` 都在 `/dev/sda`（`/home`，11T，剩 3.8T），**同一個檔案系統**，relocate 可以直接 rename，瞬間完成、修改時間不變。根目錄 `/` 剩 472G，與此無關。
+- 可清掉的殘留（步驟 B 在 relocate 前刪除，datalake 那份同樣刪）：
+  - `genebe/.genebe_hg38.sqlite.1494183.tmp`：**74 GB**，9/21 一次中斷的 SQLite 重建留下的暫存檔，現用的是 11/19 的 `genebe_hg38.sqlite`。
+  - `genebe/genebe_hg38.tsv.gz.backup`、`.tbi.backup`：2.1G，7/30 的舊版主 DB。
+  - `inhouse_af/.inhouse_af_deploy.*`：兩個 0 byte 的部署暫存檔。
+- 不搬（退役，觀察後連同舊目錄刪除）：`dbnsfp/`（47G）、`hg38_gnomad41_genome.txt`（96G）與 `.idx`（105M）、`gnomad/`（135M，`gnomad_af.hg38.vcf.gz`，只有舊轉檔腳本 `build_gnomad_af_vcf.sh` 用）。
+- `inhouse_af` 62G 幾乎都是建置工作目錄（`_cmp_run1/`、`per_sample/`、`phase0/`、cohort 清單），執行時只用 `inhouse_af.hg38.vcf.gz`＋`.tbi`（約 580M）。整包搬進 `ngs_ui/inhouse_af/`，但 **sync 到母本與其他主機時排除建置工作目錄**，只在 DGM 保留。
+- `AnnotSV/`（32G）：CNV rescue 會用其中的 `bin/AnnotSV`，但註解優先讀 pipeline 的 `tertiary/annotsv_annotations`（20G），所以 biotools 裡的註解目前沒用到。先照決定整包搬；之後可評估改用與三級相同的 `annotsv_3.5.10.sif`，省掉這 32G。
+- 搬移後 `ngs_ui/` 約 470G（691G 扣掉退役 143G、殘留 76G），sync 給其他主機約 410G（再扣 inhouse 建置目錄）。
+- DGM 本機 pipeline reference：`tertiary/gnomad` 525G（三級沒用到，DGX 本來就沒有）、`dbnsfp` 110G 等。datalake 母本 `reference/hg38` 有 `Homo_sapiens_assembly38.fasta.alt`（11/30 alt-aware 修正）與 `gcnv_pon.bak.20260715`，DGM 本機沒有；DGM 不跑二級比對，沒有影響。之後 B200 從母本複製時會一併拿到。
+
+**B-0 盤點指令（DGM，唯讀）**
+
+```bash
+B=/home/n102968/NGS_UI/biotools; R=/home/pipeline/reference/hg38
+echo "== df"; df -h / /home/pipeline/reference $B | cat
+echo "== same filesystem? / owner"; stat -c '%d %U:%G %a %n' $B $R /home/pipeline/reference; ls -A $B
+echo "== biotools sizes"; du -sh $B/* 2>/dev/null | sort -h
+for d in gnomad clinvar prs acmg_refs inhouse_af genebe glnexus; do echo "-- $d"; ls -la $B/$d 2>&1 | head -15; done
+echo "== pipeline reference"; ls $R; ls $R/tertiary; du -sh $R/tertiary/* 2>/dev/null | sort -h
+echo "== possible duplicates"; ls $R/tertiary/annotsv_annotations 2>&1 | head; find $R -maxdepth 4 \( -iname '*spliceai*' -o -iname 'MANE*' -o -iname '*giab*' \) 2>/dev/null | head
+echo "== datalake reference"; ls -ld /home/datalake_Intermediate/pipeline/reference/hg38; ls /home/datalake_Intermediate/pipeline/reference/hg38 /home/datalake_Intermediate/pipeline/reference/hg38/tertiary
+```
+
 ---
+
+
+### 0.6.5 各主機設定頁、PRS 與容器搬進平台 reference（v10.99，2026-12-03）
+
+**決定（使用者）**：
+- 主畫面右上角加「設定」，設定每台主機的兩個路徑：**平台 reference**（其下 `ngs_ui/` 放平台資料庫、容器、PRS 資源）與 **Nextflow 工作目錄**。存在 `NGS_UI_HOME/data/host_settings.json`（各主機共用），程式執行時讀它。
+- **改了設定不需重啟服務**：每次用到路徑時讀設定（0.5 秒快取、檔案有變才重讀）。工作開始時把當時的路徑寫進工作的環境變數，所以跑到一半改設定不會讓同一個工作用到兩套路徑；這台有工作在跑時，不能改這台的路徑（其他主機的可以）。
+- **PRS 資源與 NGS-UI 用的容器都搬進平台 reference**，這樣每台只要設定上面兩個路徑：
+  - PRS：`ngs_ui/prs/intervene/`（原 `/home/n102968/2026_INTERVENE_PRS` 的 `pipeline/PGS004879_integrated_v2`、`sensitivity/canonical_v0`、`resources/{config,containers,dbsnp157,reference_panels,scorefiles}`，約 47G；`common3_v0` 不用）。
+  - 容器：`ngs_ui/containers/`（annotsv、automap、bcftools、gatk、pharmcat、samtools、vep_115，約 5.4G）。沒放進去前，程式暫時沿用舊的 `nextflow_containers`。
+- **PRS 不限帳號、不限路徑**：model lock（SHA256 `a3b2bb7a…`，記錄的是 DGM 的絕對路徑）不改、凍結的計分核心不改。平台改為依內容檢查：lock 本身、模型檔、Model A／B、原始 scorefile 的 SHA256 都照舊比對，只有「路徑必須等於 lock 記錄的路徑」改成「等於記錄的路徑，或依 lock 所在位置換算後的路徑」（`research/prs/model_lock.py`，PRS 工作透過 `PYTHONPATH` 的 `platform_site/sitecustomize.py` 套用到凍結程式與其子程序）。模型內容一樣，所以結果相同。
+
+**程式（v10.99）**：
+- `backend/app/default_paths.py`：主機＝`NGS_UI_HOST`，沒設時以機器名稱（hostname）比對設定，都沒有則 `dgm`。路徑優先順序：環境變數 > 設定頁 > 預設值。`config.BIOTOOLS_DIR`、`TERTIARY_NF_WORK_ROOT`、`GENEBE_DB` 等改為每次讀取時計算。
+- 設定檔裡的路徑可寫成 `${ref_dir}`、`${biotools_dir}`、`${prs_dir}`、`${containers_dir}`、`${nf_work_root}`、`${binds}`（`data/prs_config.json`、`data/somatic_config.json`）；Nextflow config 用 `@NGS_UI_PRS_DIR@`、`@NGS_UI_REF_DIR@`、`@NGS_UI_BIOTOOLS_DIR@`（Groovy 自己會用 `${...}`），PRS 工作時換成這台的路徑。
+- 容器掛載：平台 reference、Nextflow 工作目錄與 datalake 掛載點自動加入 `--bind`（PRS 的 runOptions 與 `APPTAINER_BINDPATH`、Somatic 的 `${binds}`），reference 不在 `/home` 底下的主機也能用。
+- `scripts/ngs_ui_reference.py`：
+  - `import-prs [--from DIR] [--apply]`：把 PRS 資源搬進 `ngs_ui/prs/intervene/`（同檔案系統 rename，否則複製並保留原檔）；`resources/config/*.config` 的路徑改成 `@NGS_UI_*@`（原檔留 `.before-ngs-ui`）；`data/prs_config.json` 改成 `${prs_dir}/…`（留 `.bak-import-prs-*`）。`prs_config.json` 有不在搬移範圍的檔案時，什麼都不動並列出。可重複執行。
+  - `import-containers [--apply]`：複製 7 個容器到 `ngs_ui/containers/`，`data/somatic_config.json` 的容器路徑改成 `${containers_dir}/…`、reference 改 `${ref_dir}/…`、`/home:/home` 改 `/home:/home,${binds}`（留 `.bak-import-containers-*`）。
+  - `check` 多列出容器、PRS 資源與設定檔中還寫死的路徑。
+- 設定頁 API：`GET/PUT /api/host/settings`、`POST /api/host/settings/check`（只能檢查目前這台；列出 reference、FASTA、tertiary、各資料庫、容器、PRS 資源（含 lock SHA256）、工作目錄可否寫入、是否在網路檔案系統）。修改紀錄保留最近 200 筆。
+- 服務啟動時若 `NGS_UI_HOST` 有設定且設定頁沒有這台，自動以目前實際路徑登錄（不會改變現行路徑）。
+- `deploy/hosts/*.env.example` 不再寫 `NGS_UI_TERTIARY_NF_WORK_ROOT`（改由設定頁）；env 檔裡若還有，會蓋過設定頁，設定頁會提示。
+
+**步驟 E：DGM 套用（使用者執行）**
+
+E-1 更新、重啟一次（之後改設定都不必重啟）：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI && git pull
+sudo systemctl restart ngs-ui
+```
+
+E-2 開右上角「設定」：應該已有 `dgm`（平台 reference `/home/pipeline/reference/hg38`、工作目錄 `/home/n102968/NGS_UI/nf_work`），按「檢查」。若上方提示 env 檔有 `NGS_UI_TERTIARY_NF_WORK_ROOT`，可先不管（值相同）；之後要改由設定頁管理時，從 `hosts/dgm.env` 刪掉那行並重啟一次。
+
+E-3 PRS 資源（先預覽，沒有 PRS 工作在跑時再 `--apply`；同一個 `/home` 檔案系統，是 rename，瞬間完成）。
+
+**院內批次驗證 cohort_v1 還要跑 `run`（例如 1,516 份健康人計分只做到第 504 筆）時，先不要 `--apply`。** study 建立時固定了程式、`prs_config.json` 與每個資源檔的位置；v10.99 改了其中兩個程式檔（`prs_paths.py`、`multidisease/prepare.py`），搬移又改了資源位置，新版程式下 `run`／`frequency`／`reference` 會拒絕接續（`report` 不檢查，搬完仍可用）。做法：用 datalake 搬家前的本機舊 checkout `/home/n102968/NGS_UI/NGS-UI`（沒有 pull 過 v10.99 時）照原本命令接續，全部跑完再 `import-prs --apply`。先確認舊 checkout 能接續：
+
+```bash
+cd /home/n102968/NGS_UI/NGS-UI && git log -1 --format='%h %ad' --date=short
+.venv/bin/python - <<'EOF'
+import sys; sys.path[:0] = ['.', 'backend']
+from pathlib import Path
+from research.prs import cohort_validation as c
+plan = c.study_read(Path('/home/n102968/NGS_UI/nf_work/prs/_validation_20261114/cohort_v1'))
+print('config:', plan['config_path'])
+c.verify_current(plan)
+print('OK：這個 checkout 可以接續 cohort_v1')
+EOF
+```
+
+印出 OK 就在這個資料夾用 `docs/ops/PRS_COHORT_VALIDATION.md` 的原命令接續（舊程式與平台服務的 PRS 名額不共用，批次執行期間不要在網頁啟動 PRS）。若出現「設定、模型、資源或程式已變更」，表示這個 checkout 也不是建 study 時的版本，貼回錯誤再決定。cohort_v1 不再需要 `run` 時，直接 `--apply`：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI
+python3 scripts/ngs_ui_reference.py import-prs
+python3 scripts/ngs_ui_reference.py import-prs --apply
+```
+
+E-4 容器：
+
+```bash
+python3 scripts/ngs_ui_reference.py import-containers
+python3 scripts/ngs_ui_reference.py import-containers --apply
+python3 scripts/ngs_ui_reference.py check
+```
+
+（2026-12-03 DGM 已完成 E-3、E-4：7 項 PRS 資源 rename 到 `ngs_ui/prs/intervene/`，7 個容器複製到 `ngs_ui/containers/`，備份 `data/prs_config.json.bak-import-prs-20261203-144021`、`data/somatic_config.json.bak-import-containers-20261203-144153`；兩者都沒有警告。）
+
+E-5 測試：開一個有 PRS 的個案按「重新計算」或補跑 PRS、跑一次 Somatic、一例三級。PRS 會開新 run（資源路徑改變），分數應與舊 run 相同。
+
+（2026-12-04 DGM 已完成 E-4 檢查與 E-5：設定頁「檢查」全部通過；26T00970-dragen PRS 新 run 計分與祖源完成；Somatic、三級 23WE0053-nckuh 皆正常。PRS 按風險計算時曾出現「評估日期不能晚於今天」，v10.100 移除。）
+
+E-6 更新母本：`python3 scripts/ngs_ui_reference.py sync --push`（預覽）→ 加 `--apply`。
+
+（2026-12-04 已完成 E-6：第一次推送 PRS 資源與容器，148 個檔案、54.69G。）
+
+E-7 設定頁新增 `dgx`（見步驟 D）。DGX 上的 NGS-UI 服務開起來後，在 DGX 的設定頁按「檢查」。
+
+**還原**：PRS——把 `ngs_ui/prs/intervene/` 下 7 項 `mv` 回原專案、`resources/config/*.before-ngs-ui` 複製回原檔名、`data/prs_config.json.bak-import-prs-*` 複製回去。容器——`data/somatic_config.json.bak-import-containers-*` 複製回去即可（舊容器沒刪）。設定頁——改回原值，或刪掉 `data/host_settings.json`（回到預設值）。
+
+### 0.6.6 階段 2：DGX 備援啟動（v10.101，2026-12-04）
+
+（v10.102 起預設兩台同時服務，見第 0.6.7 節；本節的一次一台仍可用 `NGS_UI_ACTIVE_HOST_MODE=exclusive`。）
+
+依第 0.3.1 節「同一時間只有一台跑完整 NGS-UI」。程式：
+
+1. **同一時間只有一台服務**（`services/active_host.py`）：共用的 `data/active_host.json` 記錄服務中的主機與每 30 秒的心跳。啟動時：沒有紀錄、是自己、對方已正常停止（停止服務時寫入）、或對方心跳超過 2 分鐘，才接手；否則這台以「暫停服務」啟動，所有頁面與 API 回 503 並說明哪台在服務（`/api/healthz`、`/api/host` 例外），且不寫任何共用資料（不刷新索引、不補建表徵檔、不登錄設定）。暫停的這台**不會自動接手**，要等對方停掉後重新啟動這台。服務中若被另一台接手，這台也轉為暫停。兩台時鐘要同步（NTP）。`scripts/active_host.py` 查看紀錄；`release --force` 只在對方確定已停、心跳卻還沒過 2 分鐘時用。`NGS_UI_ACTIVE_HOST_GUARD=0` 可關閉（測試用）。`/api/host` 多 `active_host`。
+2. **工作記錄主機**（`services/job_host.py`）：三級、PRS、Somatic、LitVar2、HPO 更新的工作狀態多 `host`。另一台主機的工作不用 PID 判斷（PID 在這台沒有意義），不會被標成失敗；三級的「終止」只能在原主機按（PRS、Somatic 本來就以 cancel 檔通知、PGx 以檔案鎖判斷，跨主機可用）。舊工作沒有 `host`，照舊當成本機。DGM 服務停了但 detached 的三級／PRS 還在跑時，DGX 接手不會把它們誤判成失敗。
+3. **三級依主機**：`NGS_UI_TERTIARY_CODE_DIR`（預設 `/home/pipeline/tertiary_code`，`main_tertiary.nf` 與 `nextflow_tertiary.config` 在此；`NGS_UI_TERTIARY_CONFIG` 仍可單獨指定 config）、`NGS_UI_TERTIARY_PROFILE`（預設 `dgm`）、`NGS_UI_TERTIARY_ENV_SCRIPT`（預設 `/home/pipeline/pipeline_code/NGS2ndAnalysis_env.sh`）。`deploy/hosts/dgx.env.example` 設為 `/datalake_Intermediate/pipeline/tertiary_code`、`dgx`、`/datalake_Intermediate/pipeline/pipeline_code/NGS2ndAnalysis_env.sh`。執行時 Log 多一行 `[pipeline] host=… code=… profile=…`。
+
+DGX 上不要裝排程（timer）：檔案清單、索引、LitVar2、ClinVar 的排程只在 DGM 跑（DGX 也沒有網路）。
+
+**步驟 F：DGX 備援測試（使用者執行）**
+
+F-1 DGM 更新（repo 兩台共用，DGX 不必另外 pull）：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI && git pull
+sudo systemctl restart ngs-ui
+python3 scripts/active_host.py
+```
+
+應顯示「主機：dgm … 狀態：服務中」。
+
+F-2 DGX 檢查（唯讀）：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI
+hostname; id; redis-cli ping
+ls -l /datalake_Intermediate/pipeline/tertiary_code/main_tertiary.nf /datalake_Intermediate/pipeline/tertiary_code/nextflow_tertiary.config /datalake_Intermediate/pipeline/pipeline_code/NGS2ndAnalysis_env.sh
+NGS_UI_HOME=/datalake_Intermediate/pipeline/NGS_UI NGS_UI_HOST=dgx PYTHONPATH=backend /datalake_Intermediate/pipeline/NGS_UI/venv/bin/python -c "import app.main; from app import config; print('import ok', config.HOST_ROLE, config.BIOTOOLS_DIR, config.TERTIARY_NF_WORK_ROOT)"
+bash -lc 'source /datalake_Intermediate/pipeline/pipeline_code/NGS2ndAnalysis_env.sh >/dev/null 2>&1; for t in nextflow apptainer bcftools samtools tabix; do printf "%-10s %s\n" $t "$(command -v $t || echo MISSING)"; done'
+```
+
+應看到 `PONG`、三個檔案、`import ok dgx /datalake_Intermediate/pipeline/reference/hg38/ngs_ui /raid/DGM/ngs_ui_nf_work`，五個工具都有路徑。
+
+F-3 DGX 安裝服務（只有 web 與 worker，不裝排程、不設開機啟動）：
+
+```bash
+mkdir -p /raid/DGM/ngs_ui_nf_work
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI
+python3 scripts/install_ngs_ui_service.py --host dgx --worker
+python3 scripts/install_ngs_ui_service.py --host dgx --worker --install
+```
+
+第一次會建立 `/datalake_Intermediate/pipeline/NGS_UI/hosts/dgx.env`（由 `deploy/hosts/dgx.env.example` 複製）。
+
+F-4 測試「不會兩台同時服務」（DGM 照常運作）：
+
+```bash
+sudo systemctl start ngs-ui
+sleep 5; curl -s http://localhost:8765/api/samples; echo
+journalctl -u ngs-ui --since "2 min ago" | grep "active host"
+sudo systemctl stop ngs-ui
+```
+
+應回 `{"detail":"NGS-UI 目前由 dgm（server）提供服務；這台（dgx）暫停服務…"}`。
+
+F-5 切換到 DGX（找沒有三級／PRS／Somatic 在跑的時段）：
+
+DGM：
+
+```bash
+sudo systemctl stop ngs-ui ngs-ui-worker
+```
+
+DGX：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI && python3 scripts/active_host.py
+sudo systemctl start ngs-ui ngs-ui-worker
+```
+
+`active_host.py` 應顯示 dgm「已正常停止」。用瀏覽器開 `http://10.11.33.75:8765`（若院內電腦連不到 DGX，在可連的電腦用 `ssh -L 8765:localhost:8765 n102968@10.11.33.75` 後開 `http://localhost:8765`）。檢查：右上角「設定」在 dgx 那列按「檢查」；開幾個 WES／WGS 個案；IGV；Documents；可選跑一例三級（DGX 的 Nextflow 快取是新的，整例重跑，reference 讀 datalake 母本會比較慢）。之後看 Log：
+
+```bash
+journalctl -u ngs-ui --since "30 min ago" | grep -E "rebuild_start|ERROR|Traceback|active host" | tail -30
+```
+
+F-6 切回 DGM：DGX `sudo systemctl stop ngs-ui ngs-ui-worker`，DGM `sudo systemctl start ngs-ui ngs-ui-worker`。
+
+DGX 沒有網路：GeneBe 只查本機、EMR／GC 紀錄停用；LitVar2、ClinVar、HPO 更新按鈕在 DGX 不要按。
+
+### 0.6.7 階段 3：兩台同時服務（v10.102，2026-12-04，使用者決定）
+
+使用者決定（取代第 0.6.6 節「同一時間只有一台服務」）：
+
+1. **方案 A：兩台都開完整網頁服務**。DGM `http://192.168.84.91:8765`、DGX `http://10.11.33.75:8765`，讀寫同一份資料。
+2. **在哪台網頁送出，三級就在那台跑**（不自動分配）。
+3. **二級「一次只跑一批」只限 NGS-UI 送出的批次**；手動在 DGX 開 tmux 跑的不在限制內，靠約定。
+
+**程式（v10.102）**
+
+| 項目 | 原本 | 改成 |
+|---|---|---|
+| 服務模式（`services/active_host.py`） | 只有一台服務，另一台 503 | 預設 `NGS_UI_ACTIVE_HOST_MODE=shared`：`data/active_host.json` 記錄每台的心跳與程式版本，兩台都服務。只擋「同一個主機名稱在兩台機器上同時啟動」（例如兩台都設成 dgm）。設 `exclusive` 恢復 v10.101 行為。 |
+| 程式版本 | 無 | 啟動時記錄 git commit；兩台版本不同時，右上角「設定」顯示警告（`git pull` 後兩台都要重啟）。 |
+| 三級 Nextflow 快取鎖 | `data/jobs/tertiary/.nextflow_locks/{dragen,nckuh}.lock` 兩台共用 | `{host}-{dragen,nckuh}.lock`，各台的快取各自序列化（兩台的工作目錄本來就分開）。清理暫存只看這台的工作。 |
+| 三級「終止」 | 只能在原主機按 | 另一台按時寫 `data/jobs/tertiary/{job}/cancel.request`，執行中的 worker 每 2 秒檢查，收到就照原本方式終止自己的程序群組。 |
+| 三級進度預估 | `_timing_profile.json` | `_timing_profile.{host}.json`；沒有時先沿用舊檔。 |
+| PRS／PGx 重新註解名額 | 全站一個 | 每台各一個（`.execution.{host}.lock`、`slot.{host}.lock`）；院內批次驗證（cohort_validation）用同一把 PRS 名額。 |
+| Somatic 名額 | 全站 `max_concurrent_jobs` | 只算這台的工作。 |
+| 同一個案不能同時跑 | 共用個案鎖 | 不變（兩台共用、跨主機有效）。 |
+| 沒有對外網路的主機 | 只有 GeneBe API、EMR 以 env 關閉 | `NGS_UI_OFFLINE=1`（`dgx.env.example`）：「更新 LitVar2」「更新 HPO」在這台拒絕並說明到 DGM 操作；GeneBe live API 也關閉。 |
+| Exomiser／LIRICAL | 各台的 Redis | 工作紀錄多 `host`；另一台的工作不查本機 Redis，只看共用紀錄。 |
+| 二級 | 每批自己的 lease | NGS-UI 產生的啟動指令多一把「二級執行中」鎖（DGX 的 `/raid/DGM/.work.ngs-ui-locks/secondary-running.lock`，內容記批次、帳號、開始時間）；已有一批在跑就停止並顯示是哪一批。在 DGX 網頁建立 samplesheet 時也會先提示。 |
+| 排程（timer） | 只在 DGM | 不變。 |
+
+**仍要注意**
+
+- 兩台的程式要一起更新：DGM `git pull` 後，DGM 與 DGX 都要重啟 ngs-ui（與 ngs-ui-worker）。版本不同期間，設定頁會顯示警告。
+- 同一個個案同時在兩台（或同一台兩個瀏覽器）編輯判讀，後存的會蓋掉先存的；這不是兩台才有的問題（v10.107 起改為自動合併，兩邊改同一項時詢問，見 G-8）。
+- DGX 讀 datalake 母本 reference 較慢（第 0.6.1 節：後處理 1,928 秒對本機 577 秒）。DGX 要常態跑三級時，再把 reference 複製到 `/raid`（`ngs_ui_reference.py sync --pull`）並在設定頁改 dgx 的平台 reference；DGX 三級 pipeline 的 `dgx` profile 讀 datalake 的 VEP cache／dbNSFP，由 n101569 評估。
+- DGX 的二級（Parabricks）與三級（Pangolin）都用 GPU，同時跑前先確認 GPU lock（`/raid/DGM/gpu_locks`）。
+- 第一次在 DGX 跑三級前，先用同一例比對兩台結果（步驟 G-4）。
+
+**之後再做**：~~在 DGX 網頁直接啟動二級~~（v10.105 完成，見 G-6；DGM 經 SSH 啟動見 G-7）、~~同一個案編輯的版本衝突提示~~（v10.107 完成，見 G-8）。
+
+**步驟 G：兩台同時服務（使用者執行）**
+
+前提：步驟 F 的 F-1、F-2 已做。F-3 由下面的 G-2d 取代（多裝 ngs-ui-redis）。
+
+順序：**DGM 一定要先重啟**。舊版（v10.101）的 DGM 讀到新格式的 `active_host.json` 會以為被接手而自行暫停服務。DGX 的 ngs-ui 若正在跑（例如步驟 F 留著），先在 DGX `sudo systemctl stop ngs-ui ngs-ui-worker`。
+
+G-1 DGM 更新並重啟：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI && git pull
+sudo systemctl restart ngs-ui ngs-ui-worker
+python3 scripts/active_host.py
+```
+
+G-2 DGX 的工具與 Redis（2026-12-04 檢查結果：DGX 的 `bcftools`、`tabix`、`bgzip` 是 `~/bin` 裡呼叫容器的小腳本，systemd 的預設 PATH 找不到；沒有 `samtools`、沒有 Redis；Java 17 在 `/opt/java`；DGX 連不到 DGM 的 Redis。做法：DGX 的 PATH 加上 `~/bin`、Nextflow、Java，`samtools` 也做成容器小腳本，Redis 以容器跑在 DGX 本機 127.0.0.1）：
+
+G-2a DGM 下載 Redis 容器（DGM 有網路；放在 `NGS_UI_HOME`，不放在會被 `sync --push` 同步刪除的 reference 目錄）：
+
+```bash
+mkdir -p /datalake_Intermediate/pipeline/NGS_UI/containers
+apptainer pull /datalake_Intermediate/pipeline/NGS_UI/containers/redis_7.4.sif docker://redis:7.4-alpine
+```
+
+G-2b DGX 建 `samtools` 小腳本並確認四個工具在乾淨環境可用：
+
+```bash
+cat > /home/n102968/bin/samtools <<'SAMTOOLS_EOF'
+#!/bin/bash
+exec apptainer exec --bind /datalake_Raw,/datalake_Intermediate,/home,/raid "/datalake_Intermediate/pipeline/nextflow_containers/samtools_1.23.1.sif" samtools "$@"
+SAMTOOLS_EOF
+chmod 755 /home/n102968/bin/samtools
+```
+
+```bash
+env -i HOME=/home/n102968 PATH=/home/n102968/bin:/opt/nextflow:/opt/java/jdk-17.0.17+10/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin bash -c 'for t in bcftools tabix samtools nextflow java apptainer; do printf "%-10s %s\n" $t "$(command -v $t || echo MISSING)"; done; samtools --version | head -1; apptainer exec /datalake_Intermediate/pipeline/NGS_UI/containers/redis_7.4.sif redis-server --version'
+```
+
+G-2c **只在 DGX 已有 `hosts/dgx.env` 時做**（之前做過 F-3）：加上沒有網路、PATH、Java、Redis 的設定（已有同名設定的行不會重複加）。還沒有這個檔時跳過，G-2d 會從 `deploy/hosts/dgx.env.example` 建立，已含這些設定。先看有沒有：`ls -l /datalake_Intermediate/pipeline/NGS_UI/hosts/dgx.env`
+
+```bash
+F=/datalake_Intermediate/pipeline/NGS_UI/hosts/dgx.env
+add() { grep -q "^${1%%=*}=" "$F" || echo "$1" >> "$F"; }
+add 'NGS_UI_OFFLINE=1'
+add 'PATH=/home/n102968/bin:/opt/nextflow:/opt/java/jdk-17.0.17+10/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+add 'JAVA_BIN=/opt/java/jdk-17.0.17+10/bin/java'
+add 'NGS_UI_REDIS_SIF=/datalake_Intermediate/pipeline/NGS_UI/containers/redis_7.4.sif'
+add 'NGS_UI_REDIS_DIR=/raid/DGM/ngs_ui_redis'
+grep -E '^(NGS_UI_HOST|NGS_UI_OFFLINE|NGS_UI_TERTIARY_PROFILE|PATH|JAVA_BIN|NGS_UI_REDIS_SIF|NGS_UI_REDIS_DIR)=' "$F"
+```
+
+G-2d DGX 安裝服務（取代 F-3；先預覽，再安裝；ngs-ui、ngs-ui-worker、ngs-ui-redis 三個，不設開機啟動）：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI
+python3 scripts/install_ngs_ui_service.py --host dgx --worker --redis
+python3 scripts/install_ngs_ui_service.py --host dgx --worker --redis --install
+```
+
+G-3 DGX 啟動（先 Redis，再 web 與 worker）：
+
+```bash
+sudo systemctl start ngs-ui-redis
+sleep 2; /datalake_Intermediate/pipeline/NGS_UI/venv/bin/python -c "import redis; print('redis', redis.Redis.from_url('redis://127.0.0.1:6379/0').ping())"
+sudo systemctl restart ngs-ui ngs-ui-worker
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI && python3 scripts/active_host.py
+systemctl is-active ngs-ui-redis ngs-ui ngs-ui-worker
+```
+
+應看到 `redis True`、dgm 與 dgx 兩台都「服務中」、版本相同，三個服務都是 active。兩台網頁都能開；右上角「設定」看得到兩台的狀態，「檢查」dgx 那列。DGX 網頁登錄一個有 HPO 的測試個案，Exomiser／LIRICAL 應會在 DGX 執行完成（`journalctl -u ngs-ui-worker --since "30 min ago" | tail`）。
+
+（2026-12-04 補）第一次在 DGX 跑 Exomiser 失敗：共用的 `exomiser-cli-14.1.0/application.properties` 寫著 `exomiser.data-directory=/home/n102968/NGS_UI/biotools/exomiser-cli-14.1.0/data`（DGM 舊位置），DGX 沒有這個路徑。v10.103 起執行 Exomiser 時以 `-Dexomiser.data-directory=<這台的 exomiser-cli-14.1.0/data>` 覆寫設定檔（`config.EXOMISER_DATA_DIR`，env `EXOMISER_DATA_DIR` 可另指），不必改設定檔。兩台 `git pull` 後重新啟動 worker（`sudo systemctl restart ngs-ui-worker`），在 DGX 網頁打開該個案按「▶ 開始分析」重跑。使用者回報（2026-12-04）：更新後 DGX 上 Exomiser 與 LIRICAL 都跑完，G-3 完成。
+
+G-4 比對兩台的三級結果：選一個已在 DGM 跑過的小 WES 個案，在 DGX 網頁送三級（輸出 ID 換一個，例如加 `-dgxtest`），跑完後：
+
+```bash
+cd /datalake_Intermediate/pipeline/tertiary_output
+A=原個案ID; B=原個案ID-dgxtest
+for f in 03_acmg/*.snv_indel.acmg.tsv 04_mito/*.mito.tsv 06_cnv_sv/*.cnv.annotated.tsv; do
+  a=$(ls $A/$f 2>/dev/null | head -1); b=$(ls $B/$f 2>/dev/null | head -1)
+  printf '%-32s %s %s\n' "$f" "$(sort "$a" | md5sum | cut -c1-8)" "$(sort "$b" | md5sum | cut -c1-8)"
+done
+```
+
+兩欄相同表示結果一致；不同時把兩份前幾行差異（`diff <(sort $a) <(sort $b) | head -20`）貼回。比對完在三級分析清單刪除 `-dgxtest` 個案。
+
+**G-4 結果（2026-12-04，23WE0079，Research-only、不含 PGx）**：DGX 輸出 ID 自動加上 caller 後綴成 `23WE0079-nckuh-dgxtest-nckuh`。三個 pipeline 檔（`03_acmg` SNV、`04_mito`、`06_cnv_sv` CNV）排序後 md5 與 DGM 結果完全相同。DGX 全程 27 分 14 秒：Nextflow 413 秒（第一次在 DGX 跑、沒有快取；VEP 6.4 分、AnnotSV SV 4.2 分並行，Pangolin 全部命中快取 0.1 分）、後處理 1,208 秒、發布 12 秒。後處理分步（秒；括號為第 0.6.1 節 DGM 23WE0053 的 datalake／本機）：clinvar-latest 85（163／2）、genebe 347（476／3）、spliceai 104（245／31）、giab 17、inhouse-af 47、mane 2、litvar2 172（251／3）、gpn-prefetch 238（411／364）、acmg-engine 185（327／127）。慢的仍是讀 datalake 母本 SQLite／tabix 的步驟（clinvar-latest、genebe、spliceai、litvar2 合計約 700 秒，DGM 本機約 40 秒）；gpn-prefetch 反而比 DGM 本機快。把 reference 複製到 `/raid` 後，預估後處理約 9–10 分鐘、全程約 17 分鐘。
+
+注意：DGX 讀的是 datalake 母本，母本只在 DGM 執行 `ngs_ui_reference.py sync --push` 時更新；DGM 每週更新的 ClinVar latest、每月 LitVar2、GeneBe API 快取都在 DGM 本機，DGX 看到的可能較舊，且 DGX 離線不查 GeneBe live API。所以兩台的 08 後處理註解（review TSV、In-house ACMG）可能不同，pipeline 檔一致不代表這部分也一致。
+
+使用者決定（2026-12-04）：DGX 先維持讀 datalake 母本（速度可接受），母本改為 DGM 每天自動同步。
+
+**G-5 母本自動同步（v10.104）**：DGM 排程 `ngs-ui-reference-sync`（每天台北 05:30，排在週三 04:00 ClinVar 更新之後）執行 `ngs_ui_reference.py sync --push --apply --if-idle`。`--if-idle`：共用的 `data/jobs` 裡有其他主機（host 不是 dgm）排隊中或執行中的工作（狀態檔 12 小時內有更新）時，這次跳過、隔天再試。寫入母本時在母本放 `.ngs_ui_sync.lock`（flock），手動與排程不會同時寫；本機樹就是母本時（DGX）直接略過。DGX 不裝這個排程。
+
+G-5a DGM 更新程式（兩台版本要一致，所以 DGX 也重啟）：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI && git pull && sudo systemctl restart ngs-ui ngs-ui-worker
+```
+
+DGX：
+
+```bash
+sudo systemctl restart ngs-ui ngs-ui-worker
+```
+
+G-5b DGM 先手動同步一次，確認路徑對（預覽 → 套用）：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI
+NGS_UI_HOST=dgm python3 scripts/ngs_ui_reference.py sync --push
+NGS_UI_HOST=dgm python3 scripts/ngs_ui_reference.py sync --push --apply
+```
+
+預覽第一行應為 `PREVIEW: /home/pipeline/reference/hg38/ngs_ui → /datalake_Intermediate/pipeline/reference/hg38/ngs_ui`。
+
+G-5c DGM 安裝並啟用排程：
+
+```bash
+python3 scripts/install_ngs_ui_service.py --timer reference-sync
+python3 scripts/install_ngs_ui_service.py --timer reference-sync --install
+sudo systemctl enable --now ngs-ui-reference-sync.timer
+systemctl list-timers ngs-ui-reference-sync.timer
+```
+
+試跑一次並看結果：
+
+```bash
+sudo systemctl start ngs-ui-reference-sync.service
+journalctl -u ngs-ui-reference-sync -n 30 --no-pager
+```
+
+應看到 `COPY: … → …` 與 `Done.`（剛手動同步過，變動應很少）；DGX 有工作在跑時是 `Skipped: …` 並列出工作。
+
+結果（2026-12-04 DGM）：手動同步時母本已無檔案差異（只更新 GeneBe API 快取快照）；排程安裝並啟用，下次 2026-12-05 05:30（台北）；手動啟動 service 一次為 `COPY … Done.`、0 個檔案。安裝時 ngs-ui-worker.service 一併更新（只多 `After=ngs-ui-redis.service`，DGM 不影響）。G-5 完成。
+
+**G-6 DGX 網頁直接啟動二級（v10.105）**：在 DGX 網頁的「二級分析」建立 sample sheet 後，結果區多一個「在這台啟動」按鈕。按下後由 DGX 的 ngs-ui 服務在 DGX 本機開 tmux session `ngs2_{批次}`，執行內容與「複製指令貼上」完全相同（同一個 runner、同一把「一次一批」鎖；WES 一樣接著做 QC）。檔案放在 `data/jobs/secondary/{批次}/`（`launch.json`、`run.sh`、`guard.py`、`launch.sh`），畫面輸出另寫到同目錄 `tmux.log`，網頁的「執行狀態」每 5 秒更新一次，顯示執行中／已完成／失敗與最後一段輸出。仍可在 DGX 終端機 `tmux attach -t ngs2_{批次}` 看完整畫面，結束後 tmux 視窗不會自動關（與原本相同，`exit` 關閉）。已有一批在跑（不論網頁或貼指令啟動）、或同名 tmux session 還開著時拒絕啟動並說明原因。DGM 網頁看不到 `/raid/DGM/work`，所以不顯示按鈕，維持複製指令（設定 `NGS_UI_SECONDARY_LAUNCH=0` 可在 DGX 也關閉，`=1` 強制開啟）。tmux 由服務帳號（n102968）啟動、用預設 socket，所以 SSH 登入同帳號的 `tmux ls` 看得到；`launch.sh` 會帶入服務的 PATH（`hosts/dgx.env`），不受 tmux 伺服器原本環境影響。
+
+G-6a 兩台更新程式並重啟（DGM 先）：
+
+DGM：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI && git pull && sudo systemctl restart ngs-ui ngs-ui-worker
+```
+
+DGX：
+
+```bash
+sudo systemctl restart ngs-ui ngs-ui-worker
+```
+
+G-6b 在 DGX 確認服務找得到 tmux 與二級環境檔（應印出 `can_launch True`）：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI
+sudo systemctl show ngs-ui -p Environment -p EnvironmentFiles | head -3
+NGS_UI_HOST=dgx PYTHONPATH=backend /datalake_Intermediate/pipeline/NGS_UI/venv/bin/python -c "from app.services import secondary_analysis as s; r=s.launch_status(); print('can_launch', r['can_launch'], r['reason'])"
+```
+
+G-6c 測試：在 DGX 網頁（`http://10.11.33.75:8765`）的「二級分析」選一個小的 WES 樣本（可用 reanalysis 改名，例如 `-dgxtest`），建立 sample sheet → 按「在這台啟動」。看「執行狀態」是否出現 `由 NGS-UI 網頁啟動` 與 Nextflow 輸出；在 DGX 終端機 `tmux ls` 應看到 `ngs2_{批次}`。跑完確認輸出在 `/datalake_Intermediate/pipeline/nextflow_output/{批次}/`，之後按網頁的「完成 (結束 tmux)」關掉視窗（v10.106 起；在終端機 `tmux kill-session -t ngs2_{批次}` 也可以）。
+
+**G-7 DGM 經 SSH 在 DGX 啟動二級（v10.106，2026-12-05）**：DGM 網頁也能直接啟動二級。DGM 的 ngs-ui 服務以 0-5 建立的金鑰 `~/.ssh/ngs_ui_dgx_ed25519` SSH 到 DGX（`n102968@10.11.33.75`），在 DGX 開 tmux session `ngs2_{批次}`。執行內容與 DGX 網頁按「在這台啟動」相同：同一個 runner、同一把「一次一批」鎖，WES 一樣接著做 QC。
+
+- **按鈕與狀態**：DGM 的按鈕顯示「在 DGX 啟動」，確認視窗與「執行狀態」會註明由 DGM 經 SSH 啟動。
+- **檔案**：放在共用的 `data/jobs/secondary/{批次}/`，所以兩台網頁都看得到同一批的狀態。
+- **執行畫面**：DGX 的 tmux 每 5 秒把畫面存成 `screen.txt`，DGM 讀這個檔顯示。
+- **啟動前的檢查**：DGM 先 SSH 一次確認 DGX 上沒有同名 session、也沒有其他批次在跑，才寫入任何檔案，所以不會改到正在跑的那一批。
+- **環境設定**：tmux 只從 DGX 的 `hosts/dgx.env` 取 PATH、LANG、JAVA_BIN，其他設定（含秘密）不讀。
+- **連線方式**：SSH 一律 `BatchMode`（不問密碼、不問 host key），連不上時網頁顯示 SSH 的原始錯誤訊息。
+- **關閉方式**：
+  - 有沒有設定，看 `NGS_UI_SECONDARY_SSH`。沒設定時 DGM 維持只顯示複製指令。
+  - `NGS_UI_SECONDARY_LAUNCH=0` 同時關閉本機與 SSH 啟動。
+
+同日另修：
+
+- **顏色**：原本輸出經 `tee`，Nextflow 不是在終端機中執行，所以沒有顏色、也不會原地更新進度。改成直接輸出到 tmux 視窗。`tmux.log` 只記開始一行，結束時把整個視窗的輸出（最多 5,000 行）與「[NGS2] 結束（exit N，時間）」附加上去。
+- **執行狀態的自動更新**：原本經 SSH 啟動時不會自動更新，已修正。
+- **二級視窗**：加寬到 1120px，執行畫面最高到視窗高度，字略小，可容下 160 欄。
+- **「完成 (結束 tmux)」按鈕**：該批已結束（DONE／FAILED／未啟動）且 tmux 還開著時顯示，兩台都有。
+  - 在 DGX 按：直接關閉 tmux。
+  - 在 DGM 按：對經 SSH 啟動的批次，SSH 到 DGX 確認一次一批的鎖已不是這批後才關。
+  - 在另一台本機啟動的批次，要回到那台的網頁按。
+  - 關閉後 `launch.json` 記錄 `closed_at`、`closed_by`。
+
+G-7a 兩台更新程式並重啟（DGM 先）：
+
+DGM：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI && git pull && sudo systemctl restart ngs-ui ngs-ui-worker
+```
+
+DGX：
+
+```bash
+sudo systemctl restart ngs-ui ngs-ui-worker
+```
+
+G-7b DGM 確認服務帳號能用金鑰免密碼登入 DGX（0-5 已做過，這裡只是再確認；應印出 tmux 與 python3 版本，不會問密碼）：
+
+```bash
+ssh -i ~/.ssh/ngs_ui_dgx_ed25519 -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10 n102968@10.11.33.75 'tmux -V; python3 -V'
+```
+
+G-7c DGM 在 host 檔加上 SSH 目標（已有這行則不重複加），再重啟 ngs-ui：
+
+```bash
+F=/datalake_Intermediate/pipeline/NGS_UI/hosts/dgm.env
+grep -q '^NGS_UI_SECONDARY_SSH=' "$F" || echo 'NGS_UI_SECONDARY_SSH=n102968@10.11.33.75' >> "$F"
+grep '^NGS_UI_SECONDARY_SSH' "$F"
+sudo systemctl restart ngs-ui
+```
+
+G-7d DGM 確認服務會用 SSH 啟動。應印出 `can_launch True ssh dgx`；若是 False，第二欄是原因，例如找不到金鑰或沒有 ssh 指令：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI
+NGS_UI_SECONDARY_SSH=n102968@10.11.33.75 PYTHONPATH=backend /home/n102968/NGS_UI/NGS-UI/.venv/bin/python -c "from app.services import secondary_analysis as s; r=s.launch_status(); print('can_launch', r['can_launch'], r.get('via') or r['reason'], r.get('target',''))"
+```
+
+G-7e 測試：在 DGM 網頁（`http://192.168.84.91:8765`）的「二級分析」選一個小的 WES 樣本，建立 sample sheet，按「在 DGX 啟動」。確認以下幾點：
+
+- 「執行狀態」註明由 DGM 經 SSH 啟動。
+- 畫面每 5 秒自動更新，有顏色。
+- DGX 終端機 `tmux ls` 看得到 `ngs2_{批次}`。
+- 跑完後按「完成 (結束 tmux)」，DGX 上的 session 會關掉。
+
+同一批在 DGX 網頁重新整理後也看得到同樣的狀態。
+
+結果（2026-12-05）：
+
+- DGM 經 SSH 啟動成功。
+- 使用者回報三個問題：沒有顏色、執行狀態不會自動更新、畫面太小。上面的同日修正已處理。
+- 顏色與「完成」按鈕待下一批確認。
+
+**G-8 同一個案同時編輯（v10.107，2026-12-05）**：判讀內容（狀態、變異編輯、Secondary findings 勾選、Comment、Clinical presentation、Genetic counseling、分類、Tags 等）存在個案的 `sample_metadata.json`，兩台共用。之前兩個人（或兩台、兩個瀏覽器）同時開同一個案時，後存的會整份蓋掉先存的。
+
+- **版本號**：現在每次儲存都會加一個版本號（`report_revision`），並記錄是誰、在哪台存的。網頁儲存時帶上自己看到的版本號；檔案已經被別人存成新版本時，伺服器不寫入，回應「已被其他人儲存」。
+- **自動合併**：網頁收到後重新讀取最新內容，把兩邊的修改合併後再存。
+  - 合併的單位：不同變異的狀態、同一變異的不同欄位（例如一邊改 Comment、一邊選 transcript）、不同的欄位（例如一邊改分類、一邊改 Comment）。
+  - 這些都直接合併，儲存提示顯示「已合併 某某（在 DGX）於 時間 的修改」。
+- **兩邊改了同一項**：跳出對話框，列出兩邊的內容，讓使用者選「保留我的修改」或「改用對方的修改」，其他不衝突的修改照樣合併。
+  - 例如同一個變異的狀態，或同一段 Comment。
+  - 對話框開著時暫停自動儲存，Esc 與點背景都不會關閉。
+- **限制**：
+  - 只在儲存時才發現別人改過；畫面不會主動更新別人的修改。
+  - 更新前已開著的舊頁面不會送版本號，仍可儲存，但不受保護。更新後請重新整理頁面。
+- **不受影響**：手動 ACMG（另存在 manual_acmg 資料庫，本來就保留較新的版本）、基本資料（姓名、病歷號等，另一個 API）、分類改名（本來就有自己的版本檢查）。
+
+G-8a 兩台更新程式並重啟（DGM 先）：
+
+DGM：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI && git pull && sudo systemctl restart ngs-ui ngs-ui-worker
+```
+
+DGX：
+
+```bash
+sudo systemctl restart ngs-ui ngs-ui-worker
+```
+
+更新後，所有開著的網頁都要重新整理一次。
+
+G-8b 測試：選一個測試個案，在 DGM 與 DGX 網頁同時打開。
+
+1. DGM 把變異 A 標為 2，DGX 把變異 B 標為 C，等兩邊都顯示「已儲存」。後存的那邊提示應有「已合併 …」，重新整理兩邊都應同時看到 A 與 B 的標記。
+2. 兩邊都改 Comment（內容不同），後存的那邊應跳出對話框。選一邊後，重新整理確認結果。
+3. 測完把測試標記清掉。
 
 ## 1. 現況盤點（從 repo 與說明文件找到的路徑）
 
@@ -300,6 +1029,8 @@ datalake_Intermediate/pipeline/NGS_UI/        ← NGS_UI_HOME（兩台共用）
 | B2 同路徑各一份 | 兩台都把本機磁碟上的 biotools 掛在**同一個路徑**（例如 `/opt/ngs_biotools`），DGM 更新後 `rsync -a`（保留 mtime）到 DGX | 本機速度 | 要維護同步；只要大小／mtime 不同，review 簽章就不同，DGX 開個案會重建 GPN 欄位 |
 
 建議先用 B1，在階段 1 量一次 WES／WGS 後處理時間；太慢再只把 GeneBe SQLite 與院內 AF 改成 B2。
+
+**（2026-12-03）已量測並決定：不採 B1。整個 biotools 放各主機本機 `/home/pipeline/reference/hg38/ngs_ui/`，datalake 只放母本，見第 0.6 節。**
 
 ---
 

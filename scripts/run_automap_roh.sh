@@ -9,12 +9,20 @@ fi
 VCF=$1
 WORK_DIR=$2
 SAMPLE_ID=$3
-DEFAULT_SIF=/home/datalake_Intermediate/pipeline/nextflow_containers/automap_1.3.sif
-FALLBACK_SIF=/home/pipeline/nextflow_containers/automap_1.3.sif
-AUTOMAP_SIF=${NGS_UI_AUTOMAP_SIF:-$DEFAULT_SIF}
-
-if [[ ! -f "$AUTOMAP_SIF" && -f "$FALLBACK_SIF" && -z "${NGS_UI_AUTOMAP_SIF:-}" ]]; then
-  AUTOMAP_SIF=$FALLBACK_SIF
+# Image: NGS_UI_AUTOMAP_SIF, else <platform reference>/ngs_ui/containers/, else
+# the shared pipeline container directories (transition).
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+AUTOMAP_SIF=${NGS_UI_AUTOMAP_SIF:-}
+if [[ -z "$AUTOMAP_SIF" ]]; then
+  CONTAINERS=${NGS_UI_BIOTOOLS_DIR:+$NGS_UI_BIOTOOLS_DIR/containers}
+  [[ -n "$CONTAINERS" ]] || CONTAINERS=$(python3 "$HERE/../backend/app/default_paths.py" containers_dir 2>/dev/null || true)
+  for candidate in "$CONTAINERS/automap_1.3.sif" \
+                   /datalake_Intermediate/pipeline/nextflow_containers/automap_1.3.sif \
+                   /home/datalake_Intermediate/pipeline/nextflow_containers/automap_1.3.sif \
+                   /home/pipeline/nextflow_containers/automap_1.3.sif; do
+    if [[ -f "$candidate" ]]; then AUTOMAP_SIF=$candidate; break; fi
+  done
+  AUTOMAP_SIF=${AUTOMAP_SIF:-$CONTAINERS/automap_1.3.sif}
 fi
 [[ -f "$VCF" ]] || { echo "HaplotypeCaller VCF not found: $VCF" >&2; exit 2; }
 [[ -f "$AUTOMAP_SIF" ]] || { echo "AutoMap image not found: $AUTOMAP_SIF" >&2; exit 2; }
