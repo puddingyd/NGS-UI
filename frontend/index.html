@@ -989,6 +989,15 @@
         <div class="secondary-tmux-help muted">請將完整指令貼到 DGX2 terminal 執行；NGS-UI 所在的 DGM 不會直接刪除 DGX2 檔案。</div>
       </div>
 
+      <div id="secondary-launch-panel" class="secondary-launch-panel" hidden>
+        <div class="secondary-result-head">
+          <strong>執行狀態</strong>
+          <span id="secondary-launch-meta" class="muted"></span>
+          <button id="secondary-launch-refresh" class="btn btn-ghost dragen-toolbar-btn" type="button">重新整理</button>
+        </div>
+        <pre id="secondary-launch-log" class="dragen-job-log secondary-command"></pre>
+      </div>
+
       <div id="secondary-result-panel" class="secondary-result-panel" hidden>
         <div class="secondary-result-head">
           <strong>DGX2 執行指令</strong>
@@ -998,14 +1007,6 @@
           <button id="secondary-copy-command" class="btn btn-ghost dragen-toolbar-btn" type="button">複製</button>
         </div>
         <p id="secondary-launch-note" class="muted secondary-launch-note" hidden></p>
-        <div id="secondary-launch-panel" class="secondary-launch-panel" hidden>
-          <div class="secondary-result-head">
-            <strong>執行狀態</strong>
-            <span id="secondary-launch-meta" class="muted"></span>
-            <button id="secondary-launch-refresh" class="btn btn-ghost dragen-toolbar-btn" type="button">重新整理</button>
-          </div>
-          <pre id="secondary-launch-log" class="dragen-job-log secondary-command"></pre>
-        </div>
         <pre id="secondary-command" class="dragen-job-log secondary-command"></pre>
         <p id="secondary-result-qc" class="muted" hidden></p>
         <div class="secondary-tmux-help muted">

@@ -121,6 +121,12 @@ def post_launch(payload: dict = Body(...), user=Depends(current_user)):
     raise HTTPException(code, detail)
 
 
+@router.get("/launches")
+def get_launches():
+    """Recent batches started from the web page (newest first)."""
+    return {"items": secondary_analysis.recent_launches()}
+
+
 @router.get("/launches/{batch_name}/log")
 def get_launch_log(batch_name: str):
     try:

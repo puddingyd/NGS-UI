@@ -366,6 +366,7 @@ def test_launch_runs_the_batch_in_tmux_and_shows_its_log(monkeypatch, tmp_path):
         # Wide pane (Nextflow shows full process names), colours kept.
         assert str(secondary.PANE_WIDTH) in log["screen"]
         assert "\x1b[32mgreen-part" in log["screen"]
+        assert [x["batch_name"] for x in secondary.recent_launches()] == ["B1"]
         # The background loop saves the screen for the other host.
         saved = _wait_for(lambda: (tmp_path / "jobs" / "B1" / "screen.txt").is_file())
         assert saved

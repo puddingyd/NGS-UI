@@ -684,6 +684,24 @@ def launch_log(batch_name: str) -> dict:
             "log": text, "screen": screen}
 
 
+def recent_launches(limit: int = 10) -> list[dict]:
+    """Batches started from the web page, newest first (launch.json only)."""
+    items = []
+    try:
+        dirs = [d for d in SECONDARY_JOBS_DIR.iterdir() if d.is_dir()]
+    except OSError:
+        return []
+    for d in dirs:
+        try:
+            info = json.loads((d / "launch.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(info, dict) and info.get("batch_name"):
+            items.append(info)
+    items.sort(key=lambda x: str(x.get("launched_at") or ""), reverse=True)
+    return items[:limit]
+
+
 def _trim_screen(text: str) -> str:
     """Only colour codes are kept; trailing blank rows are dropped."""
     text = _SGR_KEEP_RE.sub(lambda m: m.group(0) if m.group(0).endswith("m") else "", text or "")

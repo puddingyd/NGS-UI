@@ -13741,6 +13741,18 @@ function _ansiToHtml(text) {
 
 // Refresh once; keep polling while the batch is still running.
 async function _secondaryResumeLaunchLog() {
+  if (!_SECONDARY_STATE.launchedBatch) {
+    // After a page reload: show the newest web-started batch of the last 3 days.
+    try {
+      const data = await apiFetch("/secondary/launches");
+      const latest = (data?.items || [])[0];
+      const when = latest ? Date.parse(String(latest.launched_at || "").replace(" ", "T")) : NaN;
+      if (latest?.batch_name && !_SECONDARY_STATE.launchedBatch
+          && (Number.isNaN(when) || Date.now() - when < 3 * 86400 * 1000)) {
+        _SECONDARY_STATE.launchedBatch = latest.batch_name;
+      }
+    } catch (_e) { /* no history */ }
+  }
   if (!_SECONDARY_STATE.launchedBatch) return;
   _secondaryStopLaunchPoll();
   await _secondaryRefreshLaunchLog();
