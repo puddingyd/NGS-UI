@@ -594,6 +594,40 @@ def test_close_refuses_while_the_batch_runs(monkeypatch, tmp_path):
         subprocess.run(["tmux", "kill-server"], capture_output=True)
 
 
+@pytest.mark.skipif(not __import__("shutil").which("tmux"), reason="tmux not installed")
+def test_relaunch_does_not_read_the_previous_run_as_finished(monkeypatch, tmp_path):
+    _launch_env(monkeypatch, tmp_path, "echo started\nsleep 30\n")
+    job = tmp_path / "jobs" / "B1"
+    job.mkdir(parents=True)
+    (job / "tmux.log").write_text("[NGS2] B1：old\n[NGS2] FAILED: Nextflow; exit status 1\n")
+    (job / "screen.txt").write_text("[NGS2] FAILED: Nextflow; exit status 1\n")
+    try:
+        secondary.launch("B1", "WES")
+        log = _wait_for(lambda: "started" in (r := secondary.launch_log("B1"))["screen"] and r)
+        assert log["finished"] is None and log["session_open"] is True
+        assert "FAILED" in (job / "tmux.log.prev").read_text()
+        # Even if an old end line is still in the log, only this run's lines count.
+        with (job / "tmux.log").open("w") as f:
+            f.write("[NGS2] FAILED: old\n[NGS2] B1：由 NGS-UI 網頁啟動\nstarted\n")
+        monkeypatch.setattr(secondary, "_capture_screen", lambda session, job_dir: "")
+        assert secondary.launch_log("B1")["finished"] is None
+    finally:
+        subprocess.run(["tmux", "kill-server"], capture_output=True)
+
+
+def test_static_files_are_revalidated(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app import main
+    app = FastAPI()
+    app.mount("/", main._RevalidatedStatic(directory=str(main.FRONTEND_DIR), html=True))
+    client = TestClient(app)
+    resp = client.get("/app.js")
+    assert resp.status_code == 200 and resp.headers["cache-control"] == "no-cache"
+    again = client.get("/app.js", headers={"If-None-Match": resp.headers["etag"]})
+    assert again.status_code == 304
+
+
 def test_close_endpoint_returns_the_reason(monkeypatch):
     from fastapi import HTTPException
     from app.routers import secondary as router

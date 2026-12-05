@@ -210,5 +210,19 @@ def _omim_capture_old_url(rest: str = ""):
     return RedirectResponse(f"/omim/{rest}", status_code=301)
 
 
+class _RevalidatedStatic(StaticFiles):
+    """Pages, scripts and styles: the browser asks again on every load.
+
+    Without a Cache-Control header browsers may keep using an old app.js for
+    hours after an update (heuristic caching, even on a normal reload).  With
+    no-cache they revalidate with the ETag and get 304 when nothing changed.
+    """
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers.setdefault("Cache-Control", "no-cache")
+        return response
+
+
 if FRONTEND_DIR.exists():
-    app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
+    app.mount("/", _RevalidatedStatic(directory=str(FRONTEND_DIR), html=True), name="frontend")

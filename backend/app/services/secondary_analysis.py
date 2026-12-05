@@ -659,6 +659,13 @@ def launch(batch_name: str, seq_type: str, *, user: str = "") -> dict:
 
     job_dir = SECONDARY_JOBS_DIR / batch
     job_dir.mkdir(parents=True, exist_ok=True)
+    # A batch started again under the same name: the old output must not be
+    # read as this run's (an old FAILED line would stop the page refreshing).
+    for name in ("tmux.log", SCREEN_FILE):
+        try:
+            os.replace(job_dir / name, job_dir / f"{name}.prev")
+        except FileNotFoundError:
+            pass
     # Paths as DGX sees them (the job directory is on the shared datalake).
     remote = (lambda p: host_paths.canonical(p)) if via_ssh else str
     guard = job_dir / "guard.py"
@@ -854,7 +861,10 @@ def launch_log(batch_name: str) -> dict:
     screen = _trim_screen(screen)
     finished = None
     plain_screen = _ANSI_RE.sub("", screen)
-    for line in reversed((text + "\n" + plain_screen).splitlines()):
+    # Only this run's lines: tmux.log of an older launch kept its own end line.
+    start = text.rfind(f"[NGS2] {batch}：")
+    current = text[start:] if start >= 0 else text
+    for line in reversed((current + "\n" + plain_screen).splitlines()):
         if line.startswith("[NGS2] DONE"):
             finished = "done"; break
         if line.startswith("[NGS2] FAILED") or line.startswith("[NGS2] 未啟動"):
