@@ -13669,10 +13669,17 @@ async function _secondaryRefreshLaunchLog() {
   }
   if (_SECONDARY_STATE.launchedBatch !== batch) return;   // switched batches meanwhile
   panel.hidden = false;
-  const state = info.finished === "done" ? "已完成"
+  const closed = !!info.closed_at || info.session_open === false;
+  const state = (info.finished === "done" ? "已完成"
     : info.finished === "failed" ? "失敗"
-    : info.session_open === false ? "tmux 已關閉"
-    : "執行中";
+    : closed ? "tmux 已關閉"
+    : "執行中") + (info.finished && closed ? "（tmux 已關閉）" : "");
+  _SECONDARY_STATE.launchRunning = !info.finished && !closed;
+  const closeBtn = document.getElementById("secondary-launch-close");
+  if (closeBtn) {
+    closeBtn.hidden = !info.finished || closed;
+    closeBtn.disabled = false;
+  }
   if (meta) {
     const host = String(info.host || "DGX").toUpperCase();
     const via = info.via === "ssh" ? `（由 ${String(info.launched_from || "").toUpperCase()} 經 SSH 啟動）` : "";
@@ -13688,7 +13695,32 @@ async function _secondaryRefreshLaunchLog() {
     else logEl.textContent = info.log || "（尚無輸出）";
     if (atBottom) logEl.scrollTop = logEl.scrollHeight;
   }
-  if (info.finished || info.session_open === false) _secondaryStopLaunchPoll();
+  if (!_SECONDARY_STATE.launchRunning) _secondaryStopLaunchPoll();
+}
+
+// 「完成 (結束 tmux)」: close the pane of a finished batch (here, or on DGX over SSH).
+async function _secondaryCloseLaunch() {
+  const batch = _SECONDARY_STATE.launchedBatch;
+  if (!batch) return;
+  if (!confirm(`結束 ${batch} 的 tmux 視窗？（批次已結束；畫面會保留最後的內容）`)) return;
+  const btn = document.getElementById("secondary-launch-close");
+  if (btn) btn.disabled = true;
+  try {
+    const resp = await fetch(`${API_BASE}/secondary/launches/${encodeURIComponent(batch)}/close`, {
+      method: "POST",
+      cache: "no-store",
+      credentials: "same-origin",
+      headers: { "Accept": "application/json" },
+    });
+    if (resp.status === 401) { showLoginModal(); throw new Error("請先登入"); }
+    if (!resp.ok) {
+      const err = await _apiError(resp, "/secondary/launches/close");
+      throw new Error(err.detail || err.message);
+    }
+  } catch (e) {
+    alert("結束 tmux 失敗：" + (e?.message || e));
+  }
+  await _secondaryRefreshLaunchLog();
 }
 
 // Terminal colours (SGR codes from tmux capture-pane -e) → escaped HTML spans.
@@ -13767,8 +13799,7 @@ async function _secondaryResumeLaunchLog() {
   if (!_SECONDARY_STATE.launchedBatch) return;
   _secondaryStopLaunchPoll();
   await _secondaryRefreshLaunchLog();
-  const meta = document.getElementById("secondary-launch-meta");
-  if (meta && /· 執行中 ·/.test(meta.textContent)) _secondaryStartLaunchPoll();
+  if (_SECONDARY_STATE.launchRunning) _secondaryStartLaunchPoll();
 }
 
 function _secondaryStartLaunchPoll() {
@@ -13902,6 +13933,7 @@ function setupSecondaryButton() {
   document.getElementById("secondary-copy-command")?.addEventListener("click", _secondaryCopyCommand);
   document.getElementById("secondary-launch-btn")?.addEventListener("click", _secondaryLaunch);
   document.getElementById("secondary-launch-refresh")?.addEventListener("click", _secondaryResumeLaunchLog);
+  document.getElementById("secondary-launch-close")?.addEventListener("click", _secondaryCloseLaunch);
   document.getElementById("secondary-copy-clean-command")?.addEventListener("click", _secondaryCopyCleanupCommand);
 }
 

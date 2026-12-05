@@ -525,6 +525,8 @@ _LOG_TAIL_BYTES = 64 * 1024
 PANE_WIDTH = 160
 PANE_HEIGHT = 100
 SCREEN_FILE = "screen.txt"
+HISTORY_LINES = 5000
+END_MARKER = "[NGS2] 結束"
 _SGR_KEEP_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 
@@ -686,10 +688,18 @@ def launch(batch_name: str, seq_type: str, *, user: str = "") -> dict:
         "    sleep 5\n"
         "  done ) </dev/null >/dev/null 2>&1 &\n")
     where = f"由 {_host() or '?'} 的 NGS-UI 網頁經 SSH 啟動" if via_ssh else "由 NGS-UI 網頁啟動"
+    # The batch writes straight to the pane: a pipe (tee) would make Nextflow
+    # drop its colours and progress redraw.  tmux.log gets the start line, the
+    # pane history once the batch ends, and the end marker.
+    log_q = shlex.quote(log)
+    history = (f"tmux capture-pane -p -J -S -{HISTORY_LINES} -t {target} >> {log_q} 2>/dev/null\n")
     starter.write_text(
         "#!/bin/bash\n" + env_lines + snapshot
-        + f"echo \"[NGS2] {batch}：{where}（{user or '?'}，$(date '+%F %T')）\" | tee -a {shlex.quote(log)}\n"
-        + f"{guarded_run} 2>&1 | tee -a {shlex.quote(log)}\n"
+        + f"echo \"[NGS2] {batch}：{where}（{user or '?'}，$(date '+%F %T')）\" | tee -a {log_q}\n"
+        + f"{guarded_run}\n"
+        + "status=$?\n"
+        + history
+        + f"echo \"{END_MARKER}（exit $status，$(date '+%F %T')）\" >> {log_q}\n"
         + "exec bash -i\n", encoding="utf-8")
     info = {
         "batch_name": batch, "seq_type": seq, "session": session,
@@ -720,12 +730,13 @@ def _session_exists_message(session: str) -> str:
             f"（在 DGX 終端機 tmux attach -t {session} 查看，輸入 exit 關閉後再啟動）。")
 
 
-def _ssh_run(session: str, command: str, env: dict, *, stdin: str = "") -> None:
-    """One SSH call to DGX: stop if the session exists, else *command*."""
+def _ssh_run(session: str, command: str, env: dict, *, stdin: str = "",
+             session_conflict: bool = True) -> None:
+    """One SSH call to DGX: stop if the session exists (session_conflict), else *command*."""
     exports = "".join(f"export PATH={shlex.quote(v)}; " for k, v in env.items() if k == "PATH")
-    script = (exports
-              + "tmux has-session -t " + shlex.quote(f"={session}") + f" 2>/dev/null && exit {_SSH_CONFLICT}; "
-              + command)
+    check = ("tmux has-session -t " + shlex.quote(f"={session}") + f" 2>/dev/null && exit {_SSH_CONFLICT}; "
+             if session_conflict else "")
+    script = exports + check + command
     try:
         result = _ssh("bash -c " + shlex.quote(script), stdin=stdin)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -751,6 +762,53 @@ def _ssh_check(session: str) -> None:
              shlex.join(["python3", "-", "running-owner", str(SECONDARY_DGX_WORK_ROOT)]),
              _remote_env(),
              stdin=Path(nextflow_work.__file__).read_text(encoding="utf-8"))
+
+
+def _batch_running_text(owner: str, batch: str) -> bool:
+    """Whether the one-batch lock text (running_owner) names *batch*."""
+    return (owner or "").startswith(f"{batch}（")
+
+
+def close_launch(batch_name: str, *, user: str = "") -> dict:
+    """End the tmux session of a finished web-started batch (here or on DGX).
+
+    Refused while the batch has not finished or still holds the one-batch
+    lock: closing the pane would stop Nextflow.
+    """
+    batch = _validate_sample_id((batch_name or "").strip())
+    info = launch_log(batch)
+    session = info.get("session") or _session(batch)
+    if info.get("closed_at"):
+        return {**info, "closed": True, "already": True}
+    if not info.get("finished"):
+        raise LaunchConflict(f"{batch} 尚未結束，不能關閉 tmux（關閉會中斷 Nextflow）。")
+    if info.get("via") == "ssh" and not info.get("this_host"):
+        if not SECONDARY_SSH:
+            raise ValueError(f"這批在 {info.get('host') or 'DGX'} 執行，這台沒有設定 NGS_UI_SECONDARY_SSH。")
+        guard_check = (
+            "out=$(" + shlex.join(["python3", "-", "running-owner", str(SECONDARY_DGX_WORK_ROOT)]) + "); "
+            + "case \"$out\" in " + shlex.quote(f"{batch}（") + "*) printf '%s\\n' \"$out\"; "
+            + f"exit {_RUNNING_CONFLICT};; esac; ")
+        _ssh_run(session,
+                 guard_check + "tmux kill-session -t " + shlex.quote(f"={session}") + " 2>/dev/null; exit 0",
+                 _remote_env(), stdin=Path(nextflow_work.__file__).read_text(encoding="utf-8"),
+                 session_conflict=False)
+    elif info.get("this_host"):
+        owner = nextflow_work.running_owner(SECONDARY_DGX_WORK_ROOT)
+        if _batch_running_text(owner, batch):
+            raise LaunchConflict(f"已有二級批次執行中：{owner}；不能關閉 tmux。")
+        subprocess.run(["tmux", "kill-session", "-t", f"={session}"],
+                       capture_output=True, text=True, timeout=30)
+    else:
+        raise ValueError(f"這批在 {info.get('host') or '另一台'} 執行，請在那台的網頁按「完成」。")
+    job_dir = SECONDARY_JOBS_DIR / batch
+    record = {k: v for k, v in info.items()
+              if k not in {"this_host", "session_open", "finished", "log", "screen"}}
+    record.update(closed_at=_now(), closed_by=user, closed_from=_host())
+    tmp = job_dir / ".launch.json.tmp"
+    tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, job_dir / "launch.json")
+    return {**info, **record, "session_open": False, "closed": True}
 
 
 def _host() -> str:
@@ -785,6 +843,8 @@ def launch_log(batch_name: str) -> dict:
     here = info.get("host") == _host()
     session = info.get("session") or _session(batch)
     alive = _tmux_alive(session) if here else None
+    if info.get("closed_at"):
+        alive = False
     screen = _capture_screen(session, job_dir) if alive else None
     if screen is None:
         try:

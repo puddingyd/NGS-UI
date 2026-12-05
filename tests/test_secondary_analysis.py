@@ -353,14 +353,17 @@ def test_launch_status_needs_the_dgx_work_root(monkeypatch, tmp_path):
 def test_launch_runs_the_batch_in_tmux_and_shows_its_log(monkeypatch, tmp_path):
     work = _launch_env(monkeypatch, tmp_path,
                        "set -euo pipefail\necho running-batch\ntput cols\n"
+                       "[ -t 1 ] && echo stdout-is-terminal\n"
                        "printf '\\033[32mgreen-part\\033[0m\\n'\necho '[NGS2] DONE: test'\n")
     assert secondary.launch_status()["can_launch"] is True
     try:
         info = secondary.launch("B1", "wes", user="tester")
         assert info["session"] == "ngs2_B1" and info["seq_type"] == "WES"
-        log = _wait_for(lambda: (r := secondary.launch_log("B1"))["finished"] and r)
+        log = _wait_for(lambda: secondary.END_MARKER in (r := secondary.launch_log("B1"))["log"] and r)
         assert log["finished"] == "done"
         assert "running-batch" in log["log"] and "由 NGS-UI 網頁啟動（tester" in log["log"]
+        # Not piped: Nextflow sees a terminal and keeps its colours/redraw.
+        assert "stdout-is-terminal" in log["log"] and "exit 0" in log["log"]
         # The pane stays open (exec bash -i) like the copy-and-paste command.
         assert log["session_open"] is True
         # Wide pane (Nextflow shows full process names), colours kept.
@@ -374,6 +377,13 @@ def test_launch_runs_the_batch_in_tmux_and_shows_its_log(monkeypatch, tmp_path):
             secondary.launch("B1", "WES")
         # The one-batch guard was released when the runner finished.
         assert secondary.nextflow_work.running_owner(work) is None
+        # 「完成 (結束 tmux)」 closes the pane.
+        closed = secondary.close_launch("B1", user="tester")
+        assert closed["closed"] and closed["closed_by"] == "tester"
+        assert not secondary._tmux_alive("ngs2_B1")
+        after = secondary.launch_log("B1")
+        assert after["session_open"] is False and after["closed_at"] and after["finished"] == "done"
+        assert secondary.close_launch("B1")["already"] is True
     finally:
         subprocess.run(["tmux", "kill-server"], capture_output=True)
 
@@ -533,6 +543,12 @@ def test_launch_over_ssh_runs_the_batch_on_the_other_host(monkeypatch, tmp_path)
         with pytest.raises(secondary.LaunchConflict, match="已存在"):
             secondary.launch("B1", "WGS")
         assert (tmp_path / "jobs" / "B1" / "run.sh").stat().st_mtime_ns == before
+        # 「完成 (結束 tmux)」 from this host closes the session on the other one.
+        closed = secondary.close_launch("B1", user="tester")
+        assert closed["closed"] and closed["closed_from"] == "dgm"
+        assert not secondary._tmux_alive("ngs2_B1")
+        assert "kill-session" in calls.read_text().splitlines()[-1]
+        assert secondary.launch_log("B1")["session_open"] is False
     finally:
         subprocess.run(["tmux", "kill-server"], capture_output=True)
 
@@ -556,3 +572,36 @@ def test_launch_over_ssh_reports_a_connection_failure(monkeypatch, tmp_path):
     fake.write_text("#!/bin/bash\necho 'Host key verification failed.' >&2\nexit 255\n")
     with pytest.raises(RuntimeError, match="Host key verification failed"):
         secondary.launch("B1", "WES")
+
+
+@pytest.mark.skipif(not __import__("shutil").which("tmux"), reason="tmux not installed")
+def test_close_refuses_while_the_batch_runs(monkeypatch, tmp_path):
+    _launch_env(monkeypatch, tmp_path, "echo started\nsleep 30\n")
+    try:
+        secondary.launch("B1", "WES")
+        _wait_for(lambda: secondary.nextflow_work.running_owner(tmp_path / "work"))
+        with pytest.raises(secondary.LaunchConflict, match="尚未結束"):
+            secondary.close_launch("B1")
+        assert secondary._tmux_alive("ngs2_B1")
+        # Even with a DONE line on screen, the one-batch lock still names it.
+        job = tmp_path / "jobs" / "B1"
+        (job / "tmux.log").write_text("[NGS2] DONE: fake\n")
+        monkeypatch.setattr(secondary, "_capture_screen", lambda session, job_dir: "")
+        with pytest.raises(secondary.LaunchConflict, match="執行中"):
+            secondary.close_launch("B1")
+        assert secondary._tmux_alive("ngs2_B1")
+    finally:
+        subprocess.run(["tmux", "kill-server"], capture_output=True)
+
+
+def test_close_endpoint_returns_the_reason(monkeypatch):
+    from fastapi import HTTPException
+    from app.routers import secondary as router
+
+    def refuse(batch, user=""):
+        raise router.secondary_analysis.LaunchConflict("B1 尚未結束")
+
+    monkeypatch.setattr(router.secondary_analysis, "close_launch", refuse)
+    with pytest.raises(HTTPException) as info:
+        router.post_close_launch("B1", user={"username": "u"})
+    assert info.value.status_code == 409 and "尚未結束" in info.value.detail

@@ -4190,7 +4190,8 @@ a.disease-needs-description-star:hover { background: #fff8c5; text-decoration: u
   color: #8c959f;
   cursor: not-allowed;
 }
-.secondary-card { max-width: 920px !important; }
+/* Wide enough for the 160-column tmux screen at the command-box font size. */
+.secondary-card { max-width: 1120px !important; }
 .secondary-form { gap: 12px; }
 .secondary-grid {
   display: flex;
@@ -4224,6 +4225,8 @@ a.disease-needs-description-star:hover { background: #fff8c5; text-decoration: u
 .secondary-command {
   max-height: 360px;
   white-space: pre-wrap;
+  font-size: 10.5px;
+  line-height: 1.35;
 }
 .secondary-launch-note {
   margin: 0 0 8px;
@@ -4236,11 +4239,14 @@ a.disease-needs-description-star:hover { background: #fff8c5; text-decoration: u
   max-height: 300px;
 }
 /* .btn sets display:inline-flex, which would override the hidden attribute. */
-#secondary-launch-btn[hidden] { display: none; }
+#secondary-launch-btn[hidden],
+#secondary-launch-close[hidden] { display: none; }
 /* The tmux screen: grow to fit the whole Nextflow progress list, no wrapping
    (a wide pane keeps full process names; scroll sideways if needed). */
 .secondary-launch-panel .secondary-command.secondary-launch-screen {
-  max-height: 80vh;
+  /* As tall as the modal allows (90vh) minus its padding and this panel's
+     header, so the whole black screen fits in the window. */
+  max-height: calc(90vh - 96px);
   white-space: pre;
   overflow: auto;
 }

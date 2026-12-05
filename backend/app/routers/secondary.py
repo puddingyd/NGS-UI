@@ -127,6 +127,23 @@ def get_launches():
     return {"items": secondary_analysis.recent_launches()}
 
 
+@router.post("/launches/{batch_name}/close")
+def post_close_launch(batch_name: str, user=Depends(current_user)):
+    """End the tmux session of a finished batch (「完成 (結束 tmux)」)."""
+    try:
+        return secondary_analysis.close_launch(batch_name, user=_username(user))
+    except secondary_analysis.LaunchConflict as e:
+        code, detail = 409, str(e)
+    except FileNotFoundError as e:
+        code, detail = 404, str(e)
+    except ValueError as e:
+        code, detail = 400, str(e)
+    except (OSError, RuntimeError) as e:
+        code, detail = 500, f"關閉 tmux 失敗：{e}"
+    log.warning("secondary close %s refused (%s): %s", batch_name, code, detail)
+    raise HTTPException(code, detail)
+
+
 @router.get("/launches/{batch_name}/log")
 def get_launch_log(batch_name: str):
     try:
