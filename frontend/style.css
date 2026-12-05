@@ -4191,8 +4191,7 @@ a.disease-needs-description-star:hover { background: #fff8c5; text-decoration: u
   color: #8c959f;
   cursor: not-allowed;
 }
-/* Wide enough for the 160-column tmux screen at the command-box font size. */
-.secondary-card { max-width: 1120px !important; }
+.secondary-card { max-width: 920px !important; }
 .secondary-form { gap: 12px; }
 .secondary-grid {
   display: flex;
