@@ -658,7 +658,7 @@ DGX 沒有網路：GeneBe 只查本機、EMR／GC 紀錄停用；LitVar2、ClinV
 - DGX 的二級（Parabricks）與三級（Pangolin）都用 GPU，同時跑前先確認 GPU lock（`/raid/DGM/gpu_locks`）。
 - 第一次在 DGX 跑三級前，先用同一例比對兩台結果（步驟 G-4）。
 
-**之後再做**：~~在 DGX 網頁直接啟動二級~~（v10.105 完成，見 G-6）、同一個案編輯的版本衝突提示。
+**之後再做**：~~在 DGX 網頁直接啟動二級~~（v10.105 完成，見 G-6；DGM 經 SSH 啟動見 G-7）、同一個案編輯的版本衝突提示。
 
 **步驟 G：兩台同時服務（使用者執行）**
 
@@ -819,7 +819,81 @@ sudo systemctl show ngs-ui -p Environment -p EnvironmentFiles | head -3
 NGS_UI_HOST=dgx PYTHONPATH=backend /datalake_Intermediate/pipeline/NGS_UI/venv/bin/python -c "from app.services import secondary_analysis as s; r=s.launch_status(); print('can_launch', r['can_launch'], r['reason'])"
 ```
 
-G-6c 測試：在 DGX 網頁（`http://10.11.33.75:8765`）的「二級分析」選一個小的 WES 樣本（可用 reanalysis 改名，例如 `-dgxtest`），建立 sample sheet → 按「在這台啟動」。看「執行狀態」是否出現 `由 NGS-UI 網頁啟動` 與 Nextflow 輸出；在 DGX 終端機 `tmux ls` 應看到 `ngs2_{批次}`。跑完確認輸出在 `/datalake_Intermediate/pipeline/nextflow_output/{批次}/`，之後 `tmux kill-session -t ngs2_{批次}` 關掉視窗。
+G-6c 測試：在 DGX 網頁（`http://10.11.33.75:8765`）的「二級分析」選一個小的 WES 樣本（可用 reanalysis 改名，例如 `-dgxtest`），建立 sample sheet → 按「在這台啟動」。看「執行狀態」是否出現 `由 NGS-UI 網頁啟動` 與 Nextflow 輸出；在 DGX 終端機 `tmux ls` 應看到 `ngs2_{批次}`。跑完確認輸出在 `/datalake_Intermediate/pipeline/nextflow_output/{批次}/`，之後按網頁的「完成 (結束 tmux)」關掉視窗（v10.106 起；在終端機 `tmux kill-session -t ngs2_{批次}` 也可以）。
+
+**G-7 DGM 經 SSH 在 DGX 啟動二級（v10.106，2026-12-05）**：DGM 網頁也能直接啟動二級。DGM 的 ngs-ui 服務以 0-5 建立的金鑰 `~/.ssh/ngs_ui_dgx_ed25519` SSH 到 DGX（`n102968@10.11.33.75`），在 DGX 開 tmux session `ngs2_{批次}`。執行內容與 DGX 網頁按「在這台啟動」相同：同一個 runner、同一把「一次一批」鎖，WES 一樣接著做 QC。
+
+- **按鈕與狀態**：DGM 的按鈕顯示「在 DGX 啟動」，確認視窗與「執行狀態」會註明由 DGM 經 SSH 啟動。
+- **檔案**：放在共用的 `data/jobs/secondary/{批次}/`，所以兩台網頁都看得到同一批的狀態。
+- **執行畫面**：DGX 的 tmux 每 5 秒把畫面存成 `screen.txt`，DGM 讀這個檔顯示。
+- **啟動前的檢查**：DGM 先 SSH 一次確認 DGX 上沒有同名 session、也沒有其他批次在跑，才寫入任何檔案，所以不會改到正在跑的那一批。
+- **環境設定**：tmux 只從 DGX 的 `hosts/dgx.env` 取 PATH、LANG、JAVA_BIN，其他設定（含秘密）不讀。
+- **連線方式**：SSH 一律 `BatchMode`（不問密碼、不問 host key），連不上時網頁顯示 SSH 的原始錯誤訊息。
+- **關閉方式**：
+  - 有沒有設定，看 `NGS_UI_SECONDARY_SSH`。沒設定時 DGM 維持只顯示複製指令。
+  - `NGS_UI_SECONDARY_LAUNCH=0` 同時關閉本機與 SSH 啟動。
+
+同日另修：
+
+- **顏色**：原本輸出經 `tee`，Nextflow 不是在終端機中執行，所以沒有顏色、也不會原地更新進度。改成直接輸出到 tmux 視窗。`tmux.log` 只記開始一行，結束時把整個視窗的輸出（最多 5,000 行）與「[NGS2] 結束（exit N，時間）」附加上去。
+- **執行狀態的自動更新**：原本經 SSH 啟動時不會自動更新，已修正。
+- **二級視窗**：加寬到 1120px，執行畫面最高到視窗高度，字略小，可容下 160 欄。
+- **「完成 (結束 tmux)」按鈕**：該批已結束（DONE／FAILED／未啟動）且 tmux 還開著時顯示，兩台都有。
+  - 在 DGX 按：直接關閉 tmux。
+  - 在 DGM 按：對經 SSH 啟動的批次，SSH 到 DGX 確認一次一批的鎖已不是這批後才關。
+  - 在另一台本機啟動的批次，要回到那台的網頁按。
+  - 關閉後 `launch.json` 記錄 `closed_at`、`closed_by`。
+
+G-7a 兩台更新程式並重啟（DGM 先）：
+
+DGM：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI && git pull && sudo systemctl restart ngs-ui ngs-ui-worker
+```
+
+DGX：
+
+```bash
+sudo systemctl restart ngs-ui ngs-ui-worker
+```
+
+G-7b DGM 確認服務帳號能用金鑰免密碼登入 DGX（0-5 已做過，這裡只是再確認；應印出 tmux 與 python3 版本，不會問密碼）：
+
+```bash
+ssh -i ~/.ssh/ngs_ui_dgx_ed25519 -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10 n102968@10.11.33.75 'tmux -V; python3 -V'
+```
+
+G-7c DGM 在 host 檔加上 SSH 目標（已有這行則不重複加），再重啟 ngs-ui：
+
+```bash
+F=/datalake_Intermediate/pipeline/NGS_UI/hosts/dgm.env
+grep -q '^NGS_UI_SECONDARY_SSH=' "$F" || echo 'NGS_UI_SECONDARY_SSH=n102968@10.11.33.75' >> "$F"
+grep '^NGS_UI_SECONDARY_SSH' "$F"
+sudo systemctl restart ngs-ui
+```
+
+G-7d DGM 確認服務會用 SSH 啟動。應印出 `can_launch True ssh dgx`；若是 False，第二欄是原因，例如找不到金鑰或沒有 ssh 指令：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI
+NGS_UI_SECONDARY_SSH=n102968@10.11.33.75 PYTHONPATH=backend /home/n102968/NGS_UI/NGS-UI/.venv/bin/python -c "from app.services import secondary_analysis as s; r=s.launch_status(); print('can_launch', r['can_launch'], r.get('via') or r['reason'], r.get('target',''))"
+```
+
+G-7e 測試：在 DGM 網頁（`http://192.168.84.91:8765`）的「二級分析」選一個小的 WES 樣本，建立 sample sheet，按「在 DGX 啟動」。確認以下幾點：
+
+- 「執行狀態」註明由 DGM 經 SSH 啟動。
+- 畫面每 5 秒自動更新，有顏色。
+- DGX 終端機 `tmux ls` 看得到 `ngs2_{批次}`。
+- 跑完後按「完成 (結束 tmux)」，DGX 上的 session 會關掉。
+
+同一批在 DGX 網頁重新整理後也看得到同樣的狀態。
+
+結果（2026-12-05）：
+
+- DGM 經 SSH 啟動成功。
+- 使用者回報三個問題：沒有顏色、執行狀態不會自動更新、畫面太小。上面的同日修正已處理。
+- 顏色與「完成」按鈕待下一批確認。
 
 ## 1. 現況盤點（從 repo 與說明文件找到的路徑）
 
