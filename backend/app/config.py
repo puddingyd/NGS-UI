@@ -376,6 +376,16 @@ SECONDARY_DGX_ENV_SCRIPT = os.environ.get(
 # host).  auto: only where the DGX work root, the environment script and
 # tmux exist (DGX); 0 never; 1 always (still needs tmux).
 SECONDARY_LAUNCH = (os.environ.get("NGS_UI_SECONDARY_LAUNCH") or "auto").strip().lower()
+# Hosts that cannot run the batch themselves (DGM) start it on DGX over SSH:
+# user@host (empty = off), the key, the label shown on the page, and the
+# remote host's env file (only PATH, LANG and JAVA_BIN are read from it).
+SECONDARY_SSH = (os.environ.get("NGS_UI_SECONDARY_SSH") or "").strip()
+SECONDARY_SSH_KEY = Path(os.path.expanduser(
+    os.environ.get("NGS_UI_SECONDARY_SSH_KEY") or "~/.ssh/ngs_ui_dgx_ed25519"))
+SECONDARY_SSH_HOST = (os.environ.get("NGS_UI_SECONDARY_SSH_HOST") or "dgx").strip() or "dgx"
+SECONDARY_SSH_ENV_FILE = Path(
+    os.environ.get("NGS_UI_SECONDARY_SSH_ENV_FILE")
+    or str(NGS_UI_HOME / "hosts" / f"{SECONDARY_SSH_HOST}.env"))
 # Web-launched batches: launch.json, the runner, the guard and tmux.log.
 SECONDARY_JOBS_DIR = DATA_ROOT / "jobs" / "secondary"
 # Cached WES/WGS FASTQ discovery results. Production refreshes this

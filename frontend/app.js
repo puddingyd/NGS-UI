@@ -13594,7 +13594,12 @@ function _secondaryRenderResult(result) {
   if (attach) attach.textContent = `tmux attach -t ${result.tmux_session || ""}`;
 }
 
-// DGX: start the prepared batch in tmux on this host and show its output.
+// DGX: start the prepared batch in tmux on this host (DGM: on DGX over SSH)
+// and show its output.
+function _secondaryLaunchLabel(result) {
+  return result?.via === "ssh" ? `在 ${String(result.target || "DGX").toUpperCase()} 啟動` : "在這台啟動";
+}
+
 function _secondaryRenderLaunchButton(result) {
   const btn = document.getElementById("secondary-launch-btn");
   const note = document.getElementById("secondary-launch-note");
@@ -13602,7 +13607,10 @@ function _secondaryRenderLaunchButton(result) {
   if (btn) {
     btn.hidden = !result?.can_launch;
     btn.disabled = false;
-    btn.textContent = "在這台啟動";
+    btn.textContent = _secondaryLaunchLabel(result);
+    btn.title = result?.via === "ssh"
+      ? `經 SSH 在 ${String(result.target || "DGX").toUpperCase()} 的 tmux 執行這一批（與複製指令到該台終端機貼上相同）`
+      : "在這台主機的 tmux 直接執行這一批（與複製指令到終端機貼上相同）";
   }
   if (note) {
     note.hidden = !result || !!result.can_launch;
@@ -13618,7 +13626,8 @@ function _secondaryRenderLaunchButton(result) {
 async function _secondaryLaunch() {
   const result = _SECONDARY_STATE.lastResult;
   if (!result?.batch_name) return;
-  if (!confirm(`在這台主機啟動二級分析 ${result.batch_name}（${result.seq_type}）？`)) return;
+  const where = result.via === "ssh" ? String(result.target || "DGX").toUpperCase() : "這台主機";
+  if (!confirm(`在${where}啟動二級分析 ${result.batch_name}（${result.seq_type}）？`)) return;
   const btn = document.getElementById("secondary-launch-btn");
   if (btn) { btn.disabled = true; btn.textContent = "啟動中…"; }
   try {
@@ -13640,7 +13649,7 @@ async function _secondaryLaunch() {
     _secondaryStartLaunchPoll();
   } catch (e) {
     alert("啟動失敗：" + (e?.message || e));
-    if (btn) { btn.disabled = false; btn.textContent = "在這台啟動"; }
+    if (btn) { btn.disabled = false; btn.textContent = _secondaryLaunchLabel(result); }
   }
 }
 
@@ -13665,7 +13674,9 @@ async function _secondaryRefreshLaunchLog() {
     : info.session_open === false ? "tmux 已關閉"
     : "執行中";
   if (meta) {
-    meta.textContent = `${batch} · ${state} · tmux session ${info.session}（DGX 終端機：tmux attach -t ${info.session}）`;
+    const host = String(info.host || "DGX").toUpperCase();
+    const via = info.via === "ssh" ? `（由 ${String(info.launched_from || "").toUpperCase()} 經 SSH 啟動）` : "";
+    meta.textContent = `${batch} · ${state}${via} · tmux session ${info.session}（${host} 終端機：tmux attach -t ${info.session}）`;
   }
   if (logEl) {
     const atBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 4;

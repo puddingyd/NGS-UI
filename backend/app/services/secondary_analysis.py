@@ -11,7 +11,7 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import nextflow_work
+from . import host_paths, nextflow_work
 
 from ..config import (
     SECONDARY_DGX_ENV_SCRIPT,
@@ -26,6 +26,10 @@ from ..config import (
     SECONDARY_LAUNCH,
     SECONDARY_OUTPUT_ROOT,
     SECONDARY_SAMPLESHEET_STAGING_ROOT,
+    SECONDARY_SSH,
+    SECONDARY_SSH_ENV_FILE,
+    SECONDARY_SSH_HOST,
+    SECONDARY_SSH_KEY,
     SECONDARY_WES_FASTQ_ROOTS,
     SECONDARY_WGS_FASTQ_ROOTS,
 )
@@ -528,24 +532,44 @@ def _session(batch_name: str) -> str:
     return f"ngs2_{batch_name}"
 
 
-def launch_status() -> dict:
-    """Whether this host's web page can start a batch itself (tmux here).
-
-    auto: only where the DGX work root, its environment script and tmux all
-    exist, i.e. on DGX.  Other hosts keep the copy-and-paste command.
-    """
-    mode = SECONDARY_LAUNCH
-    if mode in {"0", "false", "no", "off"}:
-        return {"can_launch": False, "reason": "這台設定為不從網頁啟動二級（NGS_UI_SECONDARY_LAUNCH=0）。"}
+def _local_launch_status() -> dict:
+    """Whether the batch can run in tmux on this host (DGX)."""
     if not shutil.which("tmux"):
         return {"can_launch": False, "reason": "這台沒有 tmux。"}
-    if mode not in {"1", "true", "yes", "on"}:
+    if SECONDARY_LAUNCH not in {"1", "true", "yes", "on"}:
         if not SECONDARY_DGX_WORK_ROOT.is_dir():
             return {"can_launch": False,
                     "reason": f"這台看不到二級工作目錄 {SECONDARY_DGX_WORK_ROOT}，請複製指令到 DGX 執行。"}
         if not Path(SECONDARY_DGX_ENV_SCRIPT).is_file():
             return {"can_launch": False, "reason": f"這台沒有二級環境檔 {SECONDARY_DGX_ENV_SCRIPT}。"}
     return {"can_launch": True, "reason": ""}
+
+
+def _ssh_launch_status() -> dict | None:
+    """Start on DGX over SSH (DGM); None when NGS_UI_SECONDARY_SSH is unset."""
+    if not SECONDARY_SSH:
+        return None
+    if not shutil.which("ssh"):
+        return {"can_launch": False, "reason": "這台沒有 ssh 指令。"}
+    if not SECONDARY_SSH_KEY.is_file():
+        return {"can_launch": False, "reason": f"找不到 SSH 金鑰 {SECONDARY_SSH_KEY}。"}
+    return {"can_launch": True, "reason": "", "via": "ssh", "target": SECONDARY_SSH_HOST}
+
+
+def launch_status() -> dict:
+    """Whether this host's web page can start a batch.
+
+    Here (tmux on this host): auto only where the DGX work root, its
+    environment script and tmux all exist, i.e. on DGX.  Otherwise, when
+    NGS_UI_SECONDARY_SSH is set (DGM), on DGX over SSH.  Else the page keeps
+    the copy-and-paste command.
+    """
+    if SECONDARY_LAUNCH in {"0", "false", "no", "off"}:
+        return {"can_launch": False, "reason": "這台設定為不從網頁啟動二級（NGS_UI_SECONDARY_LAUNCH=0）。"}
+    local = _local_launch_status()
+    if local["can_launch"]:
+        return {**local, "via": "local", "target": _host()}
+    return _ssh_launch_status() or local
 
 
 def _tmux_alive(session: str) -> bool:
@@ -561,77 +585,172 @@ class LaunchConflict(RuntimeError):
     """Another batch is running, or this batch's tmux session exists."""
 
 
+# Only these keys of the remote host's env file reach the batch: the file
+# also holds secrets.
+_SSH_ENV_KEYS = ("PATH", "LANG", "JAVA_BIN")
+_SSH_CONFLICT = 9          # remote: the tmux session exists
+_RUNNING_CONFLICT = 4      # remote guard running-owner: another batch runs
+
+
+def _remote_env() -> dict[str, str]:
+    """PATH, LANG and JAVA_BIN from the remote host's systemd env file."""
+    values: dict[str, str] = {}
+    try:
+        lines = SECONDARY_SSH_ENV_FILE.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return values
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        if key.startswith("export "):
+            key = key[len("export "):].strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key in _SSH_ENV_KEYS and value:
+            values[key] = value
+    return values
+
+
+def _ssh(command: str, *, stdin: str = "", timeout: int = 60) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["ssh", "-i", str(SECONDARY_SSH_KEY), "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+         "-o", "ConnectTimeout=10", SECONDARY_SSH, command],
+        input=stdin, capture_output=True, text=True, timeout=timeout)
+
+
 def launch(batch_name: str, seq_type: str, *, user: str = "") -> dict:
-    """Start a prepared batch in a tmux session on this host.
+    """Start a prepared batch in a tmux session on this host, or on DGX over SSH.
 
     Same runner and one-batch guard as the copy-and-paste command; the
-    files live in data/jobs/secondary/{batch}/ and the pane output is also
-    written to tmux.log there, so the web page can show it.
+    files live in data/jobs/secondary/{batch}/ (shared by both hosts) and
+    the pane output is also written to tmux.log there, so the web page can
+    show it.
     """
     status = launch_status()
     if not status["can_launch"]:
         raise ValueError(status["reason"])
+    via_ssh = status.get("via") == "ssh"
     batch = _validate_sample_id((batch_name or "").strip())
     seq = (seq_type or "").strip().upper()
     if seq not in {"WES", "WGS"}:
         raise ValueError("seq_type must be WES or WGS")
-    sheet = SECONDARY_DGX_SAMPLESHEET_STAGING_ROOT / batch / "samplesheet.csv"
-    if not sheet.is_file():
-        raise FileNotFoundError(f"找不到這批的 samplesheet：{sheet}；請先建立 sample sheet。")
-    running = nextflow_work.running_owner(SECONDARY_DGX_WORK_ROOT)
-    if running:
-        raise LaunchConflict(f"已有二級批次執行中：{running}；等它結束後再啟動這一批。")
+    sheets = [SECONDARY_DGX_SAMPLESHEET_STAGING_ROOT / batch / "samplesheet.csv"]
+    if via_ssh:
+        sheets.insert(0, SECONDARY_SAMPLESHEET_STAGING_ROOT / batch / "samplesheet.csv")
+    sheet = next((p for p in sheets if p.is_file()), None)
+    if sheet is None:
+        raise FileNotFoundError(f"找不到這批的 samplesheet：{sheets[0]}；請先建立 sample sheet。")
     session = _session(batch)
-    if _tmux_alive(session):
-        raise LaunchConflict(f"tmux session {session} 已存在；這批可能還在執行，或上次結束後 tmux 視窗還開著"
-                             f"（在終端機 tmux attach -t {session} 查看，輸入 exit 關閉後再啟動）。")
+    if via_ssh:
+        # Before any file is rewritten: run.sh may be what a running pane reads.
+        _ssh_check(session)
+    else:
+        running = nextflow_work.running_owner(SECONDARY_DGX_WORK_ROOT)
+        if running:
+            raise LaunchConflict(f"已有二級批次執行中：{running}；等它結束後再啟動這一批。")
+        if _tmux_alive(session):
+            raise LaunchConflict(_session_exists_message(session))
 
     job_dir = SECONDARY_JOBS_DIR / batch
     job_dir.mkdir(parents=True, exist_ok=True)
+    # Paths as DGX sees them (the job directory is on the shared datalake).
+    remote = (lambda p: host_paths.canonical(p)) if via_ssh else str
     guard = job_dir / "guard.py"
     runner = job_dir / "run.sh"
     starter = job_dir / "launch.sh"
-    log = job_dir / "tmux.log"
+    log = remote(job_dir / "tmux.log")
     guard.write_text(Path(nextflow_work.__file__).read_text(encoding="utf-8"), encoding="utf-8")
     runner.write_text(_runner_script(batch, seq), encoding="utf-8")
-    guarded_run = shlex.join(["python3", str(guard), "run-one", str(SECONDARY_DGX_WORK_ROOT),
-                              batch, "bash", str(runner)])
+    guarded_run = shlex.join(["python3", remote(guard), "run-one", str(SECONDARY_DGX_WORK_ROOT),
+                              batch, "bash", remote(runner)])
     # A tmux server started from an SSH login keeps that login's
-    # environment; set this service's PATH/HOME explicitly so the batch runs
-    # the same tools either way.  tee keeps the pane output for the web page.
-    env_lines = "".join(
-        f"export {key}={shlex.quote(os.environ[key])}\n"
-        for key in ("PATH", "HOME", "USER", "LANG") if os.environ.get(key))
+    # environment; set the PATH explicitly so the batch runs the same tools
+    # either way: this service's environment here, the DGX service's PATH
+    # (its env file) over SSH.  tee keeps the pane output for the web page.
+    if via_ssh:
+        env = _remote_env()
+    else:
+        env = {k: os.environ[k] for k in ("PATH", "HOME", "USER", "LANG") if os.environ.get(k)}
+    env_lines = "".join(f"export {key}={shlex.quote(value)}\n" for key, value in env.items())
     # Every 5 s, save what the pane shows (with colours) for the web page,
     # also readable from the other host; stops when the session closes.
-    screen = shlex.quote(str(job_dir / SCREEN_FILE))
+    screen = shlex.quote(remote(job_dir / SCREEN_FILE))
     target = shlex.quote(f"={session}:")
     snapshot = (
         "( while tmux has-session -t " + shlex.quote(f"={session}") + " 2>/dev/null; do\n"
         f"    tmux capture-pane -p -e -t {target} > {screen}.tmp 2>/dev/null && mv -f {screen}.tmp {screen}\n"
         "    sleep 5\n"
         "  done ) </dev/null >/dev/null 2>&1 &\n")
+    where = f"由 {_host() or '?'} 的 NGS-UI 網頁經 SSH 啟動" if via_ssh else "由 NGS-UI 網頁啟動"
     starter.write_text(
         "#!/bin/bash\n" + env_lines + snapshot
-        + f"echo \"[NGS2] {batch}：由 NGS-UI 網頁啟動（{user or '?'}，$(date '+%F %T')）\" | tee -a {shlex.quote(str(log))}\n"
-        + f"{guarded_run} 2>&1 | tee -a {shlex.quote(str(log))}\n"
+        + f"echo \"[NGS2] {batch}：{where}（{user or '?'}，$(date '+%F %T')）\" | tee -a {shlex.quote(log)}\n"
+        + f"{guarded_run} 2>&1 | tee -a {shlex.quote(log)}\n"
         + "exec bash -i\n", encoding="utf-8")
     info = {
         "batch_name": batch, "seq_type": seq, "session": session,
-        "host": _host(), "machine": os.uname().nodename.split(".")[0],
+        "host": SECONDARY_SSH_HOST if via_ssh else _host(),
+        "machine": SECONDARY_SSH.rpartition("@")[2] if via_ssh else os.uname().nodename.split(".")[0],
         "user": user, "launched_at": _now(),
         "samplesheet": str(sheet), "output_dir": str(SECONDARY_DGX_OUTPUT_ROOT / batch),
     }
+    if via_ssh:
+        info.update(via="ssh", launched_from=_host())
+    new_session = shlex.join(["tmux", "new-session", "-d", "-x", str(PANE_WIDTH), "-y", str(PANE_HEIGHT),
+                              "-s", session, f"bash {shlex.quote(remote(starter))}"])
+    if via_ssh:
+        _ssh_run(session, new_session, env)
+    else:
+        try:
+            subprocess.run(shlex.split(new_session), check=True, capture_output=True, text=True, timeout=30)
+        except subprocess.CalledProcessError as exc:
+            raise RuntimeError(f"tmux 啟動失敗：{(exc.stderr or exc.stdout or '').strip()}") from exc
     tmp = job_dir / ".launch.json.tmp"
     tmp.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, job_dir / "launch.json")
-    try:
-        subprocess.run(["tmux", "new-session", "-d", "-x", str(PANE_WIDTH), "-y", str(PANE_HEIGHT),
-                        "-s", session, f"bash {shlex.quote(str(starter))}"],
-                       check=True, capture_output=True, text=True, timeout=30)
-    except subprocess.CalledProcessError as exc:
-        raise RuntimeError(f"tmux 啟動失敗：{(exc.stderr or exc.stdout or '').strip()}") from exc
     return {**info, "attach": f"tmux attach -t {session}"}
+
+
+def _session_exists_message(session: str) -> str:
+    return (f"tmux session {session} 已存在；這批可能還在執行，或上次結束後 tmux 視窗還開著"
+            f"（在 DGX 終端機 tmux attach -t {session} 查看，輸入 exit 關閉後再啟動）。")
+
+
+def _ssh_run(session: str, command: str, env: dict, *, stdin: str = "") -> None:
+    """One SSH call to DGX: stop if the session exists, else *command*."""
+    exports = "".join(f"export PATH={shlex.quote(v)}; " for k, v in env.items() if k == "PATH")
+    script = (exports
+              + "tmux has-session -t " + shlex.quote(f"={session}") + f" 2>/dev/null && exit {_SSH_CONFLICT}; "
+              + command)
+    try:
+        result = _ssh("bash -c " + shlex.quote(script), stdin=stdin)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"SSH 到 {SECONDARY_SSH_HOST}（{SECONDARY_SSH}）失敗：{exc}") from exc
+    detail = (result.stderr or result.stdout or "").strip()
+    if result.returncode == 0:
+        return
+    if result.returncode == _RUNNING_CONFLICT:
+        raise LaunchConflict(f"已有二級批次執行中：{result.stdout.strip()}；等它結束後再啟動這一批。")
+    if result.returncode == _SSH_CONFLICT:
+        raise LaunchConflict(_session_exists_message(session))
+    if result.returncode == 255:
+        raise RuntimeError(f"SSH 到 {SECONDARY_SSH_HOST}（{SECONDARY_SSH}）失敗：{detail}")
+    raise RuntimeError(f"在 {SECONDARY_SSH_HOST} 執行失敗（exit {result.returncode}）：{detail}")
+
+
+def _ssh_check(session: str) -> None:
+    """On DGX: no NGS-UI batch running and no tmux session of this batch.
+
+    The guard is sent on stdin (python3 -), so DGX needs nothing deployed.
+    """
+    _ssh_run(session,
+             shlex.join(["python3", "-", "running-owner", str(SECONDARY_DGX_WORK_ROOT)]),
+             _remote_env(),
+             stdin=Path(nextflow_work.__file__).read_text(encoding="utf-8"))
 
 
 def _host() -> str:

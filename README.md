@@ -11,6 +11,8 @@ v10.96：SpliceAI 改為直接查預先計算檔（`services/spliceai_lookup.py`
 
 v10.95：In-house ACMG 規則 v1.17 開啟依基因頻率門檻（`frequency.gene_threshold`：by_class "3"、classes lof／coding、PM2 × 0.2），需 `gene_af.sqlite` 並 `build_engine_results.py --all --force`。
 
+v10.106：DGM 網頁的「二級分析」可按「在 DGX 啟動」，經 SSH 在 DGX 的 tmux 執行同一套 runner 與一次一批鎖（`NGS_UI_SECONDARY_SSH`、`NGS_UI_SECONDARY_SSH_KEY`；只從 DGX 的 `hosts/dgx.env` 帶 PATH／LANG／JAVA_BIN），狀態畫面從 DGX 寫的 `screen.txt` 顯示。
+
 v10.105：DGX 網頁的「二級分析」建立 sample sheet 後可按「在這台啟動」，直接在 DGX 開 tmux 執行（與複製指令貼上相同的 runner 與一次一批鎖），網頁顯示執行狀態與輸出（`data/jobs/secondary/{批次}/tmux.log`）；DGM 網頁維持複製指令。見 `docs/ops/DGM_DGX_DUAL_HOST_PLAN.md` G-6；執行狀態顯示 tmux 畫面（含顏色，`screen.txt`）。
 
 v10.104：DGM 新排程 `ngs-ui-reference-sync` 每天 05:30 把本機 reference 同步到 datalake 母本（`ngs_ui_reference.py sync --push --apply --if-idle`），DGX 有工作在跑時跳過隔天再試；DGX 直接讀母本，所以每週 ClinVar、每月 LitVar2、GeneBe 快取等更新最多晚一天到 DGX。安裝見 `docs/ops/DGM_DGX_DUAL_HOST_PLAN.md` G-5。

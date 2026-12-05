@@ -408,6 +408,13 @@ def main():
                 handle.close()
         finally:
             running.close()
+    if action == 'running-owner':
+        # Checked over SSH before a web launch: prints the running batch.
+        owner = running_owner(root)
+        if owner:
+            print(owner, flush=True)
+            return 4
+        return 0
     if action == 'run':
         scope, *command = args
         handle = acquire_lease(root, scope)

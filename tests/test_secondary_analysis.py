@@ -442,3 +442,117 @@ def test_launch_log_widens_an_old_narrow_session(monkeypatch, tmp_path):
         assert log["screen"].strip() == str(secondary.PANE_WIDTH)
     finally:
         subprocess.run(["tmux", "kill-server"], capture_output=True)
+
+
+def _ssh_env(monkeypatch, tmp_path, runner: str):
+    """A DGM-like host: no local work root, NGS_UI_SECONDARY_SSH set; the fake
+    ssh runs the remote command with the local bash (stdin passed through)."""
+    work = _launch_env(monkeypatch, tmp_path, runner)
+    monkeypatch.setattr(secondary, "SECONDARY_DGX_ENV_SCRIPT", str(tmp_path / "no-env.sh"))
+    monkeypatch.setattr(secondary, "SECONDARY_DGX_SAMPLESHEET_STAGING_ROOT", tmp_path / "dgx-staging")
+    monkeypatch.setattr(secondary, "SECONDARY_SAMPLESHEET_STAGING_ROOT", tmp_path / "staging")
+    key = tmp_path / "key"
+    key.write_text("k")
+    env_file = tmp_path / "dgx.env"
+    env_file.write_text(f"# DGX\nNGS_UI_HOST=dgx\nPATH={os.environ['PATH']}\n"
+                        "NGS_UI_EMR_CLIENT_ID=secret-value\nJAVA_BIN=/opt/java/bin/java\n")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "ssh_calls.txt"
+    fake = bin_dir / "ssh"
+    fake.write_text(f'#!/bin/bash\nprintf "%s\\n" "$*" >> {calls}\nexec bash -c "${{@: -1}}"\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    monkeypatch.setattr(secondary, "SECONDARY_SSH", "n102968@dgx-test")
+    monkeypatch.setattr(secondary, "SECONDARY_SSH_KEY", key)
+    monkeypatch.setattr(secondary, "SECONDARY_SSH_HOST", "dgx")
+    monkeypatch.setattr(secondary, "SECONDARY_SSH_ENV_FILE", env_file)
+    return work, calls
+
+
+def test_launch_status_offers_ssh_when_this_host_cannot_run(monkeypatch, tmp_path):
+    _ssh_env(monkeypatch, tmp_path, "echo x\n")
+    status = secondary.launch_status()
+    assert status == {"can_launch": True, "reason": "", "via": "ssh", "target": "dgx"}
+    monkeypatch.setattr(secondary, "SECONDARY_SSH_KEY", tmp_path / "missing-key")
+    status = secondary.launch_status()
+    assert status["can_launch"] is False and "金鑰" in status["reason"]
+    monkeypatch.setattr(secondary, "SECONDARY_SSH", "")
+    assert secondary.launch_status()["can_launch"] is False
+    monkeypatch.setattr(secondary, "SECONDARY_SSH", "n102968@dgx-test")
+    monkeypatch.setattr(secondary, "SECONDARY_LAUNCH", "0")
+    assert secondary.launch_status()["can_launch"] is False
+
+
+def test_remote_env_reads_only_path_lang_java():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        env = Path(d) / "dgx.env"
+        env.write_text("PATH=/home/n102968/bin:/usr/bin\nNGS_UI_EMR_CLIENT_ID=abc\n"
+                       "GENEBE_API_KEY=xyz\nexport LANG='C.UTF-8'\nJAVA_BIN=/opt/java\n")
+        old = secondary.SECONDARY_SSH_ENV_FILE
+        secondary.SECONDARY_SSH_ENV_FILE = env
+        try:
+            assert secondary._remote_env() == {
+                "PATH": "/home/n102968/bin:/usr/bin", "LANG": "C.UTF-8", "JAVA_BIN": "/opt/java"}
+        finally:
+            secondary.SECONDARY_SSH_ENV_FILE = old
+
+
+@pytest.mark.skipif(not __import__("shutil").which("tmux"), reason="tmux not installed")
+def test_launch_over_ssh_runs_the_batch_on_the_other_host(monkeypatch, tmp_path):
+    work, calls = _ssh_env(monkeypatch, tmp_path,
+                           "set -euo pipefail\necho remote-batch\necho \"java=$JAVA_BIN\"\n"
+                           "echo '[NGS2] DONE: test'\n")
+    try:
+        info = secondary.launch("B1", "WGS", user="tester")
+        assert info["via"] == "ssh" and info["host"] == "dgx" and info["machine"] == "dgx-test"
+        assert info["launched_from"] == secondary._host()
+        starter = (tmp_path / "jobs" / "B1" / "launch.sh").read_text()
+        assert "JAVA_BIN=/opt/java/bin/java" in starter
+        assert "secret-value" not in starter           # only PATH/LANG/JAVA_BIN
+        lines = calls.read_text().splitlines()
+        assert len(lines) == 2                          # check, then start
+        assert all("-o BatchMode=yes" in line and "n102968@dgx-test" in line for line in lines)
+        assert "running-owner" in lines[0] and "new-session" in lines[1]
+        # The batch ran (the guard released its one-batch lock afterwards).
+        tmux_log = tmp_path / "jobs" / "B1" / "tmux.log"
+        assert _wait_for(lambda: tmux_log.is_file() and "[NGS2] DONE" in tmux_log.read_text(errors="replace"))
+        log_text = (tmp_path / "jobs" / "B1" / "tmux.log").read_text()
+        assert "remote-batch" in log_text and "java=/opt/java/bin/java" in log_text
+        assert "經 SSH 啟動（tester" in log_text
+        assert secondary.nextflow_work.running_owner(work) is None
+        # This host does not see the other host's tmux: shown from screen.txt.
+        monkeypatch.setattr(secondary, "_host", lambda: "dgm")
+        assert _wait_for(lambda: (tmp_path / "jobs" / "B1" / "screen.txt").is_file())
+        log = _wait_for(lambda: (r := secondary.launch_log("B1"))["finished"] and r)
+        assert log["finished"] == "done" and log["session_open"] is None and log["this_host"] is False
+        # Session still open (exec bash -i): a second launch is refused before
+        # any file is rewritten.
+        before = (tmp_path / "jobs" / "B1" / "run.sh").stat().st_mtime_ns
+        with pytest.raises(secondary.LaunchConflict, match="已存在"):
+            secondary.launch("B1", "WGS")
+        assert (tmp_path / "jobs" / "B1" / "run.sh").stat().st_mtime_ns == before
+    finally:
+        subprocess.run(["tmux", "kill-server"], capture_output=True)
+
+
+@pytest.mark.skipif(not __import__("shutil").which("tmux"), reason="tmux not installed")
+def test_launch_over_ssh_refuses_while_another_batch_runs(monkeypatch, tmp_path):
+    work, _calls = _ssh_env(monkeypatch, tmp_path, "echo x\n")
+    handle = secondary.nextflow_work.acquire_running(work, "OTHER")
+    try:
+        with pytest.raises(secondary.LaunchConflict, match="OTHER"):
+            secondary.launch("B1", "WES")
+        assert not (tmp_path / "jobs" / "B1" / "launch.json").exists()
+        assert not (tmp_path / "jobs" / "B1" / "run.sh").exists()
+    finally:
+        handle.close()
+
+
+def test_launch_over_ssh_reports_a_connection_failure(monkeypatch, tmp_path):
+    _ssh_env(monkeypatch, tmp_path, "echo x\n")
+    fake = tmp_path / "bin" / "ssh"
+    fake.write_text("#!/bin/bash\necho 'Host key verification failed.' >&2\nexit 255\n")
+    with pytest.raises(RuntimeError, match="Host key verification failed"):
+        secondary.launch("B1", "WES")
