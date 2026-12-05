@@ -13,12 +13,18 @@ def store(tmp_path, monkeypatch):
     db = WesRecurrence(tmp_path / "rec.sqlite")
     common = "chr1-100-A-G"   # 12 of 120 other patients → 10%
     medium = "chr1-200-C-T"   # 7 of 120 → 5.8%
+    low = "chr1-300-G-T"      # 3 of 121 → 2.5% (common since 2026-12-05: ≥ 2 %)
+    rare = "chr1-400-C-A"     # 2 of 121 → 1.7%
     for i in range(121):
         keys = ["chr2-5-G-A"]
         if i < 12:
             keys.append(common)
         if i < 7:
             keys.append(medium)
+        if i < 3:
+            keys.append(low)
+        if i < 2:
+            keys.append(rare)
         db.upsert_sample(f"23WE{i:04d}", f"mrn:{i}", {}, keys)
     db.upsert_sample("24WE9999", "mrn:0", {}, [common])          # same patient as #0: counted once
     monkeypatch.setattr(runner, "shared_recurrence", lambda: db)
@@ -32,7 +38,8 @@ def test_lookup_many_counts_distinct_patients_and_excludes_case(store):
 
 
 def test_annotate_wes_levels_and_hiding(store):
-    variants = {"chr1-100-A-G": {}, "chr1-200-C-T": {}, "chr2-5-G-A": {}, "chr3-1-A-T": {}}
+    variants = {"chr1-100-A-G": {}, "chr1-200-C-T": {}, "chr2-5-G-A": {}, "chr3-1-A-T": {},
+                "chr1-300-G-T": {}, "chr1-400-C-A": {}}
     inhouse_common.annotate(variants, sample_id="25WE0001", test_type="WES", mrn="mrn:new")
     assert variants["chr1-100-A-G"]["wes_recurrence"] == {"count": 12, "patients": 121, "fraction": 0.0992}
     assert variants["chr1-100-A-G"]["inhouse_common"]["level"] == 1       # 9.9% < 10%
@@ -41,16 +48,23 @@ def test_annotate_wes_levels_and_hiding(store):
     assert variants["chr1-200-C-T"]["inhouse_common"]["target"] == 4
     assert "inhouse_common" not in variants["chr3-1-A-T"]
     assert variants["chr3-1-A-T"]["wes_recurrence"]["count"] == 0
+    assert variants["chr1-300-G-T"]["inhouse_common"]["level"] == 1        # 2.5% ≥ 2%
+    assert variants["chr1-300-G-T"]["inhouse_common"]["hide_wes"] is True
+    assert "inhouse_common" not in variants["chr1-400-C-A"]                # 1.7% < 2%
     # WGS cases ignore the WES table but use the in-house WGS AF (AN ≥ 2000).
     wgs = {"chr1-100-A-G": {"inhouse_af": 0.03, "inhouse_an": 2800},
            "chr1-200-C-T": {"inhouse_af": 0.06, "inhouse_an": 1500},
-           "chr2-5-G-A": {"inhouse_af": 0.051, "inhouse_an": 2800}}
+           "chr2-5-G-A": {"inhouse_af": 0.051, "inhouse_an": 2800},
+           "chr4-1-A-G": {"inhouse_af": 0.021, "inhouse_an": 2800},
+           "chr4-2-A-G": {"inhouse_af": 0.019, "inhouse_an": 2800}}
     inhouse_common.annotate(wgs, sample_id="25G00001", test_type="WGS")
     assert "wes_recurrence" not in wgs["chr1-100-A-G"]
     assert wgs["chr1-100-A-G"]["inhouse_common"]["level"] == 1
     assert "inhouse_common" not in wgs["chr1-200-C-T"]                     # AN too small
     assert wgs["chr2-5-G-A"]["inhouse_common"]["target"] == 8
     assert wgs["chr2-5-G-A"]["inhouse_common"]["hide_wes"] is False
+    assert wgs["chr4-1-A-G"]["inhouse_common"]["level"] == 1               # AF 2.1% ≥ 2%
+    assert "inhouse_common" not in wgs["chr4-2-A-G"]
 
 
 def test_small_wes_table_is_not_used(tmp_path, monkeypatch):

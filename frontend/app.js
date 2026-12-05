@@ -299,6 +299,8 @@ function resetSampleScopedUiState() {
   if (gnomadFilter) gnomadFilter.checked = true;
   const omimFilter = document.getElementById("gene-search-filter-omim");
   if (omimFilter) omimFilter.checked = true;
+  const lowVafFilter = document.getElementById("gene-search-filter-lowvaf");
+  if (lowVafFilter) lowVafFilter.checked = false;
   document.getElementById("gene-search-modal")?.classList.remove("hide-omim");
   hideModal("gene-search-modal");
   _geneSearchToken += 1;
@@ -3539,6 +3541,7 @@ function openGeneSearchModal(kind, gene) {
     ?.classList.toggle("hidden", kind === "cnv-sv");
   document.getElementById("gene-search-filter-gnomad-label")
     ?.classList.remove("hidden");
+  document.getElementById("gene-search-filter-lowvaf-label")?.classList.add("hidden");
   if (inp) {
     inp.style.display = "";
     inp.value = gene || "";
@@ -3559,6 +3562,7 @@ function openToolRankModal(tool) {
   const inp      = document.getElementById("gene-search-modal-input");
   document.getElementById("gene-search-filter-row")?.classList.remove("hidden");
   document.getElementById("gene-search-filter-gnomad-label")?.classList.add("hidden");
+  document.getElementById("gene-search-filter-lowvaf-label")?.classList.add("hidden");
   if (inp) inp.style.display = "none";   // re-search input is meaningless in rank mode
   const rankKey  = tool === "lirical" ? "rank_lirical_variant" : "rank_exomiser_variant";
   const toolName = tool === "lirical" ? "LIRICAL" : "Exomiser";
@@ -3683,14 +3687,29 @@ function _prioPairPoints(v1, v2, singleC) {
   return (Math.log(p / (1 - p)) - L0) / K;
 }
 
+// VAF < 0.2 (non-somatic): artefact or low-level mosaic, not a germline het
+// (2026-12-05; same threshold as prioritization.LOW_VAF).  Left out of the
+// candidate list and never a second allele unless "顯示低 VAF" is ticked.
+const PRIO_LOW_VAF = 0.2;
+function _prioIsLowVaf(v) {
+  if (!v || v.somatic) return false;
+  const vaf = _numericValue(v.alt_af);
+  return vaf != null && vaf < PRIO_LOW_VAF;
+}
+function _prioShowLowVaf() {
+  return !!document.getElementById("gene-search-filter-lowvaf")?.checked;
+}
+
 // CNV deletions enter the candidate list only as the second allele of a
 // recessive gene with an SNV (2026-11-24 user decision): pair the deletion
 // with the strongest heterozygous SNV of that gene; C = 0 as for SNV pairs.
 function _prioCnvPairs() {
   const hets = {};
+  const showLow = _prioShowLowVaf();
   for (const [id, v] of Object.entries(state.data?.variants || {})) {
     const p = v?.prio;
     if (!p || !p.gene || v.somatic || p.mode === "somatic") continue;
+    if (!showLow && _prioIsLowVaf(v)) continue;
     if (!String(v.zygosity || "").toLowerCase().startsWith("het")) continue;
     const cls = String(effectiveAcmgClass(v)).toLowerCase();
     if (cls.includes("benign") && !cls.includes("pathogenic")) continue;   // VUS or above only
@@ -3730,10 +3749,12 @@ function _prioCnvPairs() {
 // Other heterozygous SNVs (VUS or above) of a recessive gene, strongest first, shown under its candidate row.
 function _prioSameGeneHets(gene, exclude = []) {
   const skip = new Set(exclude);
+  const showLow = _prioShowLowVaf();
   const out = [];
   for (const [id, v] of Object.entries(state.data?.variants || {})) {
     const p = v?.prio;
     if (!p || p.gene !== gene || skip.has(id) || v.somatic || p.mode === "somatic") continue;
+    if (!showLow && _prioIsLowVaf(v)) continue;
     if (!String(v.zygosity || "").toLowerCase().startsWith("het")) continue;
     const cls = String(effectiveAcmgClass(v)).toLowerCase();
     if (cls.includes("benign") && !cls.includes("pathogenic")) continue;   // VUS or above only
@@ -3745,10 +3766,17 @@ function _prioSameGeneHets(gene, exclude = []) {
 
 function _prioCandidateList() {
   const info = state.data?.prioritization || {};
-  const base = Array.isArray(info.candidates) ? info.candidates : [];
+  let base = Array.isArray(info.candidates) ? info.candidates : [];
   let total = Number(info.candidate_count) || base.length;
+  const lowRows = _prioShowLowVaf() && Array.isArray(info.low_vaf_candidates) ? info.low_vaf_candidates : [];
+  if (lowRows.length) {
+    // rows that use a low-VAF call replace the gene's row, or add a gene that has only low-VAF calls
+    const byGene = new Map(lowRows.map(c => [c.gene, c]));
+    base = [...base.filter(c => !byGene.has(c.gene)), ...lowRows];
+    total += Number(info.low_vaf_added) || 0;
+  }
   const pairs = _prioCnvPairs();
-  if (!Object.keys(pairs).length) return { list: base, total };
+  if (!Object.keys(pairs).length && !lowRows.length) return { list: base, total };
   const list = base.map(c => ({ ...c }));
   for (const [gene, pc] of Object.entries(pairs)) {
     const i = list.findIndex(c => c.gene === gene);
@@ -3796,6 +3824,7 @@ function renderPrioCandidates() {
   note.className = "prio-cand-note muted";
   note.textContent = "總分 = 變異 V′ + 表型 P + 遺傳模式 C（暫定參數，尚未以院內個案校準）；一個基因一列，取該基因最高分的疾病與基因型組合。"
     + "CNV 只有與 SNV 配成隱性一對的缺失會列入；SV、粒線體暫不列入。"
+    + (_prioShowLowVaf() ? "已列入 VAF < 0.2 的點（標示「低 VAF」）。" : "VAF < 0.2 的點（假訊號或低比例鑲嵌）不列入、也不當隱性配對；勾選「顯示低 VAF」才列入。")
     + (state.cnvPending ? "（CNV 仍在載入，載入後會補上 SNV＋CNV 配對）" : "");
   host.appendChild(note);
   for (const c of shown) {
@@ -3818,6 +3847,7 @@ function renderPrioCandidates() {
         <span class="prio-cand-disease">${link ? `<a href="${escapeAttr(link)}" target="_blank" rel="noopener">${escapeHtml(sum.disease)}</a>` : escapeHtml(sum.disease)}</span>
         <span class="prio-cand-mode">${escapeHtml(sum.mode)}</span>
         ${c.gene_rank ? `<span class="prio-cand-generank muted">表型排名第 ${escapeHtml(c.gene_rank)}</span>` : ""}
+        ${(c.low_vaf || []).some(id => (c.variants || []).includes(id)) ? `<span class="prio-cand-lowvaf" title="這個組合用到 VAF < 0.2 的點（非 Somatic）：ALT reads 太少，不像生殖細胞異合子">低 VAF，可能為鑲嵌或假訊號</span>` : ""}
       </div>
       ${c.disease_id && !c.no_disease ? `<div class="prio-cand-hpo" data-disease="${escapeAttr(c.disease_id)}"><span class="muted">HPO 符合：載入中…</span></div>` : ""}
       ${others ? `<details class="prio-cand-others"><summary>其他組合（${more}）</summary><ul>${others}</ul>${more > (c.others || []).length ? `<div class="muted">只列前 ${(c.others || []).length} 個</div>` : ""}</details>` : ""}
@@ -3838,7 +3868,7 @@ function renderPrioCandidates() {
       if (!v || (c.variants || []).includes(id)) continue;
       const label = document.createElement("div");
       label.className = "prio-cand-same-label";
-      label.textContent = "同基因另一個變異";
+      label.textContent = _prioIsLowVaf(v) ? "同基因另一個變異（低 VAF）" : "同基因另一個變異";
       cards.appendChild(label);
       cards.appendChild(renderVariantCard(v, id, "candidate", { index: c.rank, diseaseCheckbox: true }));
     }
@@ -3941,6 +3971,7 @@ function openPrioCandidatesModal() {
   const inp = document.getElementById("gene-search-modal-input");
   document.getElementById("gene-search-filter-row")?.classList.remove("hidden");
   document.getElementById("gene-search-filter-gnomad-label")?.classList.add("hidden");
+  document.getElementById("gene-search-filter-lowvaf-label")?.classList.remove("hidden");
   if (inp) inp.style.display = "none";
   document.querySelector("#gene-search-modal .gene-search-card")?.classList.add("prio-wide");
   _prioCandShown = PRIO_CAND_PAGE;
@@ -3985,6 +4016,10 @@ function setupGeneSearch() {
     ev.preventDefault();
     const inp = ev.currentTarget;
     renderGeneSearchResults(inp.dataset.kind || "snv", inp.value);
+  });
+  document.getElementById("gene-search-filter-lowvaf")?.addEventListener("change", () => {
+    _prioCandShown = PRIO_CAND_PAGE;
+    renderPrioCandidates();
   });
   document.getElementById("gene-search-filter-gnomad-af")?.addEventListener("change", () => {
     const inp = document.getElementById("gene-search-modal-input");
@@ -5061,10 +5096,10 @@ function _isClinvarPlp(v) {
   return _isPlpClass(v?.CLNSIG || "");
 }
 
-const NCKUH_COMMON_AF_THRESHOLD = 0.05;
+const NCKUH_COMMON_AF_THRESHOLD = 0.02;   // 2026-12-05: was 0.05
 const NCKUH_COMMON_AC_THRESHOLD = 50;
 
-// 院內常見: AF_NCKUH ≥ 0.05 & AC ≥ 50, or (WES cases) ≥ 5% of WES patients
+// 院內常見: AF_NCKUH ≥ 0.02 & AC ≥ 50, or (WES cases) ≥ 2% of WES patients
 // carry the variant (backend sets inhouse_common.hide_wes).
 function _isNckuhCommon(v) {
   if (v?.inhouse_common?.hide_wes) return true;

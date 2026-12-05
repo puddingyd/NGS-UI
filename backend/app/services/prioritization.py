@@ -43,8 +43,9 @@ PAIR_PHASE_UNKNOWN = 0.0       # two variants, phase unknown: no deduction (2026
 PAIR_MIN_GAIN = 0.05           # a pair must beat the single het by half a shown digit
 XLR_FEMALE_HET = -3.0
 P_FLOOR = -6.1                 # = pheno_engine.engine.P_MIN (lowest phenotype points)
-VERSION = "prio-v4"
+VERSION = "prio-v5"
 CANDIDATE_LIMIT = 200          # candidate rows sent to the browser (20 shown, "顯示更多")
+LOW_VAF = 0.2                  # VAF below this (non-somatic): artefact or mosaic, not a germline het (2026-12-05)
 
 # Variant-type prior (2026-11-25, user decision): ranking points added to V′ for
 # variant types that are far less often pathogenic than a missense, applied only
@@ -329,6 +330,17 @@ class Var:
     v_missing: bool = False
     type_prior: dict | None = None
     benign: bool = False            # classified B / LB: never listed as another same-gene variant
+    low_vaf: bool = False           # VAF < LOW_VAF, not somatic: left out of the candidate list and never a partner
+
+
+def is_low_vaf(variant: dict) -> bool:
+    """Germline call with VAF below ``LOW_VAF`` (2026-12-05 user decision): far
+    too few ALT reads for a heterozygote, so an artefact or a low-level mosaic.
+    Mosaics need a gene-targeted analysis; they are not pulled into the list."""
+    if variant.get("somatic"):
+        return False
+    vaf = _number(variant.get("alt_af"))
+    return vaf is not None and vaf < LOW_VAF
 
 
 def is_benign_call(variant: dict) -> bool:
@@ -372,16 +384,19 @@ def _options(var: Var, cls: str, *, sex: str, test_type: str, partner: Var | Non
     return out
 
 
-def _hets(variants: list[Var]) -> list[Var]:
-    """Possible second alleles, strongest first (somatic, homozygous and ref calls never pair)."""
-    return sorted((x for x in variants if not x.somatic and x.zygosity not in {"hom", "hemi", "ref"}),
+def _hets(variants: list[Var], *, low_vaf: bool = False) -> list[Var]:
+    """Possible second alleles, strongest first (somatic, homozygous and ref calls never pair;
+    low-VAF calls only when ``low_vaf``)."""
+    return sorted((x for x in variants if not x.somatic and x.zygosity not in {"hom", "hemi", "ref"}
+                   and (low_vaf or not x.low_vaf)),
                   key=lambda x: (-x.v, x.id))
 
 
-def _enumerate(variants: list[Var], diseases: list[Disease], *, sex: str, test_type: str):
+def _enumerate(variants: list[Var], diseases: list[Disease], *, sex: str, test_type: str,
+               low_vaf: bool = False):
     """Every (variant, candidate) pair: each disease × inheritance class × genotype option."""
     test_type = norm_test_type(test_type)
-    hets = _hets(variants)
+    hets = _hets(variants, low_vaf=low_vaf)
     by_id = {x.id: x for x in variants}
     for var in variants:
         partner = None if var.zygosity == "ref" else next((x for x in hets if x.id != var.id), None)
@@ -410,14 +425,16 @@ def evaluate_gene(variants: list[Var], diseases: list[Disease], *, sex: str, tes
 
 
 def gene_candidates(variants: list[Var], diseases: list[Disease], *, sex: str, test_type: str,
-                    others: int = 5) -> dict | None:
+                    others: int = 5, low_vaf: bool = False) -> dict | None:
     """The gene's candidate diagnosis (plan §6.5): its best combination, plus the next few.
 
     A recessive pair is one candidate (both variants), not two.  Reference
-    calls never form a candidate.  None when the gene has no usable variant."""
+    calls never form a candidate; low-VAF calls (``is_low_vaf``) neither form
+    one nor pair unless ``low_vaf`` (the list's "顯示低 VAF" option).  None when
+    the gene has no usable variant."""
     seen: dict[tuple, tuple] = {}
-    for var, key, cand in _enumerate(variants, diseases, sex=sex, test_type=test_type):
-        if var.zygosity == "ref":
+    for var, key, cand in _enumerate(variants, diseases, sex=sex, test_type=test_type, low_vaf=low_vaf):
+        if var.zygosity == "ref" or (var.low_vaf and not low_vaf):
             continue
         ids = tuple(sorted(filter(None, (var.id, cand["partner"]))))
         ident = (cand["disease_id"], cand["moi_class"], cand["mode"], ids)
@@ -437,7 +454,12 @@ def gene_candidates(variants: list[Var], diseases: list[Disease], *, sex: str, t
     best["others"] = ranked[1:1 + others]
     best["n_combinations"] = len(ranked)
     best["same_gene"] = same_gene_hets(
-        variants, best, recessive_option=any(item["mode"] in SECOND_ALLELE_MODES for item in ranked))
+        variants, best, recessive_option=any(item["mode"] in SECOND_ALLELE_MODES for item in ranked),
+        low_vaf=low_vaf)
+    low = sorted({x.id for x in variants if x.low_vaf}
+                 & set(best["variants"]).union(best["same_gene"]))
+    if low:
+        best["low_vaf"] = low
     return best
 
 
@@ -446,7 +468,7 @@ SAME_GENE_LIMIT = 5
 
 
 def same_gene_hets(variants: list[Var], cand: dict, limit: int = SAME_GENE_LIMIT, *,
-                   recessive_option: bool = False) -> list[str]:
+                   recessive_option: bool = False, low_vaf: bool = False) -> list[str]:
     """Other heterozygous variants of the gene, strongest first.
 
     Shown under the candidate so a possible second allele is not hidden
@@ -459,7 +481,7 @@ def same_gene_hets(variants: list[Var], cand: dict, limit: int = SAME_GENE_LIMIT
     if mode not in SECOND_ALLELE_MODES and (mode in {"hom", "hemi", "somatic"} or not recessive_option):
         return []
     used = set(cand.get("variants") or [])
-    return [x.id for x in _hets(variants) if x.id not in used and not x.benign][:limit]
+    return [x.id for x in _hets(variants, low_vaf=low_vaf) if x.id not in used and not x.benign][:limit]
 
 
 # ── case level ─────────────────────────────────────────────────────────────
@@ -559,8 +581,9 @@ def annotate(variants: dict, *, hpo, sex: str = "", test_type: str = "WES", rank
         by_gene.setdefault(gene, []).append(
             Var(id=vid, v=v, zygosity=norm_zygosity(variant.get("zygosity")),
                 somatic=bool(variant.get("somatic")), v_missing=missing, type_prior=tp,
-                benign=is_benign_call(variant)))
+                benign=is_benign_call(variant), low_vaf=is_low_vaf(variant)))
     genes = []
+    low_vaf_genes = []
     for gene in sorted(by_gene):
         diseases, ginfo = _gene_diseases(gene, engine, result)
         best = evaluate_gene(by_gene[gene], diseases, sex=sex, test_type=test_type)
@@ -577,11 +600,29 @@ def annotate(variants: dict, *, hpo, sex: str = "", test_type: str = "WES", rank
             if cand is not None:
                 cand.update(ginfo, gene=gene)
                 genes.append(cand)
+            if any(x.low_vaf for x in by_gene[gene]):
+                alt = gene_candidates(by_gene[gene], diseases, sex=sex, test_type=test_type, low_vaf=True)
+                if alt is not None and alt.get("low_vaf"):
+                    alt.update(ginfo, gene=gene)
+                    low_vaf_genes.append((alt, cand is None))
     if rank:
         _rank(variants)
         if result is not None:
             info["candidates"], info["candidate_count"] = rank_candidates(genes)
+            info["low_vaf_candidates"], info["low_vaf_added"] = _low_vaf_rows(low_vaf_genes, info["candidates"])
     return info
+
+
+def _low_vaf_rows(rows: list[tuple[dict, bool]], shown: list[dict],
+                  limit: int = CANDIDATE_LIMIT) -> tuple[list[dict], int]:
+    """Gene rows with low-VAF calls (the list's "顯示低 VAF" option replaces or adds
+    them in the browser).  Only rows that could reach the shown list are sent;
+    ``added`` = genes that have a row only with low-VAF calls (for the count)."""
+    floor = round(shown[-1]["total"], 3) if len(shown) >= limit else None
+    added = sum(1 for _, new in rows if new)
+    keep = [row for row, _ in rows if floor is None or round(row["total"], 3) >= floor]
+    keep.sort(key=lambda g: (-round(g["total"], 3), g["gene"]))
+    return keep[:limit], added
 
 
 def rank_candidates(genes: list[dict], limit: int = CANDIDATE_LIMIT) -> tuple[list[dict], int]:

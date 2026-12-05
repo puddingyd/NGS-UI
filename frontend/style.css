@@ -2646,6 +2646,7 @@ a.disease-needs-description-star:hover { background: #fff8c5; text-decoration: u
 .prio-cand-disease a { color: inherit; }
 .prio-cand-mode { color: #5b21b6; white-space: nowrap; }
 .prio-cand-rank, .prio-cand-gene, .prio-cand-generank { white-space: nowrap; }
+.prio-cand-lowvaf { font-size: 12px; white-space: nowrap; color: #9a3412; background: #ffedd5; border: 1px solid #fdba74; border-radius: 999px; padding: 0 8px; }
 .prio-cand-others { font-size: 12px; margin: 0 0 6px; }
 .prio-cand-others summary { cursor: pointer; color: var(--muted); }
 .prio-cand-others ul { margin: 4px 0 0 18px; padding: 0; }

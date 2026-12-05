@@ -51,7 +51,7 @@ def test_nckuh_common_filter_defaults_hidden_for_snv_and_mito():
     ) < INDEX_HTML.index('id="filter-vaf"')
     assert "<span>院內常見</span>" in INDEX_HTML
     assert "v?.inhouse_common?.hide_wes" in APP_JS
-    assert "const NCKUH_COMMON_AF_THRESHOLD = 0.05;" in APP_JS
+    assert "const NCKUH_COMMON_AF_THRESHOLD = 0.02;" in APP_JS
     assert "const NCKUH_COMMON_AC_THRESHOLD = 50;" in APP_JS
 
     snv_body = _function_body("_passesMainSnvDisplayFilters")
