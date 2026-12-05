@@ -397,7 +397,7 @@
           <span>臨床表現相關基因</span>
           <span id="in-panel-count" class="muted"></span>
         </label>
-        <label class="filter-toggle" title="勾選後顯示院內常見變異：本院 AF ≥ 0.05 且 AC ≥ 50，或（WES 個案）≥ 5% 院內 WES 病人帶有">
+        <label class="filter-toggle" title="勾選後顯示院內常見變異：本院 AF ≥ 0.02 且 AC ≥ 50，或（WES 個案）≥ 2% 院內 WES 病人帶有">
           <input id="filter-nckuh-common" type="checkbox" />
           <span>院內常見</span>
         </label>
@@ -868,6 +868,10 @@
         <label id="gene-search-filter-gnomad-label" class="filter-toggle">
           <input id="gene-search-filter-gnomad-af" type="checkbox" checked />
           <span>gnomAD_G_AF &lt; 0.01</span>
+        </label>
+        <label id="gene-search-filter-lowvaf-label" class="filter-toggle hidden" title="預設不列入 VAF &lt; 0.2 的點（非 Somatic）：ALT reads 太少，不像生殖細胞異合子，多為假訊號或低比例鑲嵌，也不當隱性配對的第二個變異。勾選後照原本分數列入並標示。">
+          <input id="gene-search-filter-lowvaf" type="checkbox" />
+          <span>顯示低 VAF（可能為鑲嵌）</span>
         </label>
         <label id="gene-search-filter-omim-label" class="filter-toggle filter-omim-toggle" title="顯示變異卡片下方的 OMIM 疾病資訊">
           <input id="gene-search-filter-omim" type="checkbox" checked />

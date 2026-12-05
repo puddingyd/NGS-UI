@@ -114,6 +114,16 @@ test('CNV and mito hints, rank override', () => {
   assert.match(mito, /沿用原本排序/);
 });
 
+function lowVafContext(data, checked) {
+  const box = { checked };
+  const context = vm.createContext({ state: { data }, document: { getElementById: id => (id === 'gene-search-filter-lowvaf' ? box : null) } });
+  const k = source.indexOf('const PRIO_LOW_VAF =');
+  vm.runInContext(source.slice(k, source.indexOf(';', k) + 1) + fn('_numericValue') + fn('_prioIsLowVaf') + fn('_prioShowLowVaf') +
+    fn('effectiveAcmgClass') + fn('_prioPairPoints') + fn('_prioCnvPairs') + fn('_prioSameGeneHets') + fn('_prioCandidateList'), context);
+  context.box = box;
+  return context;
+}
+
 test('candidate list: CNV deletion pairs with the strongest het SNV of a recessive gene', () => {
   const data = {
     prioritization: { mode: 'prio', candidate_count: 2, candidates: [
@@ -134,8 +144,7 @@ test('candidate list: CNV deletion pairs with the strongest het SNV of a recessi
       ] } },
     },
   };
-  const context = vm.createContext({ state: { data } });
-  vm.runInContext(fn('effectiveAcmgClass') + fn('_prioPairPoints') + fn('_prioCnvPairs') + fn('_prioSameGeneHets') + fn('_prioCandidateList'), context);
+  const context = lowVafContext(data, false);
   const { list, total } = context._prioCandidateList();
   assert.equal(total, 2);                                      // GENEQ has no het SNV → no row
   const pairV = context._prioPairPoints(6, 10, -3);
@@ -216,4 +225,36 @@ test('HPO graph: chains collapse, parents always drawn above children', () => {
   assert.deepEqual(lab({ name: 'Multiple cafe-au-lait spots', roles: ['annotation'] }), ['Multiple cafe-au-lait', 'spots']);
   assert.deepEqual(lab({ name: 'Scoliosis', roles: ['annotation', 'meet'] }), ['★ Scoliosis']);
   assert.equal(lab({ name: 'a b c d e f g h i j k l m n o p q r s t u v w x y z a b c d e f', roles: [] }).length, 2);
+});
+
+test('candidate list: low-VAF rows only when "顯示低 VAF" is ticked', () => {
+  const data = {
+    prioritization: { mode: 'prio', candidate_count: 2, low_vaf_added: 1, candidates: [
+      { gene: 'GENEA', total: 5, v: 2, p: 3, c: 0, mode: 'single', variants: ['a'], others: [], n_combinations: 1 },
+      { gene: 'GENEB', total: 3, v: 1, p: 2, c: 0, mode: 'dominant', variants: ['b'], others: [], n_combinations: 1 },
+    ], low_vaf_candidates: [
+      { gene: 'GENEA', total: 6, v: 3, p: 3, c: 0, mode: 'pair', variants: ['a', 'a2'], low_vaf: ['a2'], others: [], n_combinations: 2 },
+      { gene: 'GENEN', total: 4.9, v: 0, p: 4.9, c: 0, mode: 'dominant', variants: ['n'], low_vaf: ['n'], others: [], n_combinations: 1 },
+    ] },
+    variants: {
+      a: { zygosity: 'het', alt_af: 0.5, prio: { gene: 'GENEA', v: 2 } },
+      a2: { zygosity: 'het', alt_af: 0.08, prio: { gene: 'GENEA', v: 1 } },
+      s: { zygosity: 'het', alt_af: 0.05, somatic: true, prio: { gene: 'GENEA', v: 1 } },
+    },
+  };
+  const c = lowVafContext(data, false);
+  assert.equal(c._prioIsLowVaf(data.variants.a2), true);
+  assert.equal(c._prioIsLowVaf(data.variants.s), false);           // somatic calls are not affected
+  assert.equal(c._prioIsLowVaf({ alt_af: 0.2 }), false);
+  let out = c._prioCandidateList();
+  assert.equal(out.list, data.prioritization.candidates);        // unticked: the payload as is
+  assert.equal(out.total, 2);
+  assert.deepEqual(Array.from(c._prioSameGeneHets('GENEA', ['a'])), []);   // low-VAF a2 not listed
+  c.box.checked = true;
+  out = c._prioCandidateList();
+  assert.equal(out.total, 3);
+  assert.deepEqual(Array.from(out.list.map(r => r.gene)), ['GENEA', 'GENEN', 'GENEB']);
+  assert.equal(out.list[0].mode, 'pair');                         // the low-VAF row replaces GENEA's row
+  assert.deepEqual(Array.from(out.list.map(r => r.rank)), [1, 2, 3]);
+  assert.deepEqual(Array.from(c._prioSameGeneHets('GENEA', ['a'])), ['a2']);
 });

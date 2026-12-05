@@ -10,30 +10,34 @@ Two in-house sources say a variant is common in our own population:
   every case.
 
 Display: the main screen hides a variant (unless rescued; see ``app.js``) when
-``AF_NCKUH ≥ 0.05 & AC ≥ 50`` (unchanged) or when ≥ 5 % of WES patients carry
-it.  Ranking: the points used for ``total_score`` drop by 4 (level 1) or 8
+``AF_NCKUH ≥ 0.02 & AC ≥ 50`` or when ≥ 2 % of WES patients carry it.
+Ranking: the points used for ``total_score`` drop by 4 (level 1) or 8
 (level 2); the ACMG class and the tier are not changed.
 
-    WES patients carrying   ≥ 5 % → 4 points   ≥ 10 % → 8 points
-    in-house WGS AF         ≥ 2.5 % → 4 points  ≥ 5 % → 8 points   (AN ≥ 2000)
+    WES patients carrying   ≥ 2 % → 4 points   ≥ 10 % → 8 points
+    in-house WGS AF         ≥ 2 % → 4 points   ≥ 5 % → 8 points   (AN ≥ 2000)
 
-WGS AF is an allele frequency; heterozygous carriers are about twice the AF,
-so 2.5 % / 5 % AF line up with 5 % / 10 % carriers.  The higher of the two
-levels is used.  BS1/BA1 already in the effective ACMG points count towards
-the target (``extra = max(0, target − BS1 4 / BA1 8 deduction)``), because the
+2026-12-05 (user decision): level 1 lowered from 5 % carriers / 2.5 % AF
+(and the hiding threshold from 5 % / AF 0.05) to 2 % for both, because a
+variant seen in ~3 % of our WES patients (e.g. an in-frame deletion in a
+tandem repeat called at VAF 0.08) was still neither hidden nor penalised.
+Level 2 is unchanged.  The higher of the two levels is used.  BS1/BA1
+already in the effective ACMG points count towards the target
+(``extra = max(0, target − BS1 4 / BA1 8 deduction)``), because the
 in-house AF is part of the max AF used for BS1/BA1.  Reviewer ACMG (manual)
-and ClinVar ≥2★ P/LP are exempt.
+and ClinVar ≥2★ P/LP are exempt.  (The rule engine's own recurrence guard
+for PVS1 / PM2, ``rulebook recurrence``, is separate and unchanged.)
 """
 from __future__ import annotations
 
 import re
 
 WES_MIN_PATIENTS = 100
-WES_LEVELS = ((0.10, 2), (0.05, 1))
-WGS_LEVELS = ((0.05, 2), (0.025, 1))
+WES_LEVELS = ((0.10, 2), (0.02, 1))
+WGS_LEVELS = ((0.05, 2), (0.02, 1))
 WGS_MIN_AN = 2000
 LEVEL_POINTS = {0: 0, 1: 4, 2: 8}
-HIDE_WES_FRACTION = 0.05
+HIDE_WES_FRACTION = 0.02
 
 _SNV_ID = re.compile(r"^(?:chr)?[0-9XYxy]{1,2}-\d+-[ACGTNacgtn]+-[ACGTNacgtn]+$")
 _PLP = {"pathogenic", "likely pathogenic", "pathogenic/likely pathogenic", "likely pathogenic/pathogenic"}

@@ -3,6 +3,7 @@
 `scripts/acmg_engine/show_clinvar_record.py VARIATION_ID`：唯讀查某個 ClinVar 紀錄的每筆提交是否被算進 PS4（受影響個案）與原因。
 
 v10.90：個案清單與分類清單改為只 stat 各案登錄檔、有變動才重讀（`tertiary_output/_sample_list.json`），NFS v4.2 下主畫面不再每次開約 4,500 個小檔。
+v10.97：候選清單排除 VAF < 0.2 的非 Somatic 點（也不當隱性配對；`prioritization.LOW_VAF`，清單「顯示低 VAF」可列入）；院內常見第一級與隱藏門檻改為 WES 病人 ≥2%、本院 AF ≥0.02（`inhouse_common.py`）。
 v10.96：SpliceAI 改為直接查預先計算檔（`services/spliceai_lookup.py`），修正 VEP 插件因基因改名漏給分數；Research-only 個案的 In-house 引擎缺 SpliceAI 時自行補查（`runner.fill_spliceai`）。
 
 v10.95：In-house ACMG 規則 v1.17 開啟依基因頻率門檻（`frequency.gene_threshold`：by_class "3"、classes lof／coding、PM2 × 0.2），需 `gene_af.sqlite` 並 `build_engine_results.py --all --force`。

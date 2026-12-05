@@ -268,6 +268,35 @@ def test_case_candidate_list(omim, eng):
     assert "candidates" not in PR.annotate(variants, hpo=["HP:0002197"], engine=eng, rank=False)
 
 
+def test_low_vaf_left_out_of_candidates_and_pairs():
+    # 2026-12-05: VAF < 0.2 (non-somatic) neither forms a candidate nor pairs; somatic calls are not affected
+    assert PR.is_low_vaf({"alt_af": 0.085}) and not PR.is_low_vaf({"alt_af": 0.2})
+    assert not PR.is_low_vaf({"alt_af": 0.05, "somatic": True}) and not PR.is_low_vaf({})
+    lp, low = PR.Var("lp", 8, "het"), PR.Var("low", 7, "het", low_vaf=True)
+    ar = [PR.Disease(id="OMIM:1", name="AR disease", P=2, moi={"ar"})]
+    cand = PR.gene_candidates([lp, low], ar, sex="XX", test_type="WES")
+    assert cand["mode"] == "single" and cand["variants"] == ["lp"] and cand["same_gene"] == []
+    assert "low_vaf" not in cand
+    shown = PR.gene_candidates([lp, low], ar, sex="XX", test_type="WES", low_vaf=True)
+    assert shown["mode"] == "pair" and shown["low_vaf"] == ["low"]
+    assert PR.gene_candidates([low], ar, sex="XX", test_type="WES") is None
+    # the card score of a normal het no longer pairs with a low-VAF call
+    best = PR.evaluate_gene([lp, low], ar, sex="XX", test_type="WES")
+    assert best["lp"]["mode"] == "single" and best["lp"]["partner"] == ""
+
+
+def test_case_low_vaf_rows(omim, eng):
+    variants = {
+        "a": {"gene_symbol": "GENEB", "zygosity": "het", "prio_v_points": 2, "alt_af": 0.5},
+        "b": {"gene_symbol": "GENEA", "zygosity": "het", "prio_v_points": 4, "alt_af": 0.085},
+    }
+    info = PR.annotate(variants, hpo=["HP:0002197"], sex="F", test_type="WES", engine=eng)
+    assert [c["gene"] for c in info["candidates"]] == ["GENEB"] and info["candidate_count"] == 1
+    assert [c["gene"] for c in info["low_vaf_candidates"]] == ["GENEA"]
+    assert info["low_vaf_candidates"][0]["low_vaf"] == ["b"] and info["low_vaf_added"] == 1
+    assert "prio" in variants["b"]                               # the card still has its own score
+
+
 def _tx(csq, hgvs, ttype="protein_coding"):
     return {"Consequence": csq, "HGVS_C": hgvs, "transcript_type": ttype}
 
