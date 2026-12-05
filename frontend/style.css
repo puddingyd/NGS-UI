@@ -4235,6 +4235,15 @@ a.disease-needs-description-star:hover { background: #fff8c5; text-decoration: u
 .secondary-launch-panel .secondary-command {
   max-height: 300px;
 }
+/* .btn sets display:inline-flex, which would override the hidden attribute. */
+#secondary-launch-btn[hidden] { display: none; }
+/* The tmux screen: grow to fit the whole Nextflow progress list, no wrapping
+   (a wide pane keeps full process names; scroll sideways if needed). */
+.secondary-launch-panel .secondary-command.secondary-launch-screen {
+  max-height: 80vh;
+  white-space: pre;
+  overflow: auto;
+}
 .secondary-tmux-help {
   margin-top: 8px;
   font-size: 12px;

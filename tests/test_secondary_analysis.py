@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import os
 import shlex
 import subprocess
@@ -351,7 +352,8 @@ def test_launch_status_needs_the_dgx_work_root(monkeypatch, tmp_path):
 @pytest.mark.skipif(not __import__("shutil").which("tmux"), reason="tmux not installed")
 def test_launch_runs_the_batch_in_tmux_and_shows_its_log(monkeypatch, tmp_path):
     work = _launch_env(monkeypatch, tmp_path,
-                       "set -euo pipefail\necho running-batch\necho '[NGS2] DONE: test'\n")
+                       "set -euo pipefail\necho running-batch\ntput cols\n"
+                       "printf '\\033[32mgreen-part\\033[0m\\n'\necho '[NGS2] DONE: test'\n")
     assert secondary.launch_status()["can_launch"] is True
     try:
         info = secondary.launch("B1", "wes", user="tester")
@@ -361,6 +363,12 @@ def test_launch_runs_the_batch_in_tmux_and_shows_its_log(monkeypatch, tmp_path):
         assert "running-batch" in log["log"] and "由 NGS-UI 網頁啟動（tester" in log["log"]
         # The pane stays open (exec bash -i) like the copy-and-paste command.
         assert log["session_open"] is True
+        # Wide pane (Nextflow shows full process names), colours kept.
+        assert str(secondary.PANE_WIDTH) in log["screen"]
+        assert "\x1b[32mgreen-part" in log["screen"]
+        # The background loop saves the screen for the other host.
+        saved = _wait_for(lambda: (tmp_path / "jobs" / "B1" / "screen.txt").is_file())
+        assert saved
         with pytest.raises(secondary.LaunchConflict, match="已存在"):
             secondary.launch("B1", "WES")
         # The one-batch guard was released when the runner finished.
@@ -414,3 +422,22 @@ def test_launch_endpoint_returns_the_reason(monkeypatch, caplog):
     assert info.value.status_code == 400
     assert info.value.detail == "這台沒有 tmux。"
     assert "這台沒有 tmux。" in caplog.text
+
+
+@pytest.mark.skipif(not __import__("shutil").which("tmux"), reason="tmux not installed")
+def test_launch_log_widens_an_old_narrow_session(monkeypatch, tmp_path):
+    _launch_env(monkeypatch, tmp_path, "echo x\n")
+    job = tmp_path / "jobs" / "OLD"
+    job.mkdir(parents=True)
+    (job / "launch.json").write_text(json.dumps({"session": "ngs2_OLD", "host": secondary._host()}))
+    try:
+        subprocess.run(["tmux", "new-session", "-d", "-s", "ngs2_OLD",
+                        "bash -c 'sleep 1; tput cols; sleep 30'"], check=True)
+        secondary.launch_log("OLD")
+        size = subprocess.run(["tmux", "display", "-p", "-t", "=ngs2_OLD:", "#{window_width}"],
+                              capture_output=True, text=True).stdout.strip()
+        assert size == str(secondary.PANE_WIDTH)
+        log = _wait_for(lambda: (r := secondary.launch_log("OLD"))["screen"] and r)
+        assert log["screen"].strip() == str(secondary.PANE_WIDTH)
+    finally:
+        subprocess.run(["tmux", "kill-server"], capture_output=True)

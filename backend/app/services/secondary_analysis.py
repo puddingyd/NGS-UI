@@ -516,6 +516,12 @@ tmux attach -t "{session}"
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _LOG_TAIL_BYTES = 64 * 1024
+# A detached tmux session is 80x24 by default: Nextflow then shortens the
+# process names ("CAL…") and lists only ~20 processes ("Plus 21 more").
+PANE_WIDTH = 160
+PANE_HEIGHT = 100
+SCREEN_FILE = "screen.txt"
+_SGR_KEEP_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 
 def _session(batch_name: str) -> str:
@@ -596,8 +602,17 @@ def launch(batch_name: str, seq_type: str, *, user: str = "") -> dict:
     env_lines = "".join(
         f"export {key}={shlex.quote(os.environ[key])}\n"
         for key in ("PATH", "HOME", "USER", "LANG") if os.environ.get(key))
+    # Every 5 s, save what the pane shows (with colours) for the web page,
+    # also readable from the other host; stops when the session closes.
+    screen = shlex.quote(str(job_dir / SCREEN_FILE))
+    target = shlex.quote(f"={session}:")
+    snapshot = (
+        "( while tmux has-session -t " + shlex.quote(f"={session}") + " 2>/dev/null; do\n"
+        f"    tmux capture-pane -p -e -t {target} > {screen}.tmp 2>/dev/null && mv -f {screen}.tmp {screen}\n"
+        "    sleep 5\n"
+        "  done ) </dev/null >/dev/null 2>&1 &\n")
     starter.write_text(
-        "#!/bin/bash\n" + env_lines
+        "#!/bin/bash\n" + env_lines + snapshot
         + f"echo \"[NGS2] {batch}：由 NGS-UI 網頁啟動（{user or '?'}，$(date '+%F %T')）\" | tee -a {shlex.quote(str(log))}\n"
         + f"{guarded_run} 2>&1 | tee -a {shlex.quote(str(log))}\n"
         + "exec bash -i\n", encoding="utf-8")
@@ -611,7 +626,8 @@ def launch(batch_name: str, seq_type: str, *, user: str = "") -> dict:
     tmp.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, job_dir / "launch.json")
     try:
-        subprocess.run(["tmux", "new-session", "-d", "-s", session, f"bash {shlex.quote(str(starter))}"],
+        subprocess.run(["tmux", "new-session", "-d", "-x", str(PANE_WIDTH), "-y", str(PANE_HEIGHT),
+                        "-s", session, f"bash {shlex.quote(str(starter))}"],
                        check=True, capture_output=True, text=True, timeout=30)
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(f"tmux 啟動失敗：{(exc.stderr or exc.stdout or '').strip()}") from exc
@@ -648,14 +664,66 @@ def launch_log(batch_name: str) -> dict:
     text = _ANSI_RE.sub("", text)
     text = "\n".join(line.rsplit("\r", 1)[-1] for line in text.split("\n"))
     here = info.get("host") == _host()
-    alive = _tmux_alive(info.get("session") or _session(batch)) if here else None
+    session = info.get("session") or _session(batch)
+    alive = _tmux_alive(session) if here else None
+    screen = _capture_screen(session, job_dir) if alive else None
+    if screen is None:
+        try:
+            screen = (job_dir / SCREEN_FILE).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            screen = ""
+    screen = _trim_screen(screen)
     finished = None
-    for line in reversed(text.splitlines()):
+    plain_screen = _ANSI_RE.sub("", screen)
+    for line in reversed((text + "\n" + plain_screen).splitlines()):
         if line.startswith("[NGS2] DONE"):
             finished = "done"; break
         if line.startswith("[NGS2] FAILED") or line.startswith("[NGS2] 未啟動"):
             finished = "failed"; break
-    return {**info, "this_host": here, "session_open": alive, "finished": finished, "log": text}
+    return {**info, "this_host": here, "session_open": alive, "finished": finished,
+            "log": text, "screen": screen}
+
+
+def _trim_screen(text: str) -> str:
+    """Only colour codes are kept; trailing blank rows are dropped."""
+    text = _SGR_KEEP_RE.sub(lambda m: m.group(0) if m.group(0).endswith("m") else "", text or "")
+    lines = text.replace("\r", "").split("\n")
+    while lines and not _ANSI_RE.sub("", lines[-1]).strip():
+        lines.pop()
+    return "\n".join(line.rstrip() for line in lines)
+
+
+def _capture_screen(session: str, job_dir: Path) -> str | None:
+    """What the pane shows now (this host only), saved for the other host.
+
+    A session started before panes were made wide is widened once nobody is
+    attached, then left to follow the next terminal that attaches.
+    """
+    target = f"={session}:"
+    try:
+        size = subprocess.run(
+            ["tmux", "display", "-p", "-t", target, "#{session_attached} #{window_width}"],
+            capture_output=True, text=True, timeout=10)
+        attached, _, width = size.stdout.strip().partition(" ")
+        if size.returncode == 0 and attached == "0" and width.isdigit() and int(width) < PANE_WIDTH:
+            subprocess.run(["tmux", "resize-window", "-t", target,
+                            "-x", str(PANE_WIDTH), "-y", str(PANE_HEIGHT)],
+                           capture_output=True, timeout=10)
+            subprocess.run(["tmux", "set-option", "-w", "-t", target, "window-size", "latest"],
+                           capture_output=True, timeout=10)
+        out = subprocess.run(["tmux", "capture-pane", "-p", "-e", "-t", target],
+                             capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    try:
+        tmp = job_dir / f".{SCREEN_FILE}.tmp"
+        tmp.write_text(out.stdout, encoding="utf-8")
+        os.replace(tmp, job_dir / SCREEN_FILE)
+    except OSError:
+        pass
+    return out.stdout
 
 
 def cleanup_nf_work_command() -> dict:

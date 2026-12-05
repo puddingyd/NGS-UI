@@ -13669,10 +13669,74 @@ async function _secondaryRefreshLaunchLog() {
   }
   if (logEl) {
     const atBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 4;
-    logEl.textContent = info.log || "（尚無輸出）";
+    // The tmux screen (as in the terminal, with colours) when available;
+    // otherwise the plain output log.
+    const screen = info.screen || "";
+    logEl.classList.toggle("secondary-launch-screen", !!screen);
+    if (screen) logEl.innerHTML = _ansiToHtml(screen);
+    else logEl.textContent = info.log || "（尚無輸出）";
     if (atBottom) logEl.scrollTop = logEl.scrollHeight;
   }
   if (info.finished || info.session_open === false) _secondaryStopLaunchPoll();
+}
+
+// Terminal colours (SGR codes from tmux capture-pane -e) → escaped HTML spans.
+const _ANSI_COLORS = [
+  "#6e7681", "#ff7b72", "#3fb950", "#d29922", "#58a6ff", "#bc8cff", "#39c5cf", "#b1bac4",
+  "#8b949e", "#ffa198", "#56d364", "#e3b341", "#79c0ff", "#d2a8ff", "#56d4dd", "#ffffff",
+];
+function _ansi256(n) {
+  if (n < 16) return _ANSI_COLORS[n];
+  if (n >= 232) { const v = 8 + (n - 232) * 10; return `rgb(${v},${v},${v})`; }
+  const i = n - 16, c = [Math.floor(i / 36), Math.floor(i / 6) % 6, i % 6].map(x => (x ? 55 + x * 40 : 0));
+  return `rgb(${c[0]},${c[1]},${c[2]})`;
+}
+function _ansiToHtml(text) {
+  const esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  let st = {};
+  let out = "";
+  const open = () => {
+    const css = [];
+    if (st.fg) css.push(`color:${st.fg}`);
+    if (st.bg) css.push(`background:${st.bg}`);
+    if (st.bold) css.push("font-weight:600");
+    if (st.dim) css.push("opacity:.65");
+    if (st.italic) css.push("font-style:italic");
+    if (st.underline) css.push("text-decoration:underline");
+    return css.length ? `<span style="${css.join(";")}">` : "";
+  };
+  const parts = String(text).split(/(\x1b\[[0-9;]*m)/);
+  for (const part of parts) {
+    const m = /^\x1b\[([0-9;]*)m$/.exec(part);
+    if (!m) {
+      if (part) { const tag = open(); out += tag + esc(part.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "")) + (tag ? "</span>" : ""); }
+      continue;
+    }
+    const codes = (m[1] || "0").split(";").map(Number);
+    for (let i = 0; i < codes.length; i++) {
+      const c = codes[i];
+      if (c === 0) st = {};
+      else if (c === 1) st.bold = true;
+      else if (c === 2) st.dim = true;
+      else if (c === 3) st.italic = true;
+      else if (c === 4) st.underline = true;
+      else if (c === 22) { st.bold = false; st.dim = false; }
+      else if (c === 23) st.italic = false;
+      else if (c === 24) st.underline = false;
+      else if (c >= 30 && c <= 37) st.fg = _ANSI_COLORS[c - 30];
+      else if (c >= 90 && c <= 97) st.fg = _ANSI_COLORS[c - 90 + 8];
+      else if (c === 39) st.fg = null;
+      else if (c >= 40 && c <= 47) st.bg = _ANSI_COLORS[c - 40];
+      else if (c >= 100 && c <= 107) st.bg = _ANSI_COLORS[c - 100 + 8];
+      else if (c === 49) st.bg = null;
+      else if ((c === 38 || c === 48) && codes[i + 1] === 5) {
+        st[c === 38 ? "fg" : "bg"] = _ansi256(codes[i + 2] || 0); i += 2;
+      } else if ((c === 38 || c === 48) && codes[i + 1] === 2) {
+        st[c === 38 ? "fg" : "bg"] = `rgb(${codes[i + 2] || 0},${codes[i + 3] || 0},${codes[i + 4] || 0})`; i += 4;
+      }
+    }
+  }
+  return out;
 }
 
 // Refresh once; keep polling while the batch is still running.
