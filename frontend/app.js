@@ -13953,7 +13953,7 @@ async function _secondaryRefreshLaunchLog() {
     // otherwise the plain output log.
     const screen = info.screen || "";
     logEl.classList.toggle("secondary-launch-screen", !!screen);
-    if (screen) logEl.innerHTML = _ansiToHtml(screen, true);
+    if (screen) logEl.innerHTML = _ansiToHtml(screen);
     else logEl.textContent = info.log || "（尚無輸出）";
     if (atBottom) logEl.scrollTop = logEl.scrollHeight;
   }
@@ -13996,13 +13996,10 @@ function _ansi256(n) {
   const i = n - 16, c = [Math.floor(i / 36), Math.floor(i / 6) % 6, i % 6].map(x => (x ? 55 + x * 40 : 0));
   return `rgb(${c[0]},${c[1]},${c[2]})`;
 }
-// With lines=true each screen line becomes its own block (colour carried
-// across lines) so CSS can cut long lines with "…" instead of scrolling.
-function _ansiToHtml(text, lines = false) {
+function _ansiToHtml(text) {
   const esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   let st = {};
   let out = "";
-  const done = [];
   const open = () => {
     const css = [];
     if (st.fg) css.push(`color:${st.fg}`);
@@ -14017,12 +14014,7 @@ function _ansiToHtml(text, lines = false) {
   for (const part of parts) {
     const m = /^\x1b\[([0-9;]*)m$/.exec(part);
     if (!m) {
-      if (!part) continue;
-      const segs = lines ? part.split("\n") : [part];
-      segs.forEach((seg, k) => {
-        if (k > 0) { done.push(out); out = ""; }
-        if (seg) { const tag = open(); out += tag + esc(seg.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "")) + (tag ? "</span>" : ""); }
-      });
+      if (part) { const tag = open(); out += tag + esc(part.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "")) + (tag ? "</span>" : ""); }
       continue;
     }
     const codes = (m[1] || "0").split(";").map(Number);
@@ -14049,9 +14041,7 @@ function _ansiToHtml(text, lines = false) {
       }
     }
   }
-  if (!lines) return out;
-  done.push(out);
-  return done.map((l) => `<div class="secondary-screen-line">${l || " "}</div>`).join("");
+  return out;
 }
 
 // Refresh once; keep polling while the batch is still running.

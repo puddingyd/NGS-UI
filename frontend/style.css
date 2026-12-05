@@ -4242,21 +4242,16 @@ a.disease-needs-description-star:hover { background: #fff8c5; text-decoration: u
 /* .btn sets display:inline-flex, which would override the hidden attribute. */
 #secondary-launch-btn[hidden],
 #secondary-launch-close[hidden] { display: none; }
-/* The tmux screen: grow to fit the whole Nextflow progress list. Never scroll
-   sideways: each line is cut at the box edge with "…" (the pane is 130
-   columns, PANE_WIDTH, which normally fits the 920px modal at 10.5px). */
+/* The tmux screen: grow to fit the whole Nextflow progress list, no wrapping
+   (a wide pane keeps full process names). The pane is 130 columns
+   (PANE_WIDTH), which fits the 920px modal at 10.5px; narrower windows
+   scroll sideways. */
 .secondary-launch-panel .secondary-command.secondary-launch-screen {
   /* As tall as the modal allows (90vh) minus its padding and this panel's
      header, so the whole black screen fits in the window. */
   max-height: calc(90vh - 96px);
   white-space: pre;
-  overflow-x: hidden;
-  overflow-y: auto;
-}
-.secondary-launch-screen .secondary-screen-line {
-  white-space: pre;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow: auto;
 }
 .secondary-tmux-help {
   margin-top: 8px;
