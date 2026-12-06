@@ -127,7 +127,22 @@ def main() -> int:
             print(f"ERROR: ClinVar update failed: {exc}", file=sys.stderr)
             return 1
     print(json.dumps(manifest, ensure_ascii=False))
+    _rebuild_rescue_sites(args.vcf_output)
     return 0
+
+
+def _rebuild_rescue_sites(vcf: Path) -> None:
+    """Research-only ClinVar rescue site list follows the weekly ClinVar.
+    Best-effort: the tertiary worker rebuilds it anyway when it is stale."""
+    try:
+        from app.services import clinvar_rescue
+        bed = clinvar_rescue.target_bed()
+        if not bed.is_file():
+            print(f"ClinVar rescue site list skipped (target BED not found: {bed})")
+            return
+        clinvar_rescue.ensure_sites(clinvar=vcf, bed=bed)
+    except Exception as exc:  # noqa: BLE001
+        print(f"WARNING: ClinVar rescue site list not rebuilt: {exc}", file=sys.stderr)
 
 
 if __name__ == "__main__":

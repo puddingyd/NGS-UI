@@ -6,6 +6,10 @@
 
 ## 版本紀錄
 
+### v10.110 — 2026-12-06
+
+- 院內（NCKUH）WES 的三級分析勾選 Research-only 時，會另外補判 capture 範圍外 100 bp 內的 ClinVar 致病／疑似致病位點。二級只在 capture 範圍內呼叫變異，這些位點（多為剪接、內含子、5′UTR，例如 TH c.-70G>A）原本完全看不到。補判以二級的 BAM 用相同的 HaplotypeCaller 與 DeepVariant 在這些位置呼叫，只保留和 ClinVar 相同的變異，再走一般的三級註解、ACMG 與排序，所以會出現在主畫面、搜尋基因與候選清單。卡片標示「target 外 ClinVar 補判」，請以 IGV 確認。WES 的 DP ≥ 20 門檻照舊。原本的二級與三級結果檔都不改；已分析的個案重跑三級並勾 Research-only 即可，不需重跑二級。
+
 ### v10.109 — 2026-12-06
 
 - 二級分析的批次失敗時，執行狀態旁會出現「Resume (重跑)」按鈕：用同樣的 sample 再跑一次，會先關閉上次的 tmux 視窗，再以 Nextflow -resume 執行，已完成的步驟直接沿用、不會重算；DGM 與 DGX 都能按（DGM 經 SSH 在 DGX 執行），狀態列會標示「resume 第 N 次」。

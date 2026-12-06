@@ -31,7 +31,10 @@ Batch use (the tertiary worker)::
     scripts/postprocess_batch.py --manifest batch.json [--research-only] [...]
 
 with ``batch.json`` = ``{"samples": [{"sample", "work_tsv", "raw_tsv",
-"post_dir", "seq_type"}, ...]}``.
+"post_dir", "seq_type"}, ...]}``.  An entry with ``"rescue_of": SID`` holds the
+Research-only ClinVar rescue rows of that case: annotated in the same steps,
+saved as ``{SID}.clinvar_rescue.annotated.tsv`` and merged into the case's
+review TSV (it gets no overlay, review or index of its own).
 
 Markers on stdout drive the worker's progress/log summary:
     [post-processing-step] <step> start|done elapsed=Ns       (batch-wide)
@@ -181,7 +184,8 @@ def load_samples(args: argparse.Namespace) -> list[dict]:
             # legacy invocations point directly below tertiary_output/<SID>/.
             sid = (work.parent.parent.name if work.parent.name == "08_postprocessing" else work.parent.name)
         post.mkdir(parents=True, exist_ok=True)
-        samples.append({"sample": sid, "work": work, "raw": raw, "post": post, "seq": seq})
+        samples.append({"sample": sid, "work": work, "raw": raw, "post": post, "seq": seq,
+                        "rescue_of": str(entry.get("rescue_of") or "")})
     if len({s["sample"] for s in samples}) != len(samples):
         raise SystemExit("ERROR: duplicate sample in post-processing batch")
     return samples
@@ -446,6 +450,23 @@ def run_tails(args: argparse.Namespace, samples: list[dict], prefetch: Path | No
         raise SystemExit(1)
 
 
+def save_rescue_annotations(samples: list[dict]) -> None:
+    """Publish annotated ClinVar-rescue rows beside their case (08) and drop
+    the per-entry side files the annotators wrote under the entry name."""
+    import shutil
+    for s in samples:
+        parent = s.get("rescue_of")
+        if not parent:
+            continue
+        target = s["post"] / f"{parent}.clinvar_rescue.annotated.tsv"
+        tmp = target.with_name("." + target.name + ".tmp")
+        shutil.copyfile(s["work"], tmp)
+        os.replace(tmp, target)
+        for name in ("clinvar_comparison.json", "litvar2_annotation.json"):
+            (s["post"] / f"{s['sample']}.{name}").unlink(missing_ok=True)
+        emit(f"[clinvar-rescue] {parent}: annotated rescue rows → {target}")
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
     samples = load_samples(args)
@@ -469,9 +490,14 @@ def main(argv=None) -> int:
         workdir = Path(tmp)
         run_annotation_steps(args, samples, workdir)
         prefetch = prefetch_gpn(args, samples, workdir)
-        run_tails(args, samples, prefetch)
+        # Rescue rows (Research-only, in-house WES) are annotated with their
+        # case, then merged into its review TSV by the case's own tail.
+        save_rescue_annotations(samples)
+        run_tails(args, [s for s in samples if not s["rescue_of"]], prefetch)
     emit("================================================================")
     for s in samples:
+        if s["rescue_of"]:
+            continue
         emit(f"  done. {s['sample']}: raw TSV {s['raw']}; sparse overlay {s['post'] / (s['sample'] + '.snv_annotations.sqlite')}")
     emit("================================================================")
     return 0

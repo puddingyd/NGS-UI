@@ -59,7 +59,7 @@ from ..config import (NGS_UI_HOME, PIPELINE_OUT_ROOT, REPO_ROOT,
                        TERTIARY_JOBS_DIR)
 from ..services import dragen_jobs, mitomap_mito, roh, sample_layout, dragen_cnv_rescue, gba, specialized
 from ..services import nextflow_work, tertiary_workspace, postprocessing_log, tertiary_progress
-from ..services import parallel_tsv, category_store
+from ..services import parallel_tsv, category_store, clinvar_rescue
 
 
 def __getattr__(name):
@@ -106,7 +106,8 @@ MANAGED_POSTPROCESSING_NAMES = {
     "ploidy_qc.txt",
     "cnv.annotated.tsv",
     "sv.annotated.tsv",
-} | roh.MANAGED_NAMES | dragen_cnv_rescue.MANAGED_NAMES | gba.MANAGED_NAMES | specialized.MANAGED_NAMES
+} | roh.MANAGED_NAMES | dragen_cnv_rescue.MANAGED_NAMES | gba.MANAGED_NAMES | specialized.MANAGED_NAMES \
+  | clinvar_rescue.MANAGED_NAMES
 
 
 def _run_automap_for_roh(
@@ -1723,6 +1724,137 @@ def _run_prs_postprocessing(samples, job_id):
     return children
 
 
+def _add_annotation_warnings(job_id: str, warnings: list[str]) -> None:
+    if not warnings:
+        return
+    existing = (dragen_jobs.load_state(job_id) or {}).get('annotation_warnings') or []
+    _update(job_id, annotation_warnings=list(dict.fromkeys(existing + warnings)))
+
+
+def _run_clinvar_rescue(
+    job_id: str,
+    *,
+    samples: list[dict],
+    mode: str,
+    staging_root: Path,
+    nf_config: Path,
+    nf_work: Path,
+    nf_launch: Path,
+) -> dict[str, Path]:
+    """Research-only rescue of ClinVar P/LP sites just outside the capture
+    target (in-house WES only; see services/clinvar_rescue.py).
+
+    Best-effort: any failure is a warning and the case is published without
+    rescue rows.  Writes ``08/{SID}.clinvar_rescue.{acmg.tsv,json}`` in the
+    staged sample directory and returns ``{SID: rescue raw TSV}``.  Secondary
+    output and the case's 00-07 are only read.
+    """
+    eligible = [s for s in samples if mode == "inhouse" and str(s.get("seq_type")).upper() == "WES"]
+    if not eligible:
+        return {}
+    _set_step(job_id, "clinvar-rescue")
+    started = time.monotonic()
+    warnings: list[str] = []
+    try:
+        site_manifest = clinvar_rescue.ensure_sites(log=_log)
+    except Exception as exc:  # noqa: BLE001 — Research-only extra, never a release gate
+        _log(f"[clinvar-rescue] skipped: site list unavailable: {exc}")
+        _add_annotation_warnings(job_id, [f"ClinVar target 外補判未執行：位點清單無法建立（{exc}）"])
+        return {}
+    sites = clinvar_rescue.load_sites()
+    _log(f"[clinvar-rescue] {len(eligible)} sample(s); {len(sites)} ClinVar P/LP sites "
+         f"outside the target (≤{clinvar_rescue.PAD} bp; ClinVar {site_manifest.get('clinvar_release')})")
+    rescue_root = TERTIARY_JOBS_DIR / job_id / "clinvar_rescue"
+    summaries: dict[str, dict] = {}
+
+    def call(sample: dict) -> tuple[str, dict]:
+        source_sid = sample["source_sample_id"]
+        input_dir = _pipeline_input_dir(Path(sample["vcf_path"]), mode)
+        return sample["sample_id"], clinvar_rescue.call_sample(
+            source_sample_id=source_sid, input_dir=input_dir,
+            out_dir=rescue_root / clinvar_rescue.pseudo_id(source_sid), sites=sites, log=_log,
+        )
+
+    workers = max(1, min(len(eligible), (os.cpu_count() or 2) // max(1, clinvar_rescue.threads()), 4))
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(call, sample): sample for sample in eligible}
+        for future, sample in futures.items():
+            try:
+                sid, summary = future.result()
+                summaries[sid] = summary
+            except Exception as exc:  # noqa: BLE001
+                _log(f"[clinvar-rescue] {sample['sample_id']}: calling failed: {exc}")
+                warnings.append(f"ClinVar target 外補判 {sample['sample_id']} 失敗：{str(exc).splitlines()[0]}")
+    called = [sample for sample in eligible if (summaries.get(sample["sample_id"]) or {}).get("called")]
+    nextflow_status = "not_needed"
+    if called:
+        sheet = TERTIARY_JOBS_DIR / job_id / "clinvar_rescue_samplesheet.csv"
+        with sheet.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=["sample_id", "pipeline_type", "input_dir", "seq_type", "hpo"])
+            writer.writeheader()
+            for sample in called:
+                pseudo = clinvar_rescue.pseudo_id(sample["source_sample_id"])
+                writer.writerow({"sample_id": pseudo, "pipeline_type": "nckuh",
+                                 "input_dir": str(rescue_root / pseudo), "seq_type": "WES", "hpo": ""})
+        command = [
+            "nextflow", "-c", str(nf_config), "run", str(config.TERTIARY_CODE_DIR / "main_tertiary.nf"),
+            "-profile", config.TERTIARY_PROFILE, "-work-dir", str(nf_work),
+            "--pipeline_type", "nckuh", "--samplesheet", str(sheet), "--out_dir", str(staging_root),
+            "--run_pgx", "false", "--academic_dbnsfp", "true",
+            "-ansi-log", "false", "-resume",
+        ]
+        run_cmd = tertiary_workspace.nextflow_command(
+            command, _nf_work_root(), "nckuh", job_id, config.TERTIARY_ENV_SCRIPT,
+            sys.executable, REPO_ROOT / "backend",
+        )
+        lock = _acquire_nextflow_cache_lock(mode)
+        try:
+            _run(run_cmd, label="ClinVar rescue: tertiary annotation", cwd=nf_launch)
+            nextflow_status = "done"
+        except Exception as exc:  # noqa: BLE001
+            nextflow_status = "failed"
+            _log(f"[clinvar-rescue] tertiary annotation failed: {exc}")
+            warnings.append(f"ClinVar target 外補判的三級註解失敗：{exc}")
+        finally:
+            _release_nextflow_cache_lock(lock)
+    results: dict[str, Path] = {}
+    for sample in eligible:
+        sid, source_sid = sample["sample_id"], sample["source_sample_id"]
+        summary = summaries.get(sid)
+        if summary is None:
+            continue
+        pseudo = clinvar_rescue.pseudo_id(source_sid)
+        post_dir = staging_root / source_sid / sample_layout.POSTPROCESSING_DIRNAME
+        post_dir.mkdir(parents=True, exist_ok=True)
+        staged_tsv = staging_root / pseudo / "03_acmg" / f"{pseudo}.snv_indel.acmg.tsv"
+        status = "no_variant"
+        if summary.get("called"):
+            if nextflow_status == "done" and staged_tsv.is_file():
+                target = post_dir / f"{sid}.clinvar_rescue.acmg.tsv"
+                shutil.copyfile(staged_tsv, target)
+                results[sid] = target
+                status = "annotated"
+            else:
+                status = "annotation_failed"
+                if nextflow_status == "done":
+                    warnings.append(f"ClinVar target 外補判 {sid}：三級沒有產生註解結果")
+        shutil.rmtree(staging_root / pseudo, ignore_errors=True)
+        record = {**summary, "status": status, "job_id": job_id,
+                  "site_list": {k: site_manifest.get(k) for k in
+                                ("clinvar_release", "clinvar_vcf", "target_bed", "target_bed_md5", "pad", "window", "counts")}}
+        record.pop("vcf", None)
+        (post_dir / f"{sid}.clinvar_rescue.json").write_text(
+            json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        _log(postprocessing_log.event(sid, "clinvar-rescue", status, detail=f"called={summary.get('called')}"))
+    shutil.rmtree(rescue_root, ignore_errors=True)
+    _update(job_id, clinvar_rescue={sid: {k: summaries[sid].get(k) for k in ("called", "sites_tested", "seconds")}
+                                    for sid in summaries})
+    _add_annotation_warnings(job_id, warnings)
+    _log(f"[clinvar-rescue] done in {time.monotonic() - started:.0f}s")
+    return results
+
+
 CANCEL_POLL_SECONDS = 2.0
 
 
@@ -1882,6 +2014,7 @@ def main() -> int:
         # belong to Nextflow -resume.
         existing_by_sid: dict[str, dict[str, Path]] = {}
         pending_samples: list[dict] = list(samples)
+        rescue_raw_by_sid: dict[str, Path] = {}
         for sample in samples:
             sid = sample["sample_id"]
             source_sid = sample["source_sample_id"]
@@ -2085,6 +2218,11 @@ def main() -> int:
                         require_pgx=not args.without_pgx,
                     )
                     existing_by_sid[sid] = outputs
+                if args.research_only:
+                    rescue_raw_by_sid = _run_clinvar_rescue(
+                        job_id, samples=pending_samples, mode=mode, staging_root=staging_root,
+                        nf_config=nf_config, nf_work=nf_work, nf_launch=nf_launch,
+                    )
         # 4. Prepare job-private 08_postprocessing beside staged 00-07.
         _set_step(job_id, "prepare-postprocessing")
         postprocessing_started = time.monotonic()
@@ -2330,8 +2468,9 @@ def main() -> int:
             for sample in chunk:
                 sid = sample["sample_id"]
                 post_dir = staged_sample_dir_by_sid[sid] / sample_layout.POSTPROCESSING_DIRNAME
-                for stale_work in post_dir.glob(".snv_indel.*.working.tsv"):
-                    stale_work.unlink(missing_ok=True)
+                for pattern in (".snv_indel.*.working.tsv", ".clinvar_rescue.*.working.tsv"):
+                    for stale_work in post_dir.glob(pattern):
+                        stale_work.unlink(missing_ok=True)
                 work_tsv = post_dir / f".snv_indel.{job_id}.working.tsv"
                 work_tsvs.append(work_tsv)
                 entries.append({
@@ -2341,6 +2480,20 @@ def main() -> int:
                     "post_dir": str(post_dir),
                     "seq_type": sample["seq_type"],
                 })
+                rescue_raw = rescue_raw_by_sid.get(sid)
+                if rescue_raw is not None:
+                    # Annotated with the case, saved as {SID}.clinvar_rescue.annotated.tsv
+                    # and merged into the review TSV (postprocess_batch.py).
+                    rescue_work = post_dir / f".clinvar_rescue.{job_id}.working.tsv"
+                    work_tsvs.append(rescue_work)
+                    entries.append({
+                        "sample": f"{sid}.clinvar_rescue",
+                        "work_tsv": str(rescue_work),
+                        "raw_tsv": str(rescue_raw),
+                        "post_dir": str(post_dir),
+                        "seq_type": sample["seq_type"],
+                        "rescue_of": sid,
+                    })
             previous_sigterm = signal.getsignal(signal.SIGTERM)
 
             def cleanup_work_on_sigterm(_signum, _frame, work_tsvs=work_tsvs):

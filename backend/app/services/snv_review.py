@@ -18,7 +18,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import gpn_msa, gpn_star, storage
+from . import clinvar_rescue, gpn_msa, gpn_star, storage
 from .snv_overlay import OverlayReader, overlay_signature, row_key
 from .snv_rows import is_reportable_raw_row
 
@@ -286,24 +286,44 @@ def is_review_retained(
     )
 
 
-def _base_review_source(raw_tsv, test_type, overlay_path):
+def _base_review_source(raw_tsv, test_type, overlay_path, rescue_tsv=None):
     stat = Path(raw_tsv).stat()
-    return {
+    source = {
         "raw_mtime_ns": stat.st_mtime_ns, "raw_size": stat.st_size,
         "max_gnomad_g_af": MAX_GNOMAD_G_AF, "test_type": test_type,
         "wes_dp_hard_floor": WES_DP_HARD_FLOOR if test_type == "WES" else None,
         "candidate_bed": _bed_signature(_candidate_bed_path()),
         "overlay": overlay_signature(raw_tsv, overlay_path),
     }
+    # Research-only ClinVar rescue rows (in-house WES). Only present when the
+    # file exists, so existing review manifests stay valid.
+    if rescue_tsv is not None:
+        try:
+            rescue_stat = Path(rescue_tsv).stat()
+        except OSError:
+            rescue_stat = None
+        if rescue_stat is not None:
+            source[RESCUE_KEY] = {"size": rescue_stat.st_size, "mtime_ns": rescue_stat.st_mtime_ns}
+    return source
+
+
+RESCUE_KEY = "clinvar_rescue"
 
 
 def _base_changes(current, source):
     # File locations are ignored (size/mtime still count): see storage.without_paths.
-    return [key for key, value in source.items() if (
+    changed = [key for key, value in source.items() if (
         _filter_test_type(current.get(key)) != _filter_test_type(value)
         if key == "test_type"
         else storage.without_paths(current.get(key)) != storage.without_paths(value)
     )]
+    if RESCUE_KEY in current and RESCUE_KEY not in source:
+        changed.append(RESCUE_KEY)   # rescue rows were removed
+    return changed
+
+
+def _rescue_tsv_for(review_tsv, rescue_tsv=None):
+    return Path(rescue_tsv) if rescue_tsv is not None else clinvar_rescue.review_rescue_path(review_tsv)
 
 
 def _paths(raw_tsv, options):
@@ -341,7 +361,8 @@ def _serialize_review(function):
                 # GPN work builds its replacement. Never return a stale raw/filter
                 # generation merely because a writer happens to be busy.
                 if not options.get('compute_gpn', True) and review.is_file():
-                    source = _base_review_source(raw_tsv, (options.get('test_type') or 'WES').upper(), options.get('overlay_path'))
+                    source = _base_review_source(raw_tsv, (options.get('test_type') or 'WES').upper(), options.get('overlay_path'),
+                                                 _rescue_tsv_for(review, options.get('rescue_tsv')))
                     if not _base_changes(_read_manifest(marker), source):
                         _log_perf('snv_review.ensure', waiting, action='busy-reuse', review=review.name)
                         return review
@@ -460,8 +481,14 @@ def ensure_review_tsv(
     require_gpn_star: bool = False,
     force_gpn_star: bool = False,
     compute_gpn: bool = True,
+    rescue_tsv: Path | None = None,
 ) -> Path:
     """Return a compact review TSV with MSA and opt-in Research-only Star.
+
+    Annotated Research-only ClinVar rescue rows (``rescue_tsv``, default the
+    ``{SID}.clinvar_rescue.annotated.tsv`` beside the review TSV) are appended
+    under the same retention rule; raw rows win over a rescue row of the
+    same variant.
 
     Loaders omit research_only to inherit the persisted explicit opt-in.
     Legacy manifests without that flag never enable new Star annotation.
@@ -490,7 +517,8 @@ def ensure_review_tsv(
     if require_gpn_star and not star_enabled:
         raise ValueError("GPN-Star requires explicit Research-only opt-in")
     candidate_bed_path = _candidate_bed_path()
-    base_source = _base_review_source(raw_tsv, test_type_key, overlay_path)
+    rescue_path = _rescue_tsv_for(review_tsv, rescue_tsv)
+    base_source = _base_review_source(raw_tsv, test_type_key, overlay_path, rescue_path)
     changed_fields = _base_changes(current, base_source)
     non_gpn_matches = not changed_fields
     if not compute_gpn and review_tsv.is_file() and non_gpn_matches:
@@ -557,6 +585,13 @@ def ensure_review_tsv(
         for field in overlay.fields:
             if field not in fieldnames:
                 fieldnames.append(field)
+        rescue_rows = (clinvar_rescue.read_rows(rescue_path)
+                       if RESCUE_KEY in base_source else [])
+        for row in rescue_rows[:1]:
+            for field in row:
+                if field not in fieldnames:
+                    fieldnames.append(field)
+        raw_keys: set = set()
         with tmp.open("w", encoding="utf-8", newline="") as dst:
             writer = csv.DictWriter(
                 dst, fieldnames=fieldnames, delimiter="\t",
@@ -566,6 +601,8 @@ def ensure_review_tsv(
             batch: list[dict[str, str]] = []
             for row in reader:
                 scanned += 1
+                if rescue_rows:
+                    raw_keys.add(clinvar_rescue.row_id(row))
                 clinically_changed = row_key(row) in clinvar_change_keys
                 keep = is_review_retained(
                     row,
@@ -581,6 +618,13 @@ def ensure_review_tsv(
                         batch.clear()
             if batch:
                 writer.writerows(overlay.apply_many(batch))
+            for row in rescue_rows:
+                # Already annotated in post-processing; same retention rule.
+                if clinvar_rescue.row_id(row) in raw_keys or not is_review_retained(
+                        row, test_type=test_type_key, bed=candidate_bed):
+                    continue
+                writer.writerow(row)
+                kept += 1
     try:
         if compute_gpn:
             payload, _ = _refresh_gpn_annotations(tmp, source, {}, **annotation_options)

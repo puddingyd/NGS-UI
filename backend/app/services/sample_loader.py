@@ -50,6 +50,7 @@ from . import (
     annotation_versions,
     analyses_store,
     clinvar_latest_store,
+    clinvar_rescue,
     cnv_disease_selection,
     disease_picks,
     gene_disease_store,
@@ -666,20 +667,22 @@ def _case_snv_variants_by_id(sample_dir: Path, wanted: set[str]) -> dict[str, di
     with snv_overlay.OverlayReader(
         raw_tsv, sample_layout.snv_overlay_path(sample_id)
     ) as overlay:
-        for row in overlay.apply_many(rows or []):
-            try:
-                variant = _row_to_variant(row)
-            except (KeyError, TypeError, ValueError):
-                continue
-            if variant.get("id") in wanted:
-                # A genomic variant can have several transcript rows (and
-                # even overlap different genes, such as TSC2/PKD1).  The main
-                # sample loader merges those rows before applying the saved
-                # selected_transcript_key.  Do the same on the lightweight
-                # case-list path; assigning by id here used to let the final
-                # raw row silently replace the transcript chosen by the
-                # reviewer.
-                merge_snv_variant_row(variants, variant)
+        rows = overlay.apply_many(rows or [])
+    rows = rows + _rescue_rows_by_ids(sample_id, wanted - {_variant_id_from_row(r) for r in rows})
+    for row in rows:
+        try:
+            variant = _row_to_variant(row)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if variant.get("id") in wanted:
+            # A genomic variant can have several transcript rows (and
+            # even overlap different genes, such as TSC2/PKD1).  The main
+            # sample loader merges those rows before applying the saved
+            # selected_transcript_key.  Do the same on the lightweight
+            # case-list path; assigning by id here used to let the final
+            # raw row silently replace the transcript chosen by the
+            # reviewer.
+            merge_snv_variant_row(variants, variant)
     for vid, variant in somatic.load_variants(sample_id, wanted=wanted).items():
         variants.setdefault(vid, variant)
     gba.merge(variants, sample_id)
@@ -1235,6 +1238,7 @@ def _enrich_snv_variants(
             v["Inheritance"] = "AR"
     litvar2_on_demand.apply_cached(variants, sample_id)
     roh.annotate_variants(variants, sample_id)
+    clinvar_rescue.mark_variants(variants, sample_id)
     _attach_engine_acmg(variants, sample_id)
     return pheno_by_gene
 
@@ -1247,7 +1251,7 @@ def acmg_engine_detail(sample_id: str, variant_id: str) -> dict | None:
             return None
         rows = snv_gene_index.query_rows_by_ids(raw_tsv, {vid}, sample_layout.snv_gene_index_path(sample_id))
         if not rows:
-            return None
+            return _rescue_rows_by_ids(sample_id, {vid}) or None
         with snv_overlay.OverlayReader(raw_tsv, sample_layout.snv_overlay_path(sample_id)) as overlay:
             return overlay.apply_many(rows)
     try:
@@ -1689,6 +1693,23 @@ def _scan_raw_snv_rows_by_genes(raw_tsv: Path, genes: set[str]) -> list[dict[str
     return out
 
 
+def _rescue_rows_by_ids(sample_id: str, wanted: set[str]) -> list[dict[str, str]]:
+    """Research-only ClinVar rescue rows (already annotated) for these ids."""
+    return [row for row in clinvar_rescue.sample_rows(sample_id)
+            if is_reportable_raw_row(row) and clinvar_rescue.row_id(row) in wanted]
+
+
+def _rescue_rows_by_genes(sample_id: str, genes: set[str]) -> list[dict[str, str]]:
+    out = []
+    for row in clinvar_rescue.sample_rows(sample_id):
+        if not is_reportable_raw_row(row):
+            continue
+        gene, _hgnc_id = panel_deadzone.canonical_gene_symbol(row.get("GENE") or "", row.get("HGNC_ID") or "")
+        if gene.upper() in genes:
+            out.append(row)
+    return out
+
+
 def _supplement_marked_snv_variants(
     variants: dict[str, dict],
     categories: dict[str, list[str]],
@@ -1721,10 +1742,12 @@ def _supplement_marked_snv_variants(
             missing=len(missing),
             rows=len(rows),
         )
-        if not rows:
-            return
     with snv_overlay.OverlayReader(raw_tsv, overlay_path) as overlay:
         rows = overlay.apply_many(rows)
+    found = {_variant_id_from_row(row) for row in rows}
+    rows = rows + _rescue_rows_by_ids(sample_id, missing - found)
+    if not rows:
+        return
     extra = _variants_from_rows(rows, test_type=test_type)
     _enrich_snv_variants(extra, sample_id, sidecar_dir)
     for vid, variant in extra.items():
@@ -2882,7 +2905,7 @@ def search_snv_by_genes(
         with snv_overlay.OverlayReader(
             raw_tsv, sample_layout.snv_overlay_path(sample_id)
         ) as overlay:
-            indexed_rows = overlay.apply_many(indexed_rows)
+            indexed_rows = overlay.apply_many(indexed_rows) + _rescue_rows_by_genes(sample_id, wanted)
         variants = _variants_from_rows(indexed_rows, test_type=test_type)
         _attach_engine_acmg(variants, sample_id, rows=indexed_rows, test_type=test_type)
         _enrich_snv_variants(variants, sample_id, sidecar_dir)
@@ -2895,6 +2918,7 @@ def search_snv_by_genes(
             raw_tsv, sample_layout.snv_overlay_path(sample_id)
         ) as overlay:
             indexed_rows = overlay.apply_many(indexed_rows)
+        indexed_rows = indexed_rows + _rescue_rows_by_genes(sample_id, wanted)
         variants = _variants_from_rows(indexed_rows, test_type=test_type)
         _attach_engine_acmg(variants, sample_id, rows=indexed_rows, test_type=test_type)
         _enrich_snv_variants(variants, sample_id, sidecar_dir)
