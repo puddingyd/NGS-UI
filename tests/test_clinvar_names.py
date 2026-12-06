@@ -91,3 +91,63 @@ def test_missing_table_changes_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv("NGS_UI_CLINVAR_NAMES_DB", str(tmp_path / "none.sqlite"))
     variants = {"x": {"HGVS_C": ".", "clinvar_variation_id": "526213"}}
     assert clinvar_names.fill_missing_hgvs(variants) == 0 and variants["x"]["HGVS_C"] == "."
+
+
+GTF = "\n".join("\t".join(f) for f in [
+    # TH-like minus-strand transcript: 5′UTR = 2171815-2171787 (29 nt).
+    ["chr11", "Ensembl", "transcript", "2163929", "2171815", ".", "-", ".",
+     'gene_id "ENSG1"; transcript_id "ENST00000352909.8"; gene_name "TH"; db_xref "RefSeq:NM_000360.4";'],
+    ["chr11", "Ensembl", "exon", "2171700", "2171815", ".", "-", ".", 'transcript_id "ENST00000352909.8";'],
+    ["chr11", "Ensembl", "CDS", "2171700", "2171786", ".", "-", "0", 'transcript_id "ENST00000352909.8";'],
+    ["chr11", "Ensembl", "exon", "2163929", "2164100", ".", "-", ".", 'transcript_id "ENST00000352909.8";'],
+    ["chr11", "Ensembl", "CDS", "2164050", "2164100", ".", "-", "0", 'transcript_id "ENST00000352909.8";'],
+    ["chr11", "Ensembl", "stop_codon", "2164047", "2164049", ".", "-", "0", 'transcript_id "ENST00000352909.8";'],
+    # Plus strand: 3′UTR 1091-1100 (10 nt) after a stop codon at 1088-1090.
+    ["chr1", "Ensembl", "transcript", "1000", "1100", ".", "+", ".",
+     'transcript_id "ENST00000000001.1"; gene_name "AAA";'],
+    ["chr1", "Ensembl", "exon", "1000", "1100", ".", "+", ".", 'transcript_id "ENST00000000001.1";'],
+    ["chr1", "Ensembl", "CDS", "1005", "1087", ".", "+", "0", 'transcript_id "ENST00000000001.1";'],
+    ["chr1", "Ensembl", "stop_codon", "1088", "1090", ".", "+", "0", 'transcript_id "ENST00000000001.1";'],
+]) + "\n"
+
+GENOMIC_ONLY = SUMMARY.replace("NM_199292.3(TH):c.-70G>A", "NC_000011.10:g.2171856C>T")
+
+
+def _build_with_gtf(tmp_path, monkeypatch, summary_text):
+    summary = tmp_path / "variant_summary.txt.gz"
+    with gzip.open(summary, "wt") as handle:
+        handle.write(summary_text)
+    gtf = tmp_path / "MANE.GRCh38.v1.4.ensembl_genomic.gtf.gz"
+    with gzip.open(gtf, "wt") as handle:
+        handle.write(GTF)
+    monkeypatch.setenv("NGS_UI_CLINVAR_NAMES_DB", str(tmp_path / "names.sqlite"))
+    result = clinvar_names.build(summary, mane_gtf=gtf)
+    return summary, gtf, result
+
+
+def test_mane_structure_and_flank_numbering(tmp_path, monkeypatch):
+    summary, gtf, result = _build_with_gtf(tmp_path, monkeypatch, GENOMIC_ONLY)
+    assert result["mane_transcripts"] == 2
+    assert clinvar_names.is_current(summary, mane_gtf=gtf) and not clinvar_names.is_current(summary)
+    tx = clinvar_names.mane_transcripts(["ENST00000352909.8", "ENST00000000001"])
+    th, aaa = tx["ENST00000352909"], tx["ENST00000000001"]
+    assert (th["utr5"], th["utr3"], th["nm"], th["chrom"]) == (29, 2164046 - 2163929 + 1, "NM_000360.4", "11")
+    assert (aaa["utr5"], aaa["utr3"]) == (5, 10)
+    assert clinvar_names.flank_hgvs_c(th, 2171856, "C", "T") == "c.-70G>A"
+    assert clinvar_names.flank_hgvs_c(aaa, 999, "A", "G") == "c.-6A>G"
+    assert clinvar_names.flank_hgvs_c(aaa, 1103, "C", "T") == "c.*13C>T"
+    assert clinvar_names.flank_hgvs_c(aaa, 1050, "C", "T") is None      # inside the transcript
+    assert clinvar_names.flank_hgvs_c(aaa, 1103, "CA", "C") is None     # substitutions only
+
+
+def test_genomic_only_clinvar_name_uses_the_mane_computation(tmp_path, monkeypatch):
+    _build_with_gtf(tmp_path, monkeypatch, GENOMIC_ONLY)
+    path = tmp_path / "s.tsv"
+    _tsv(path, TH_ROWS + [dict(TH_ROWS[0], POS=2171900, CLINVAR_VARIATION_ID="", CLINVAR_SIG="")])
+    variants, _ = snv_tsv.load_snv_tsv(path, test_type="WES")
+    variants["chr11-2171856-C-T"]["refseq_transcript"] = "NM_000360.4"
+    assert clinvar_names.fill_missing_hgvs(variants) == 1
+    v = variants["chr11-2171856-C-T"]
+    assert v["HGVS"] == "TH:NM_000360.4:c.-70G>A" and v["hgvs_source"] == "mane"
+    assert v["hgvs_from_clinvar"] is False
+    assert variants["chr11-2171900-C-T"]["HGVS_C"] in ("", ".")          # no ClinVar record: untouched

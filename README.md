@@ -7,7 +7,7 @@ v10.98：datalake 預設改用 `/datalake_Intermediate`、`/datalake_Raw/datalak
 v10.97：平台參考資料庫與工具改放各主機本機 `/home/pipeline/reference/hg38/ngs_ui/`（`NGS_UI_BIOTOOLS_DIR`，`scripts/ngs_ui_reference.py` check／relocate／sync）；UI 新增的 custom panel 改存 `NGS_UI_HOME/custom_panels/`（`scripts/move_user_custom_panels.py` 搬移既有的）；CNV rescue 改用 AnnotSV 容器。
 
 v10.90：個案清單與分類清單改為只 stat 各案登錄檔、有變動才重讀（`tertiary_output/_sample_list.json`），NFS v4.2 下主畫面不再每次開約 4,500 個小檔。
-v10.111：SNV 卡片預設轉錄本優先選有基因名稱者（`snv_tsv._transcript_option_sort_key`），沒有基因的 lncRNA 列不再成為預設；VEP 沒有 HGVSc 但 ClinVar 名稱是 c.-N／c.*N 時，以 ClinVar 名稱顯示（`services/clinvar_names.py`，`clinvar_names.sqlite` 由每週 ClinVar 更新或 `scripts/build_clinvar_names.py` 建立）。
+v10.111：SNV 卡片預設轉錄本優先選有基因名稱者（`snv_tsv._transcript_option_sort_key`），沒有基因的 lncRNA 列不再成為預設；VEP 沒有 HGVSc 的 ClinVar 點位，以 ClinVar 的 c.-N／c.*N 名稱顯示，ClinVar 只有 g. 名稱時依 MANE 轉錄本結構計算（`services/clinvar_names.py`，`clinvar_names.sqlite` 含名稱與 MANE `mane_tx` 表，由每週 ClinVar 更新或 `scripts/build_clinvar_names.py` 建立）。
 
 v10.110：Research-only 的 in-house WES 會補判 capture BED 外 100 bp 內的 ClinVar P/LP 位點（二級只在 target 內呼叫，例如 TH c.-70G>A）：三級讀二級 BAM（只讀）以 GATK HaplotypeCaller＋DeepVariant 1.6.1 在這些位置呼叫、照二級規則合併，另跑一次只含 SNV 的三級註解，結果存 `08/{SID}.clinvar_rescue.{acmg.tsv,annotated.tsv,json}` 並併入 review TSV（`services/clinvar_rescue.py`）；卡片標「target 外 ClinVar 補判」。部署見 `docs/ops/CLINVAR_RESCUE.md`。
 
