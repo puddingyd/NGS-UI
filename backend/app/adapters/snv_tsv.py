@@ -1088,8 +1088,13 @@ def _transcript_option_from_variant(v: dict) -> dict:
     }
 
 
-def _transcript_option_sort_key(opt: dict) -> tuple[int, int, str]:
+def _transcript_option_sort_key(opt: dict) -> tuple[int, int, int, str]:
+    # A row without a gene symbol (unnamed lncRNA) is never the default:
+    # e.g. TH c.-70G>A is intronic in ENST00000729705 (no gene) and upstream
+    # of TH; showing the gene-less row hid it from gene filters and candidates.
+    gene = str(opt.get("gene_symbol") or "").strip()
     return (
+        0 if gene and gene not in {".", "-"} else 1,
         _worst_consequence_rank(opt.get("Consequence") or ""),
         _TRANSCRIPT_TYPE_RANK.get(str(opt.get("transcript_type") or "").upper(), 9),
         str(opt.get("key") or ""),
@@ -1141,6 +1146,7 @@ def merge_snv_variant_row(variants: dict[str, dict], v: dict) -> dict:
     best = options[0]
     if _transcript_option_sort_key(option) < _transcript_option_sort_key({
         "key": existing.get("default_transcript_key") or "",
+        "gene_symbol": existing.get("gene_symbol") or "",
         "transcript_type": existing.get("transcript_type") or "",
         "Consequence": existing.get("Consequence") or "",
     }):

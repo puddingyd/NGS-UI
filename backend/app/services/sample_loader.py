@@ -50,6 +50,7 @@ from . import (
     annotation_versions,
     analyses_store,
     clinvar_latest_store,
+    clinvar_names,
     clinvar_rescue,
     cnv_disease_selection,
     disease_picks,
@@ -1239,6 +1240,7 @@ def _enrich_snv_variants(
     litvar2_on_demand.apply_cached(variants, sample_id)
     roh.annotate_variants(variants, sample_id)
     clinvar_rescue.mark_variants(variants, sample_id)
+    clinvar_names.fill_missing_hgvs(variants)
     _attach_engine_acmg(variants, sample_id)
     return pheno_by_gene
 
