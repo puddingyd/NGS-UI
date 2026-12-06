@@ -277,9 +277,10 @@ def test_worker_rescue_runs_annotation_and_stages_08_files(tmp_path, monkeypatch
     (jobs / "J").mkdir(parents=True)
     monkeypatch.setattr(dragen_run, "TERTIARY_JOBS_DIR", jobs)
     state = {}
+    logged = []
     monkeypatch.setattr(dragen_run, "_update", lambda job_id, **kw: state.update(kw))
     monkeypatch.setattr(dragen_run, "_set_step", lambda *a, **k: None)
-    monkeypatch.setattr(dragen_run, "_log", lambda *a, **k: None)
+    monkeypatch.setattr(dragen_run, "_log", lambda msg="", **k: logged.append(msg))
     monkeypatch.setattr(dragen_run.dragen_jobs, "load_state", lambda job_id: state)
     monkeypatch.setattr(dragen_run, "_acquire_nextflow_cache_lock", lambda mode: None)
     monkeypatch.setattr(dragen_run, "_release_nextflow_cache_lock", lambda lock: None)
@@ -295,7 +296,8 @@ def test_worker_rescue_runs_annotation_and_stages_08_files(tmp_path, monkeypatch
     monkeypatch.setattr(clinvar_rescue, "call_sample", fake_call)
     runs = []
 
-    def fake_run(cmd, *, label, cwd=None, **_k):
+    def fake_run(cmd, *, label, cwd=None, **kw):
+        assert kw.get("quiet") and kw.get("raw_log") == jobs / "J" / "postprocessing.log"
         runs.append(cmd)
         sheet = next(Path(p) for p in " ".join(cmd).split() if p.endswith("clinvar_rescue_samplesheet.csv"))
         rows = list(csv.DictReader(sheet.open()))
@@ -326,6 +328,22 @@ def test_worker_rescue_runs_annotation_and_stages_08_files(tmp_path, monkeypatch
     assert not (staging / "C").exists()                      # WGS: not eligible
     assert not (staging / "A-clinvar-rescue").exists()       # pseudo output removed
     assert set(state["clinvar_rescue"]) == {"A-nckuh", "B-nckuh"}
+    # Compact job log: start / info / result per case, like other post-processing steps.
+    a_lines = [line for line in logged if "sample=A-nckuh" in line]
+    assert [line.split("status=")[1].split()[0] for line in a_lines] == ["start", "info", "annotated"]
+    assert all(line.startswith("[postprocessing] ") and "step=clinvar-rescue" in line for line in logged)
+
+
+def test_quiet_run_writes_tool_output_only_to_raw_log(tmp_path, monkeypatch):
+    from app.workers import dragen_run
+    logged = []
+    monkeypatch.setattr(dragen_run, "_log", lambda msg="", **k: logged.append(msg))
+    raw = tmp_path / "postprocessing.log"
+    dragen_run._run(["bash", "-c", "echo hello"], label="X", raw_log=raw, quiet=True)
+    assert "hello" in raw.read_text() and logged == []
+    with pytest.raises(RuntimeError, match="ERROR: boom"):
+        dragen_run._run(["bash", "-c", "echo 'ERROR: boom'; exit 3"], label="X", raw_log=raw, quiet=True)
+    assert logged == []
 
 
 def test_worker_rescue_failure_is_only_a_warning(tmp_path, monkeypatch):

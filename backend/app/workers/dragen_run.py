@@ -36,6 +36,7 @@ Started by `python3 -m app.workers.dragen_run --job-id … --vcf …`.
 """
 from __future__ import annotations
 
+from collections import deque
 import argparse
 import csv
 import fcntl
@@ -1477,19 +1478,27 @@ def _run(
     post_sample: str | None = None,
     post_step: str = 'postprocessing',
     raw_log: Path | None = None,
+    quiet: bool = False,
 ) -> None:
     """Stream a subprocess's stdout/stderr into this worker's stdout
     (which is already redirected to log.txt by dragen_jobs.start_job).
     Raises on non-zero exit so the outer try/except records failure.
+
+    ``quiet`` (requires ``raw_log``): the output goes only to ``raw_log``;
+    the caller writes its own compact lines to the job log.
     """
     started = time.monotonic()
+    quiet = quiet and raw_log is not None
     summary = postprocessing_log.Summary(post_sample, post_step, _log) if post_sample else None
+    tail: deque = deque(maxlen=40)
     details = None
     if raw_log is not None:
         raw_log.parent.mkdir(parents=True, exist_ok=True)
         details = raw_log.open('a', encoding='utf-8', buffering=1)
         details.write(f'\n[{_now()}] {label}\n$ {shlex.join(display_cmd or cmd)}\n')
-    if summary:
+    if quiet:
+        pass
+    elif summary:
         summary.start(detail=f'tool_log={raw_log.name}' if raw_log else '')
     else:
         _log()
@@ -1514,7 +1523,10 @@ def _run(
     try:
         for line in proc.stdout:
             if details: details.write(line)
+            tail.append(line.strip())
             suffix = (on_line(line) or '') if on_line is not None else ''
+            if quiet:
+                continue
             if summary:
                 summary.feed(line)
             elif suffix:
@@ -1525,8 +1537,12 @@ def _run(
     finally:
         if details: details.close()
     elapsed = time.monotonic() - started
-    failure = summary.finish(proc.returncode) if summary else ''
-    if not summary:
+    if quiet:
+        failure = (postprocessing_log.failure_detail('\n'.join(tail), f'exit={proc.returncode}')
+                   if proc.returncode else '')
+    else:
+        failure = summary.finish(proc.returncode) if summary else ''
+    if not summary and not quiet:
         _log(f"[command] {label} finished exit={proc.returncode} elapsed={elapsed:.1f}s")
     if proc.returncode != 0:
         raise RuntimeError(f"{label} failed (exit {proc.returncode})" + (f': {failure}' if failure else ''))
@@ -1755,15 +1771,31 @@ def _run_clinvar_rescue(
     _set_step(job_id, "clinvar-rescue")
     started = time.monotonic()
     warnings: list[str] = []
+    # Job log: three lines per case (start / called / result).  Tool and
+    # Nextflow output go to postprocessing.log like the other steps.
+    raw_log = TERTIARY_JOBS_DIR / job_id / "postprocessing.log"
+    raw_log.parent.mkdir(parents=True, exist_ok=True)
+    raw_lock = threading.Lock()
+
+    def tool_log(message: str = "") -> None:
+        with raw_lock, raw_log.open("a", encoding="utf-8") as handle:
+            handle.write(f"[{_now()}] {message}\n")
+
+    def event(sid: str, status: str, detail: str = "", elapsed: float | None = None) -> None:
+        _log(postprocessing_log.event(sid, "clinvar-rescue", status, elapsed=elapsed, detail=detail))
+
     try:
-        site_manifest = clinvar_rescue.ensure_sites(log=_log)
+        site_manifest = clinvar_rescue.ensure_sites(log=tool_log)
     except Exception as exc:  # noqa: BLE001 — Research-only extra, never a release gate
-        _log(f"[clinvar-rescue] skipped: site list unavailable: {exc}")
+        for sample in eligible:
+            event(sample["sample_id"], "skipped", f"site list unavailable: {exc}")
         _add_annotation_warnings(job_id, [f"ClinVar target 外補判未執行：位點清單無法建立（{exc}）"])
         return {}
     sites = clinvar_rescue.load_sites()
-    _log(f"[clinvar-rescue] {len(eligible)} sample(s); {len(sites)} ClinVar P/LP sites "
-         f"outside the target (≤{clinvar_rescue.PAD} bp; ClinVar {site_manifest.get('clinvar_release')})")
+    for sample in eligible:
+        event(sample["sample_id"], "start",
+              f"{len(sites)} ClinVar P/LP sites ≤{clinvar_rescue.PAD} bp outside the target "
+              f"(ClinVar {site_manifest.get('clinvar_release')}); tool_log={raw_log.name}")
     rescue_root = TERTIARY_JOBS_DIR / job_id / "clinvar_rescue"
     summaries: dict[str, dict] = {}
 
@@ -1772,7 +1804,7 @@ def _run_clinvar_rescue(
         input_dir = _pipeline_input_dir(Path(sample["vcf_path"]), mode)
         return sample["sample_id"], clinvar_rescue.call_sample(
             source_sample_id=source_sid, input_dir=input_dir,
-            out_dir=rescue_root / clinvar_rescue.pseudo_id(source_sid), sites=sites, log=_log,
+            out_dir=rescue_root / clinvar_rescue.pseudo_id(source_sid), sites=sites, log=tool_log,
         )
 
     workers = max(1, min(len(eligible), (os.cpu_count() or 2) // max(1, clinvar_rescue.threads()), 4))
@@ -1783,11 +1815,15 @@ def _run_clinvar_rescue(
             try:
                 sid, summary = future.result()
                 summaries[sid] = summary
+                seconds = summary.get("seconds") or {}
+                event(sid, "info", f"called {summary.get('called')}/{summary.get('sites_tested')} sites "
+                                   f"(HC {seconds.get('haplotypecaller')}s, DV {seconds.get('deepvariant')}s)")
             except Exception as exc:  # noqa: BLE001
-                _log(f"[clinvar-rescue] {sample['sample_id']}: calling failed: {exc}")
+                event(sample["sample_id"], "failed", f"calling: {str(exc).splitlines()[0][:500]}")
                 warnings.append(f"ClinVar target 外補判 {sample['sample_id']} 失敗：{str(exc).splitlines()[0]}")
     called = [sample for sample in eligible if (summaries.get(sample["sample_id"]) or {}).get("called")]
     nextflow_status = "not_needed"
+    annotation_seconds = 0.0
     if called:
         sheet = TERTIARY_JOBS_DIR / job_id / "clinvar_rescue_samplesheet.csv"
         with sheet.open("w", newline="", encoding="utf-8") as handle:
@@ -1809,15 +1845,17 @@ def _run_clinvar_rescue(
             sys.executable, REPO_ROOT / "backend",
         )
         lock = _acquire_nextflow_cache_lock(mode)
+        annotation_started = time.monotonic()
         try:
-            _run(run_cmd, label="ClinVar rescue: tertiary annotation", cwd=nf_launch)
+            _run(run_cmd, label="ClinVar rescue: tertiary annotation", cwd=nf_launch,
+                 raw_log=raw_log, quiet=True)
             nextflow_status = "done"
         except Exception as exc:  # noqa: BLE001
             nextflow_status = "failed"
-            _log(f"[clinvar-rescue] tertiary annotation failed: {exc}")
             warnings.append(f"ClinVar target 外補判的三級註解失敗：{exc}")
         finally:
             _release_nextflow_cache_lock(lock)
+        annotation_seconds = time.monotonic() - annotation_started
     results: dict[str, Path] = {}
     for sample in eligible:
         sid, source_sid = sample["sample_id"], sample["source_sample_id"]
@@ -1846,12 +1884,14 @@ def _run_clinvar_rescue(
         record.pop("vcf", None)
         (post_dir / f"{sid}.clinvar_rescue.json").write_text(
             json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        _log(postprocessing_log.event(sid, "clinvar-rescue", status, detail=f"called={summary.get('called')}"))
+        detail = {"annotated": f"{summary.get('called')} site(s) annotated in {annotation_seconds:.0f}s",
+                  "no_variant": "no ClinVar P/LP site called",
+                  "annotation_failed": "tertiary annotation failed (see tool_log)"}[status]
+        event(sid, status, detail, elapsed=time.monotonic() - started)
     shutil.rmtree(rescue_root, ignore_errors=True)
     _update(job_id, clinvar_rescue={sid: {k: summaries[sid].get(k) for k in ("called", "sites_tested", "seconds")}
                                     for sid in summaries})
     _add_annotation_warnings(job_id, warnings)
-    _log(f"[clinvar-rescue] done in {time.monotonic() - started:.0f}s")
     return results
 
 
