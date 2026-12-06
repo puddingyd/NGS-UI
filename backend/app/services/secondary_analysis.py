@@ -625,7 +625,7 @@ def _ssh(command: str, *, stdin: str = "", timeout: int = 60) -> subprocess.Comp
         input=stdin, capture_output=True, text=True, timeout=timeout)
 
 
-def launch(batch_name: str, seq_type: str, *, user: str = "") -> dict:
+def launch(batch_name: str, seq_type: str, *, user: str = "", resume_of: dict | None = None) -> dict:
     """Start a prepared batch in a tmux session on this host, or on DGX over SSH.
 
     Same runner and one-batch guard as the copy-and-paste command; the
@@ -696,6 +696,9 @@ def launch(batch_name: str, seq_type: str, *, user: str = "") -> dict:
         "    sleep 5\n"
         "  done ) </dev/null >/dev/null 2>&1 &\n")
     where = f"由 {_host() or '?'} 的 NGS-UI 網頁經 SSH 啟動" if via_ssh else "由 NGS-UI 網頁啟動"
+    attempt = int((resume_of or {}).get("attempt") or 1) + 1 if resume_of else 1
+    if resume_of:
+        where += f"，resume 上次失敗的批次（第 {attempt} 次）"
     # The batch writes straight to the pane: a pipe (tee) would make Nextflow
     # drop its colours and progress redraw.  tmux.log gets the start line, the
     # pane history once the batch ends, and the end marker.
@@ -715,7 +718,10 @@ def launch(batch_name: str, seq_type: str, *, user: str = "") -> dict:
         "machine": SECONDARY_SSH.rpartition("@")[2] if via_ssh else os.uname().nodename.split(".")[0],
         "user": user, "launched_at": _now(),
         "samplesheet": str(sheet), "output_dir": str(SECONDARY_DGX_OUTPUT_ROOT / batch),
+        "attempt": attempt,
     }
+    if resume_of:
+        info.update(resumed=True, previous_launched_at=resume_of.get("launched_at"))
     if via_ssh:
         info.update(via="ssh", launched_from=_host())
     new_session = shlex.join(["tmux", "new-session", "-d", "-x", str(PANE_WIDTH), "-y", str(PANE_HEIGHT),
@@ -790,7 +796,10 @@ def close_launch(batch_name: str, *, user: str = "") -> dict:
         return {**info, "closed": True, "already": True}
     if not info.get("finished"):
         raise LaunchConflict(f"{batch} 尚未結束，不能關閉 tmux（關閉會中斷 Nextflow）。")
-    if info.get("via") == "ssh" and not info.get("this_host"):
+    remote = not info.get("this_host") and (
+        info.get("via") == "ssh"
+        or (SECONDARY_SSH and info.get("host") == SECONDARY_SSH_HOST))
+    if remote:
         if not SECONDARY_SSH:
             raise ValueError(f"這批在 {info.get('host') or 'DGX'} 執行，這台沒有設定 NGS_UI_SECONDARY_SSH。")
         guard_check = (
@@ -817,6 +826,32 @@ def close_launch(batch_name: str, *, user: str = "") -> dict:
     tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, job_dir / "launch.json")
     return {**info, **record, "session_open": False, "closed": True}
+
+
+def resume_launch(batch_name: str, *, user: str = "") -> dict:
+    """Start a failed web-started batch again with the same samples.
+
+    The runner always uses the batch's own launch and work directories with
+    ``nextflow -resume``, so finished tasks are reused.  The old tmux pane is
+    closed first (it stays open after a failure), then the batch is launched
+    as before.
+    """
+    status = launch_status()
+    if not status["can_launch"]:
+        raise ValueError(status["reason"])
+    batch = _validate_sample_id((batch_name or "").strip())
+    info = launch_log(batch)
+    finished = info.get("finished")
+    if finished == "done":
+        raise LaunchConflict(f"{batch} 上次已完成，不需要 resume。")
+    if finished != "failed":
+        raise LaunchConflict(f"{batch} 尚未結束，不能 resume（等它結束或失敗後再按）。")
+    seq = str(info.get("seq_type") or "").upper()
+    if seq not in {"WES", "WGS"}:
+        raise ValueError(f"{batch} 的紀錄沒有 WES／WGS，無法 resume；請重新建立 sample sheet 後啟動。")
+    if not info.get("closed_at"):
+        close_launch(batch, user=user)
+    return {**launch(batch, seq, user=user, resume_of=info), "resumed": True}
 
 
 def _host() -> str:

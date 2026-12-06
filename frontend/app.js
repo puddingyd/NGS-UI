@@ -13942,10 +13942,17 @@ async function _secondaryRefreshLaunchLog() {
     closeBtn.hidden = !info.finished || closed;
     closeBtn.disabled = false;
   }
+  const resumeBtn = document.getElementById("secondary-launch-resume");
+  if (resumeBtn) {
+    resumeBtn.hidden = info.finished !== "failed";
+    resumeBtn.disabled = false;
+    resumeBtn.textContent = "Resume (重跑)";
+  }
   if (meta) {
     const host = String(info.host || "DGX").toUpperCase();
     const via = info.via === "ssh" ? `（由 ${String(info.launched_from || "").toUpperCase()} 經 SSH 啟動）` : "";
-    meta.textContent = `${batch} · ${state}${via} · tmux session ${info.session}（${host} 終端機：tmux attach -t ${info.session}）`;
+    const attempt = Number(info.attempt) > 1 ? `（resume 第 ${info.attempt} 次）` : "";
+    meta.textContent = `${batch} · ${state}${attempt}${via} · tmux session ${info.session}（${host} 終端機：tmux attach -t ${info.session}）`;
   }
   if (logEl) {
     const atBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 4;
@@ -13983,6 +13990,34 @@ async function _secondaryCloseLaunch() {
     alert("結束 tmux 失敗：" + (e?.message || e));
   }
   await _secondaryRefreshLaunchLog();
+}
+
+// 「Resume (重跑)」: run a failed batch again with the same samples; the
+// runner uses the batch's own work directory with nextflow -resume.
+async function _secondaryResumeLaunch() {
+  const batch = _SECONDARY_STATE.launchedBatch;
+  if (!batch) return;
+  if (!confirm(`用同樣的 sample 重新執行 ${batch}？\n` +
+               "會先關閉上次的 tmux 視窗，再以 Nextflow -resume 執行（已完成的步驟沿用，不會重算）。")) return;
+  const btn = document.getElementById("secondary-launch-resume");
+  if (btn) { btn.disabled = true; btn.textContent = "啟動中…"; }
+  try {
+    const resp = await fetch(`${API_BASE}/secondary/launches/${encodeURIComponent(batch)}/resume`, {
+      method: "POST",
+      cache: "no-store",
+      credentials: "same-origin",
+      headers: { "Accept": "application/json" },
+    });
+    if (resp.status === 401) { showLoginModal(); throw new Error("請先登入"); }
+    if (!resp.ok) {
+      const err = await _apiError(resp, "/secondary/launches/resume");
+      throw new Error(err.detail || err.message);
+    }
+  } catch (e) {
+    alert("Resume 失敗：" + (e?.message || e));
+  }
+  await _secondaryRefreshLaunchLog();
+  if (_SECONDARY_STATE.launchRunning) _secondaryStartLaunchPoll();
 }
 
 // Terminal colours (SGR codes from tmux capture-pane -e) → escaped HTML spans.
@@ -14196,6 +14231,7 @@ function setupSecondaryButton() {
   document.getElementById("secondary-launch-btn")?.addEventListener("click", _secondaryLaunch);
   document.getElementById("secondary-launch-refresh")?.addEventListener("click", _secondaryResumeLaunchLog);
   document.getElementById("secondary-launch-close")?.addEventListener("click", _secondaryCloseLaunch);
+  document.getElementById("secondary-launch-resume")?.addEventListener("click", _secondaryResumeLaunch);
   document.getElementById("secondary-copy-clean-command")?.addEventListener("click", _secondaryCopyCleanupCommand);
 }
 

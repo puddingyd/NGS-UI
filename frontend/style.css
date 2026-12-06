@@ -4241,7 +4241,8 @@ a.disease-needs-description-star:hover { background: #fff8c5; text-decoration: u
 }
 /* .btn sets display:inline-flex, which would override the hidden attribute. */
 #secondary-launch-btn[hidden],
-#secondary-launch-close[hidden] { display: none; }
+#secondary-launch-close[hidden],
+#secondary-launch-resume[hidden] { display: none; }
 /* The tmux screen: grow to fit the whole Nextflow progress list, no wrapping
    (a wide pane keeps full process names). The pane is 130 columns
    (PANE_WIDTH), which fits the 920px modal at 10.5px; narrower windows

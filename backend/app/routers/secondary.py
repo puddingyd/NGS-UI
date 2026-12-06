@@ -144,6 +144,23 @@ def post_close_launch(batch_name: str, user=Depends(current_user)):
     raise HTTPException(code, detail)
 
 
+@router.post("/launches/{batch_name}/resume")
+def post_resume_launch(batch_name: str, user=Depends(current_user)):
+    """Run a failed batch again with the same samples (Nextflow -resume)."""
+    try:
+        return secondary_analysis.resume_launch(batch_name, user=_username(user))
+    except secondary_analysis.LaunchConflict as e:
+        code, detail = 409, str(e)
+    except FileNotFoundError as e:
+        code, detail = 404, str(e)
+    except ValueError as e:
+        code, detail = 400, str(e)
+    except (OSError, RuntimeError) as e:
+        code, detail = 500, f"resume 失敗：{e}"
+    log.warning("secondary resume %s refused (%s): %s", batch_name, code, detail)
+    raise HTTPException(code, detail)
+
+
 @router.get("/launches/{batch_name}/log")
 def get_launch_log(batch_name: str):
     try:

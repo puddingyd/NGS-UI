@@ -656,3 +656,53 @@ def test_close_endpoint_returns_the_reason(monkeypatch):
     with pytest.raises(HTTPException) as info:
         router.post_close_launch("B1", user={"username": "u"})
     assert info.value.status_code == 409 and "尚未結束" in info.value.detail
+
+
+@pytest.mark.skipif(not __import__("shutil").which("tmux"), reason="tmux not installed")
+def test_resume_runs_a_failed_batch_again(monkeypatch, tmp_path):
+    marker = tmp_path / "attempts"
+    # First run fails, the second succeeds (like Nextflow -resume after a fix).
+    _launch_env(monkeypatch, tmp_path,
+                f"echo x >> {marker}\n"
+                f"if [ $(wc -l < {marker}) -lt 2 ]; then echo '[NGS2] FAILED: Nextflow; exit status 1'; exit 1; fi\n"
+                "echo '[NGS2] DONE: test'\n")
+    try:
+        secondary.launch("B1", "WES", user="tester")
+        first = _wait_for(lambda: (r := secondary.launch_log("B1"))["finished"] and r)
+        assert first["finished"] == "failed" and first["session_open"] is True
+        info = secondary.resume_launch("B1", user="tester")
+        assert info["resumed"] is True and info["attempt"] == 2 and info["seq_type"] == "WES"
+        assert info["previous_launched_at"] == first["launched_at"]
+        done = _wait_for(lambda: secondary.END_MARKER in (r := secondary.launch_log("B1"))["log"] and r)
+        assert done["finished"] == "done" and "resume 上次失敗的批次（第 2 次）" in done["log"]
+        assert marker.read_text().count("x") == 2
+        with pytest.raises(secondary.LaunchConflict, match="已完成"):
+            secondary.resume_launch("B1")
+    finally:
+        subprocess.run(["tmux", "kill-server"], capture_output=True)
+
+
+@pytest.mark.skipif(not __import__("shutil").which("tmux"), reason="tmux not installed")
+def test_resume_refuses_while_the_batch_runs(monkeypatch, tmp_path):
+    _launch_env(monkeypatch, tmp_path, "echo started\nsleep 30\n")
+    try:
+        secondary.launch("B1", "WES")
+        _wait_for(lambda: secondary.nextflow_work.running_owner(tmp_path / "work"))
+        with pytest.raises(secondary.LaunchConflict, match="尚未結束"):
+            secondary.resume_launch("B1")
+        assert secondary._tmux_alive("ngs2_B1")
+    finally:
+        subprocess.run(["tmux", "kill-server"], capture_output=True)
+
+
+def test_resume_endpoint_returns_the_reason(monkeypatch):
+    from fastapi import HTTPException
+    from app.routers import secondary as router
+
+    def refuse(batch, user=""):
+        raise router.secondary_analysis.LaunchConflict("B1 上次已完成")
+
+    monkeypatch.setattr(router.secondary_analysis, "resume_launch", refuse)
+    with pytest.raises(HTTPException) as info:
+        router.post_resume_launch("B1", user={"username": "u"})
+    assert info.value.status_code == 409 and "已完成" in info.value.detail
