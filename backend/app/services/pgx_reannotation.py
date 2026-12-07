@@ -115,15 +115,27 @@ def job_status(jid):
 
 
 def active_ids():
+    from . import finished_jobs
+
+    def read_entry(name):
+        try:
+            job = read(job_dir(name) / "state.json")
+        except (OSError, ValueError, TypeError):
+            return None  # not a job folder, or unreadable: same as before (not active)
+        if not isinstance(job, dict):
+            return None
+        live = job.get("status") in ACTIVE
+        try:
+            live = live and _alive(job)
+        except (OSError, KeyError, ValueError):
+            live = False
+        return {**job, "_live": live}
     ids = set()
-    if root().exists():
-        for path in root().glob("*/state.json"):
-            try:
-                job = job_status(path.parent.name)
-                if job.get("status") in ACTIVE:
-                    ids.update([job["sample_id"], job["source_sample_id"]])
-            except (KeyError, OSError, ValueError):
-                continue
+    # Remembered as finished only when the file itself says so (job_status()
+    # reports a dead worker as failed without writing it).
+    for _, job in finished_jobs.scan(root(), read_entry, lambda j: j.get("status") not in ACTIVE):
+        if job["_live"]:
+            ids.update(sid for sid in (job.get("sample_id"), job.get("source_sample_id")) if sid)
     return ids
 
 

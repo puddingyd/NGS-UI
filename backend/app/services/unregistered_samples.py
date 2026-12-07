@@ -187,9 +187,12 @@ def listing(*, force: bool = False) -> dict:
     refreshing = start_refresh() if stale else False
     roster_started = time.perf_counter()
     roster = patient_list_store.load_roster()
+    jobs_started = time.perf_counter()
     active = dragen_jobs.active_sample_ids()
+    jobs_done = time.perf_counter()
     items = [_enrich(row, roster) for row in data.get("items", []) if row["lis_id"] not in active]
-    logger.info("pending-index response seconds=%.3f roster_jobs_seconds=%.3f pending=%d refreshing=%s", time.perf_counter() - started, time.perf_counter() - roster_started, len(items), refreshing)
+    logger.info("pending-index response seconds=%.3f roster=%.3f active_jobs=%.3f pending=%d refreshing=%s",
+                time.perf_counter() - started, jobs_started - roster_started, jobs_done - jobs_started, len(items), refreshing)
     return {"items": items, "updated_at": data.get("updated_at"), "refreshing": refreshing,
             "error": "清單更新失敗，請按更新清單重試。" if stale and not refreshing else ""}
 
@@ -201,16 +204,22 @@ def detail(sample_id: str, *, mrn: str = "") -> dict:
     row = describe(sample_id)
     if not row:
         raise FileNotFoundError("此個案已登錄、尚未完成或已移除，請更新清單。")
+    describe_done = time.perf_counter()
     if sample_id in dragen_jobs.active_sample_ids():
         raise RuntimeError("此個案正在三級分析，請完成後再載入。")
+    jobs_done = time.perf_counter()
     row = _enrich(row, patient_list_store.load_roster())
     mrn = patient_phenotype_store.check_token("MRN", mrn, required=False)
     patient_mrn = mrn or (row["roster"] or {}).get("mrn", "")
     candidates = patient_list_store.lookup_candidates(sample_id, row["roster_lis_id"], row["source_sample_id"])
     # An explicitly entered MRN must not fall back to a different patient's LIS.
+    roster_done = time.perf_counter()
     pheno = patient_phenotype_store.load(mrn=patient_mrn, **({} if mrn else {"code": sample_id, "code_candidates": candidates}))
     row["phenotype"] = {key: pheno.get(key) for key in ("path", "mrn", "hpo", "panels")} if pheno else None
+    pheno_done = time.perf_counter()
     source = _json(sample_layout.state_file(sample_id, "pipeline_source.json"))
     row["source_vcf_size"] = source.get("source_vcf_size") or 0
-    logger.info("pending-index detail seconds=%.3f", time.perf_counter() - started)
+    logger.info("pending-index detail seconds=%.3f describe=%.3f active_jobs=%.3f roster=%.3f phenotype=%.3f",
+                time.perf_counter() - started, describe_done - started, jobs_done - describe_done,
+                roster_done - jobs_done, pheno_done - roster_done)
     return row

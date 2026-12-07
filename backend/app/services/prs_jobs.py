@@ -203,7 +203,15 @@ def jobs(sid=None):
 
 
 def active_ids():
-    return {sid for j in jobs() if j['status'] in ACTIVE for sid in (j['sample_id'], j['source_sample_id'])}
+    from . import finished_jobs
+
+    def read(name):
+        try:
+            return read_job(name)
+        except (OSError, ValueError, KeyError):
+            return None
+    return {sid for _, j in finished_jobs.scan(root(), read, lambda j: j.get('status') not in ACTIVE)
+            for sid in (j.get('sample_id'), j.get('source_sample_id')) if sid}
 
 
 def public_job(job):

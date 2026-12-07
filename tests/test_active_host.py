@@ -242,8 +242,9 @@ def test_per_host_lock_and_slot_paths(tmp_path, monkeypatch):
 def test_somatic_slot_counts_only_this_host(tmp_path, monkeypatch):
     from app.services import somatic
     monkeypatch.setattr(config, "HOST_ROLE", "dgx")
-    jobs = [{"sample_id": "A", "status": "running", "host": "dgm"}]
-    monkeypatch.setattr(somatic, "jobs", lambda sid=None: jobs)
+    monkeypatch.setattr(config, "DATA_ROOT", tmp_path)
+    job = {"sample_id": "A", "status": "running", "host": "dgm"}
+    somatic.atomic_json(somatic.job_dir("a" * 32) / "state.json", job)
     local = [j for j in somatic.jobs() if j.get("status") in somatic.ACTIVE and not job_host.foreign(j)]
     assert local == []
     assert somatic.active_ids() == {"A"}                          # sample stays locked on both hosts
