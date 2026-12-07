@@ -32,7 +32,7 @@ from pathlib import Path
 
 from . import parse as P
 from . import runner
-from .engine import (Context, _clinvar, _primary_row, clinvar_adjust, evaluate_variant, frequency_limits,
+from .engine import (Context, _clinvar, _primary_row, _ps4, clinvar_adjust, evaluate_variant, frequency_limits,
                      load_rulebook)
 
 ENGINE_CODES = ("PVS1", "PS1", "PM1", "PM2", "PM4", "PM5", "PP2", "PP3", "BA1", "BS1", "BP3", "BP4", "BP7")
@@ -83,7 +83,35 @@ RULE_VARIANTS.update({
     "gene_af_class3_coding_excl_pm2x0.2": _gene_threshold(by_class="3", classes=["lof", "coding"],
                                                            exclude_genes=["CYP21A2"], pm2_ratio=0.2),
 })
-VARIANT_CRITERIA = ("PM1", "PP2", "BS1", "PM2")
+# Dominant-gene PM2 (B), imprinted genes (C) and PS4 ClinVar strength by
+# submitter count (D), v10.112.  pm2_ad_like_max 0 is the current rule; the
+# imprinted list multiplies the dominant limit by 2.  PS4 on the ClinVar labels
+# is circular for P/LP (the submitters are the label); read its in-house impact.
+IMPRINTED_GENES = {"MAGEL2": "paternal", "MKRN3": "paternal", "DLK1": "paternal", "IGF2": "paternal",
+                   "UBE3A": "maternal", "CDKN1C": "maternal", "KCNK9": "maternal"}
+
+
+def _imprinted(**params) -> dict:
+    return dict({"enabled": True, "genes": dict(IMPRINTED_GENES), "pm2_factor": 2.0}, **params)
+
+
+def _ps4_by_count(supporting, moderate, strong) -> dict:
+    return {"ps4": {"clinvar_strength_by_count": [[strong, "strong"], [moderate, "moderate"],
+                                                  [supporting, "supporting"]]}}
+
+
+for _af in (2e-6, 5e-6, 1e-5):
+    RULE_VARIANTS[f"pm2_ad{_af:g}"] = {"frequency": {"pm2_ad_like_max": _af}}
+    RULE_VARIANTS[f"pm2_ad{_af:g}+imprinted"] = {"frequency": {"pm2_ad_like_max": _af,
+                                                               "imprinted": _imprinted()}}
+RULE_VARIANTS.update({
+    # imprinted genes alone: a fixed limit (2 × 5e-6) with the dominant limit left at 0
+    "imprinted_1e-05": {"frequency": {"imprinted": _imprinted(pm2_max=1e-5)}},
+    "ps4_cv_1_3_6": _ps4_by_count(1, 3, 6),
+    "ps4_cv_1_5_10": _ps4_by_count(1, 5, 10),
+    "ps4_cv_1_10_20": _ps4_by_count(1, 10, 20),
+})
+VARIANT_CRITERIA = ("PM1", "PP2", "BS1", "PM2", "PS4")
 
 
 def merge_rulebook(base: dict, override: dict) -> dict:
@@ -425,7 +453,7 @@ def run(*, out_dir: Path, sample_ids=None, refs=None, recurrence=None, recurrenc
     variant_rbs = {name: merge_rulebook(rb, override) for name, override in (rule_variants or {}).items()}
     # frequency-threshold variants are also replayed on every case variant (cohort impact)
     impact_rbs = {name: book for name, book in variant_rbs.items()
-                  if ((book["frequency"].get("gene_threshold") or {}).get("enabled"))}
+                  if book["frequency"] != rb["frequency"] or book.get("ps4") != rb.get("ps4")}
     impact = {name: _Impact() for name in impact_rbs}
     genes_seen: set[str] = set()
     t0 = load_t0_labels(t0_clinvar) if t0_clinvar else None
@@ -700,10 +728,15 @@ class _Impact:
         self.changed += 1
         before, after = class_code(old["engine_classification"]), class_code(new["engine_classification"])
         self.transitions[f"{before}→{after}"] += 1
-        for code in ("BS1", "PM2"):
-            had, has = code in old["criteria"], code in new["criteria"]
-            if had != has:
+        for code in ("BS1", "PM2", "PS4"):
+            had = (old["criteria"].get(code) or {}).get("strength") if code in old["criteria"] else None
+            has = (new["criteria"].get(code) or {}).get("strength") if code in new["criteria"] else None
+            if had == has:
+                continue
+            if not had or not has:
                 self.criteria[f"{code} {'新增' if has else '移除'}"] += 1
+            else:
+                self.criteria[f"{code} {had}→{has}"] += 1
         if causative:
             self.causative[f"{before}→{after}"] += 1
         item = self.variants.setdefault(key, dict(info, cases=0, causative=0, before=before, after=after,
@@ -728,17 +761,31 @@ def _frequency_decision(limits: dict, max_af) -> tuple:
     return (max_af is not None and max_af > limits["bs1"], (not max_af) or max_af <= limits["pm2"])
 
 
+def _ps4_strength(row, key, ctx, book):
+    evidence, _ = _ps4(row, key, ctx, book, True)
+    return evidence.strength if evidence is not None and evidence.status == "met" else None
+
+
 def _replay_frequency(impact, books, rb, rows, row, key, gene, result, ctx, *, causative) -> None:
-    """Re-evaluate a case variant under each frequency rule variant whose BS1 / PM2
-    decision differs from the current rules (the thresholds alone decide that)."""
+    """Re-evaluate a case variant under each frequency / PS4 rule variant whose
+    BS1 / PM2 decision (the thresholds alone decide that) or PS4 strength
+    (variants with PM2 met) differs from the current rules."""
     max_af = (result.get("frequency") or {}).get("max_af")
-    base = old = None
+    pm2_met = "PM2" in (result.get("criteria") or {})
+    base = old = ps4_base = None
     for name, book in books.items():
         impact[name].checked += 1
         try:
-            if base is None:
-                base = _frequency_decision(frequency_limits(ctx, rb, gene, key, row=row), max_af)
-            if _frequency_decision(frequency_limits(ctx, book, gene, key, row=row), max_af) == base:
+            same = True
+            if book["frequency"] != rb["frequency"]:
+                if base is None:
+                    base = _frequency_decision(frequency_limits(ctx, rb, gene, key, row=row), max_af)
+                same = _frequency_decision(frequency_limits(ctx, book, gene, key, row=row), max_af) == base
+            if same and pm2_met and book.get("ps4") != rb.get("ps4"):
+                if ps4_base is None:
+                    ps4_base = (_ps4_strength(row, key, ctx, rb),)
+                same = _ps4_strength(row, key, ctx, book) == ps4_base[0]
+            if same:
                 continue
             old = old or evaluate_variant(rows, ctx, rb)
             new = evaluate_variant(rows, ctx, book)
@@ -786,11 +833,11 @@ def render_cohort_impact(report: dict) -> list[str]:
     impact = report.get("cohort_impact") or {}
     if not impact:
         return []
-    lines = ["### 院內個案影響（頻率門檻相關規則）", "",
+    lines = ["### 院內個案影響（頻率門檻與 PS4 相關規則）", "",
              "對每個個案的每個變異，用目前規則與調整後規則各算一次（ClinVar 沒有遮住），列出規則自算分類的改變。"
              "同一變異在多個個案各算一次；變異明細在 rule_variant_changes.tsv（沒有檢體編號），"
              "各基因門檻在 gene_thresholds.tsv。", "",
-             "| 規則 | 檢查變異數 | 改變 | 不同變異 | BS1／PM2 增減 | 分類改變（前→後） | 判讀者標為致病（狀態 1）者 |",
+             "| 規則 | 檢查變異數 | 改變 | 不同變異 | BS1／PM2／PS4 增減 | 分類改變（前→後） | 判讀者標為致病（狀態 1）者 |",
              "|---|---|---|---|---|---|---|"]
     for name, item in impact.items():
         crit = "、".join(f"{k} {v}" for k, v in sorted(item["criteria"].items())) or "—"
@@ -1038,7 +1085,9 @@ def render_rule_variants(report: dict) -> list[str]:
               "其他是致病方向。BS1 致病變異符合數越少越好，PM2 良性變異符合數越少越好。", ""]
     lines += render_cohort_impact(report)
     lines += ["限制：PM1 與 PP2 本身就是從 ClinVar 算出來的（PP2 的基因計數包含這個變異自己），"
-              "所以這裡的數字偏樂觀；用 --refs-dir 指定較舊的參考表並加 --t0-clinvar 做時間切分較可靠。", ""]
+              "所以這裡的數字偏樂觀；用 --refs-dir 指定較舊的參考表並加 --t0-clinvar 做時間切分較可靠。"
+              "PS4 的 ClinVar 提交者就是 ClinVar 分類的來源，遮住分類也遮不住提交者，P/LP 的 PS4 LR 一定偏高；"
+              "PS4 調整請看院內個案影響。", ""]
     return lines
 
 

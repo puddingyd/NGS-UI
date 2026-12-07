@@ -336,6 +336,10 @@ def frequency_limits(ctx: Context, rb: dict, gene: str, key: str, spec: dict | N
                else cfg["pm2_other_max"])
         out["pm2_from"] = ("（X 性聯隱性，女性可帶因）" if xlr
                            else "（隱性遺傳）" if recessive and not ad_like else "")
+        imprint = imprinted_limit(rb, gene) if ad_like and not xlr else None
+        if imprint and imprint["value"] > pm2:
+            pm2, out["pm2_source"] = imprint["value"], "imprinted"
+            out["pm2_from"] = imprint["text"]
         if glimit:
             ratio = float(gene_cfg.get("pm2_ratio", 0.1))
             value = min(glimit["value"] * ratio, out["bs1"])
@@ -344,6 +348,35 @@ def frequency_limits(ctx: Context, rb: dict, gene: str, key: str, spec: dict | N
                 out["pm2_from"] = f"（{_gene_af_text(gene, glimit)} × {ratio:g}）"
     out["pm2"] = pm2
     return out
+
+
+IMPRINT_ORIGIN = {"paternal": "父源表現", "maternal": "母源表現"}
+
+
+def imprinted_limit(rb: dict, gene: str) -> dict | None:
+    """PM2 limit for an imprinted dominant gene (``frequency.imprinted``, v10.112).
+
+    Only one parental allele causes disease, so at most half of the carriers
+    are affected and a pathogenic allele may be twice as common as for a
+    fully penetrant dominant gene: limit = ``pm2_max`` when given, else
+    ``pm2_ad_like_max`` × ``pm2_factor``.  BS1 is unchanged; a higher gene
+    threshold still wins."""
+    cfg = (rb.get("frequency") or {}).get("imprinted") or {}
+    if not cfg.get("enabled") or not gene:
+        return None
+    genes = {str(g).upper(): o for g, o in (cfg.get("genes") or {}).items()}
+    origin = genes.get(str(gene).upper())
+    if origin is None:
+        return None
+    factor = float(cfg.get("pm2_factor", 2.0))
+    if cfg.get("pm2_max") is not None:
+        value, how = float(cfg["pm2_max"]), ""
+    else:
+        value, how = float(rb["frequency"]["pm2_ad_like_max"]) * factor, f"，顯性上限 × {factor:g}"
+    if value <= 0:
+        return None
+    label = IMPRINT_ORIGIN.get(str(origin).lower(), str(origin))
+    return {"value": value, "origin": origin, "text": f"（印記基因，{label}{how}）"}
 
 
 def _vcep_label(spec: dict) -> str:
@@ -822,14 +855,37 @@ def _ps4(row: dict, key: str, ctx: Context, rb: dict, pm2_met: bool) -> tuple[Ev
     else:
         text, counted = _ps4_clinvar_text(clinvar, cfg)
         parts.append(text)
-        if counted >= cfg["clinvar_min_submitters"]:
-            options.append(cfg["clinvar_strength"])
+        strength = clinvar_ps4_strength(counted, cfg)
+        if strength:
+            options.append(strength)
     reason = "；".join(parts)
     if options:
         return _met("PS4", max(options, key=lambda x: rank[x]), reason, rb), inhouse
     if inhouse is None and clinvar is None:
         return Evidence("PS4", "not_evaluated", reason=reason), None
     return Evidence("PS4", "not_met", reason=reason), inhouse
+
+
+def clinvar_ps4_strength(counted: int, cfg: dict) -> str | None:
+    """PS4 B strength from the number of ClinVar submitters counted.
+
+    ``clinvar_strength_by_count`` ([[n, strength], …], v10.112, absent = off)
+    grades by count (ClinGen-style proband counting with submitters as a proxy
+    for probands); otherwise ≥``clinvar_min_submitters`` gives
+    ``clinvar_strength`` (Supporting)."""
+    table = cfg.get("clinvar_strength_by_count")
+    if table:
+        return next((s for n, s in sorted(table, key=lambda x: -float(x[0])) if counted >= float(n)), None)
+    return cfg["clinvar_strength"] if counted >= cfg["clinvar_min_submitters"] else None
+
+
+def _ps4_clinvar_cap(cfg: dict) -> str:
+    table = cfg.get("clinvar_strength_by_count")
+    if table:
+        steps = "／".join(f"{int(n) if float(n).is_integer() else n} 個 {STRENGTH_LABEL[s]}"
+                         for n, s in sorted(table, key=lambda x: float(x[0])))
+        return f"（依提交者數：{steps}）"
+    return f"（最多 {STRENGTH_LABEL[cfg['clinvar_strength']]}）"
 
 
 def _ps4_clinvar_text(clinvar: dict, cfg: dict) -> tuple[str, int]:
@@ -873,7 +929,7 @@ def _ps4_clinvar_text(clinvar: dict, cfg: dict) -> tuple[str, int]:
     if pmids:
         more = f" 等 {len(pmids)} 篇" if len(pmids) > 5 else ""
         text += f"；引用 PMID {', '.join(pmids[:5])}{more}"
-    return text + f"（最多 {STRENGTH_LABEL[cfg['clinvar_strength']]}）", counted
+    return text + _ps4_clinvar_cap(cfg), counted
 
 
 def _variation_id(row: dict) -> str:
@@ -1125,10 +1181,10 @@ def evaluate_variant(rows, context: Context | None = None, rulebook: dict | None
             strength = low or pm2cfg.get("rare_strength", "supporting")
             note = (("，X 性聯隱性頻率極低（ACMG 2015 原文）" if xlr
                      else "，隱性遺傳頻率極低（ACMG 2015 原文）") if low and not vcep_limit and not pm2_gene else "")
-            shown = _fmt_af(limit) if pm2_gene else limit
+            shown = _fmt_af(limit) if pm2_gene or limits["pm2_source"] == "imprinted" else limit
             evidence.append(_met("PM2", strength, f"最大 AF {_fmt_af(max_af)} ≤ {shown}{pm2_from}{note}", rb))
         else:
-            shown = _fmt_af(limit) if pm2_gene else limit
+            shown = _fmt_af(limit) if pm2_gene or limits["pm2_source"] == "imprinted" else limit
             evidence.append(Evidence("PM2", "not_met", reason=f"最大 AF {_fmt_af(max_af)} > {shown}{pm2_from}"))
 
     # variant effect

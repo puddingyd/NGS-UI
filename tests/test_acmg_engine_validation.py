@@ -123,7 +123,7 @@ def test_run_reports_every_section(tmp_path, monkeypatch):
     rv = report["rule_variants"]
     assert set(rv["subsets"]["all"]) == {"current", "pp2_loose"}
     cur = rv["subsets"]["all"]["current"]
-    assert cur["plp"] == 1 and cur["blb"] == 1 and set(cur["criteria"]) == {"PM1", "PP2", "BS1", "PM2"}
+    assert cur["plp"] == 1 and cur["blb"] == 1 and set(cur["criteria"]) == {"PM1", "PP2", "BS1", "PM2", "PS4"}
     assert cur["criteria"]["PP2"]["plp_n"] == 1
     assert "## 7." in validation.render_markdown(report)
     assert report["cases"] == {"WES": 2}

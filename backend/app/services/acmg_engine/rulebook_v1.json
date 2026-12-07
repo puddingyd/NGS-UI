@@ -57,12 +57,30 @@
       "min_variants": 10,
       "only_raise": true,
       "by_class": "3",
-      "classes": ["lof", "coding"],
+      "classes": [
+        "lof",
+        "coding"
+      ],
       "exclude_genes": [],
       "bs1_factor": 1.0,
       "pm2_ratio": 0.2,
       "cap": 0.05,
       "note": "Gene-specific BS1 / PM2 (v1.17, on; parameters chosen by the user 2026-12-01 after four ClinVar-labelled and in-house evaluations: by_class \"3\", classes lof + coding, PM2 x 0.2, no excluded genes): reference = the rank-th highest gnomAD AF (max of overall / East Asian, gnomAD genomes + dbNSFP) among the gene's ClinVar >=min_stars P/LP variants, the scored variant left out (gene_af.sqlite, scripts/acmg_engine/build_gene_af.py); used only with >=min_variants such variants. BS1 threshold = reference x bs1_factor, PM2 limit = reference x pm2_ratio (never above BS1); with only_raise they replace the inheritance default only when higher. A ClinGen VCEP threshold still comes first. Origin: G6PD c.1024C>T (Chinese-5, EAS 0.17 %) got BS1 at the X-linked 0.1 % default while known G6PD alleles reach ~1 % in East Asia. by_class: a loss-of-function variant is compared with the gene's loss-of-function P/LP and any other variant with the non-LoF P/LP (FLG's common truncating alleles otherwise lifted BS1 off common benign missense). by_class \"3\": loss-of-function, other protein-changing (missense, in-frame, stop-lost) and noncoding / synonymous variants each use their own class (synonymous and intronic variants rarely have >=min_variants P/LP, so they keep the inheritance default). classes: with by_class \"3\", the classes that use the gene threshold (empty = all); [\"lof\", \"coding\"] keeps noncoding / synonymous variants on the default, because noncoding P/LP are often hypomorphic or of variable penetrance (CFTR 5T, deep intronic) and lifted BS1 off common benign intronic / synonymous CFTR variants. exclude_genes: genes whose gnomAD AF is unreliable (CYP21A2: CYP21A1P gene conversion) keep the default."
+    },
+    "imprinted": {
+      "enabled": false,
+      "genes": {
+        "MAGEL2": "paternal",
+        "MKRN3": "paternal",
+        "DLK1": "paternal",
+        "IGF2": "paternal",
+        "UBE3A": "maternal",
+        "CDKN1C": "maternal",
+        "KCNK9": "maternal"
+      },
+      "pm2_factor": 2.0,
+      "pm2_max": null,
+      "note": "v10.112 (off until validated): imprinted dominant genes, where only the paternally (MAGEL2, MKRN3, DLK1, IGF2) or maternally (UBE3A, CDKN1C, KCNK9) inherited allele causes disease, so at most half of the carriers are affected and a pathogenic allele may be twice as common as for a fully penetrant dominant gene. PM2 limit = pm2_max when set, else pm2_ad_like_max x pm2_factor (0 while pm2_ad_like_max is 0); PM2 is then Supporting (pm2.rare_strength). BS1 unchanged; a higher gene threshold still wins. Origin: MAGEL2 c.1996dup (Schaaf-Yang, gnomAD 4.2e-6) had no PM2 and hence no PS4."
     }
   },
   "recurrence": {
@@ -252,7 +270,8 @@
       "inhouse_strength",
       "clinvar_min_submitters"
     ],
-    "note": "2026-11-24 v1.6: PS4 by proband counting (ClinGen VCEP style) instead of PP5; dominant genes with PM2 met only (recessive cases go to PM3). A: other unrelated patients marked Causative on this platform, 1 Supporting / 2-3 Moderate / >=4 Strong. B: ClinVar submitters reporting the variant in affected individuals (clinical testing, research, provider interpretation, case-control; literature-only and curation excluded; B/LB submissions excluded), capped at Supporting because case details and independence cannot be checked. The stronger of A and B is used (not added: the same patient may be in both). v1.7: when PM3 (ClinVar biallelic) is also met, only the stronger of PS4 and PM3 counts. 2026-11-30 v1.15 (user decision): a P/LP submission whose samples do not state the affected status (unknown / not provided; counted methods) also counts as a submitter (clinvar_count_unknown), and so does a P/LP submission of any method, literature only included, citing a paper that is not on general_pmids (clinvar_count_cited; general_pmids lists guidelines, databases and predictors cited by many submissions without reporting patients; GeneReviews and other book citations are skipped in the case table). Still capped at Supporting, so one ClinVar P/LP submission gives PS4_Supporting; since v1.13 a ClinVar call no longer changes the points, so this is the only place a ClinVar P/LP adds points. Needs the case table schema 5."
+    "note": "2026-11-24 v1.6: PS4 by proband counting (ClinGen VCEP style) instead of PP5; dominant genes with PM2 met only (recessive cases go to PM3). A: other unrelated patients marked Causative on this platform, 1 Supporting / 2-3 Moderate / >=4 Strong. B: ClinVar submitters reporting the variant in affected individuals (clinical testing, research, provider interpretation, case-control; literature-only and curation excluded; B/LB submissions excluded), capped at Supporting because case details and independence cannot be checked. The stronger of A and B is used (not added: the same patient may be in both). v1.7: when PM3 (ClinVar biallelic) is also met, only the stronger of PS4 and PM3 counts. 2026-11-30 v1.15 (user decision): a P/LP submission whose samples do not state the affected status (unknown / not provided; counted methods) also counts as a submitter (clinvar_count_unknown), and so does a P/LP submission of any method, literature only included, citing a paper that is not on general_pmids (clinvar_count_cited; general_pmids lists guidelines, databases and predictors cited by many submissions without reporting patients; GeneReviews and other book citations are skipped in the case table). Still capped at Supporting, so one ClinVar P/LP submission gives PS4_Supporting; since v1.13 a ClinVar call no longer changes the points, so this is the only place a ClinVar P/LP adds points. Needs the case table schema 5. v10.112: clinvar_strength_by_count ([[n, strength], ...], null = off) grades PS4 B by the number of ClinVar submitters counted instead of the Supporting cap; candidates 1/3/6, 1/5/10, 1/10/20 are compared with validate_engine.py --rule-variants ps4_cv_*.",
+    "clinvar_strength_by_count": null
   },
   "pm3": {
     "recessive_moi": [
