@@ -6,6 +6,12 @@
 
 ## 版本紀錄
 
+### v10.115 — 2026-12-07
+
+- In-house ACMG 規則更新（v1.18）：顯性遺傳基因的變異，gnomAD 頻率不超過 0.0005%（5e-6）也給 PM2_Supporting（原本只有 gnomAD 沒出現才給）。起因是 MAGEL2 c.1996dup（Schaaf-Yang 症候群）原本因此沒有 PM2 與 PS4。
+- PS4 的 ClinVar 部分改為依提交者數分級：1–2 個 Supporting、3–5 個 Moderate、6 個以上 Strong（原本最多 Supporting）；院內病人數的分級不變。
+- 更新後 In-house 分類會重新計算，部分變異的分類會改變（以 VUS→LP、LP→P，以及部分同義／內含子變異 LB→VUS 為主）。
+
 ### v10.114 — 2026-12-07
 
 - 重算 In-house ACMG 時，Research-only 個案原本每次都要重新查 SpliceAI（全部個案重算因此變慢很多）。現在查過的結果存在個案的 In-house 結果檔裡，SpliceAI 資料沒換就直接沿用；分類結果不變。

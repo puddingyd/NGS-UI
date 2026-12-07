@@ -8,7 +8,8 @@ from test_acmg_engine_gene_af import ONE, TWO, _summary, _sv
 
 
 def _books():
-    base = load_rulebook()
+    # the rules before v1.18 (dominant PM2 limit 0) as "current"
+    base = validation.merge_rulebook(load_rulebook(), validation.RULE_VARIANTS["pm2_ad_off"])
     return {"current": base,
             "pm2_ad5e-06": validation.merge_rulebook(base, validation.RULE_VARIANTS["pm2_ad5e-06"]),
             "pm2_ad5e-06+imprinted": validation.merge_rulebook(base, validation.RULE_VARIANTS["pm2_ad5e-06+imprinted"])}

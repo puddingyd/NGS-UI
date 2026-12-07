@@ -110,6 +110,9 @@ RULE_VARIANTS.update({
     "ps4_cv_1_3_6": _ps4_by_count(1, 3, 6),
     "ps4_cv_1_5_10": _ps4_by_count(1, 5, 10),
     "ps4_cv_1_10_20": _ps4_by_count(1, 10, 20),
+    # v1.18 turned B (5e-6) and D (1/3/6) on; these switch each back off for comparison
+    "pm2_ad_off": {"frequency": {"pm2_ad_like_max": 0.0}},
+    "ps4_cv_off": {"ps4": {"clinvar_strength_by_count": None}},
 })
 VARIANT_CRITERIA = ("PM1", "PP2", "BS1", "PM2", "PS4")
 

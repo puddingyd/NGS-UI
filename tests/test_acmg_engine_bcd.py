@@ -1,6 +1,7 @@
 """v10.113: dominant-gene PM2 limit (B), imprinted genes (C) and PS4 ClinVar strength by count (D).
 
-All three are off in the rulebook; the validation variants switch them on."""
+v1.18 (v10.115) turned B (5e-6) and D (1/3/6) on and left C off.  The tests
+build each validation variant on top of the previous rules (B and D off)."""
 from app.services.acmg_engine import Context, evaluate_variant
 from app.services.acmg_engine import validation as V
 from app.services.acmg_engine.engine import clinvar_ps4_strength, frequency_limits, imprinted_limit, load_rulebook
@@ -8,23 +9,36 @@ from app.services.acmg_engine.engine import clinvar_ps4_strength, frequency_limi
 from test_acmg_engine import by_code, met, missense_row, refs
 
 
+_OFF = V.merge_rulebook(V.merge_rulebook(load_rulebook(), V.RULE_VARIANTS["pm2_ad_off"]),
+                        V.RULE_VARIANTS["ps4_cv_off"])
+
+
 def _book(name):
-    return V.merge_rulebook(load_rulebook(), V.RULE_VARIANTS[name])
+    return V.merge_rulebook(_OFF, V.RULE_VARIANTS[name])
 
 
 def _pm2(result):
     return by_code(result, "PM2")[0]
 
 
-def test_defaults_are_off_and_unchanged():
+def test_v118_defaults():
     rb = load_rulebook()
-    assert rb["frequency"]["pm2_ad_like_max"] == 0
+    assert rb["version"] == "ngsui-acmg-v1.18"
+    assert rb["frequency"]["pm2_ad_like_max"] == 5e-6
     assert rb["frequency"]["imprinted"]["enabled"] is False
-    assert rb["ps4"].get("clinvar_strength_by_count") is None
+    assert rb["ps4"]["clinvar_strength_by_count"] == [[6, "strong"], [3, "moderate"], [1, "supporting"]]
     assert imprinted_limit(rb, "MAGEL2") is None
-    row = missense_row(GENE="MAGEL2", GNOMAD_E_AF="0.000004222")
-    r = evaluate_variant(row, Context(moi={"AD"}, refs=refs()))
-    assert _pm2(r)["status"] == "not_met" and "> 0.0" in _pm2(r)["reason"]
+    # MAGEL2 c.1996dup (gnomAD 4.222e-6, ClinVar 190122) now gets PM2 and hence PS4
+    row = missense_row(GENE="MAGEL2", GNOMAD_E_AF="0.000004222", CLINVAR_VARIATION_ID="190122")
+    data = refs(clinvar_cases={"190122": {"submitters": 7, "individuals": 9}}, probands={})
+    r = evaluate_variant(row, Context(moi={"AD"}, refs=data))
+    assert met(r, "PM2")[0]["strength"] == "supporting"
+    assert met(r, "PS4")[0]["strength"] == "strong"
+    above = evaluate_variant(missense_row(GENE="MAGEL2", GNOMAD_E_AF="0.000006"), Context(moi={"AD"}, refs=refs()))
+    assert _pm2(above)["status"] == "not_met"
+    # the previous rules (B and D off)
+    old = evaluate_variant(row, Context(moi={"AD"}, refs=data), _OFF)
+    assert _pm2(old)["status"] == "not_met" and "> 0.0" in _pm2(old)["reason"] and not met(old, "PS4")
 
 
 def test_b_small_dominant_limit_gives_pm2_supporting():
@@ -62,7 +76,7 @@ def test_c_fixed_imprinted_limit_and_ps4_follows_pm2():
     book = _book("imprinted_1e-05")
     row = missense_row(GENE="MAGEL2", GNOMAD_E_AF="0.000004222", CLINVAR_VARIATION_ID="190122")
     data = refs(clinvar_cases={"190122": {"submitters": 7, "individuals": 9}}, probands={})
-    off = evaluate_variant(row, Context(moi={"AD"}, refs=data))
+    off = evaluate_variant(row, Context(moi={"AD"}, refs=data), _OFF)
     assert not met(off, "PM2") and not met(off, "PS4")
     on = evaluate_variant(row, Context(moi={"AD"}, refs=data), book)
     assert met(on, "PM2") and met(on, "PS4")[0]["strength"] == "supporting"
@@ -73,8 +87,11 @@ def test_c_fixed_imprinted_limit_and_ps4_follows_pm2():
 
 
 def test_d_strength_by_submitter_count():
-    cfg = load_rulebook()["ps4"]
+    cfg = _OFF["ps4"]
     assert clinvar_ps4_strength(0, cfg) is None and clinvar_ps4_strength(12, cfg) == "supporting"
+    current = load_rulebook()["ps4"]
+    assert [clinvar_ps4_strength(n, current) for n in (0, 1, 2, 3, 5, 6)] == \
+        [None, "supporting", "supporting", "moderate", "moderate", "strong"]
     graded = dict(cfg, clinvar_strength_by_count=[[10, "strong"], [5, "moderate"], [1, "supporting"]])
     assert [clinvar_ps4_strength(n, graded) for n in (0, 1, 4, 5, 9, 10, 30)] == \
         [None, "supporting", "supporting", "moderate", "moderate", "strong", "strong"]
@@ -89,7 +106,7 @@ def test_validation_variants_and_replay_detect_changes():
     for name in ("pm2_ad2e-06", "pm2_ad1e-05+imprinted", "imprinted_1e-05", "ps4_cv_1_5_10"):
         assert name in V.RULE_VARIANTS
     assert "PS4" in V.VARIANT_CRITERIA
-    rb = load_rulebook()
+    rb = _OFF
     data = refs(clinvar_cases={"5": {"submitters": 6, "individuals": 6}}, probands={})
     ctx = Context(moi={"AD"}, refs=data)
     rows = missense_row(CLINVAR_VARIATION_ID="5")

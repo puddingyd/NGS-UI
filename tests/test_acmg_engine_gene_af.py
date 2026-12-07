@@ -88,9 +88,13 @@ def test_only_raise_keeps_default_when_gene_alleles_are_rare():
     both = frequency_limits(_ctx(rare, moi=("AR",)), _book(only_raise=False), "GENE1", KEY)
     assert both["bs1"] == 0.00001 and both["bs1_source"] == "gene"
     assert both["pm2"] == 0.00001 * 0.1 and both["pm2_source"] == "gene"
-    # dominant default PM2 is "absent" (0): any gene reference above 0 raises it
+    # dominant default PM2 is 5e-6 since v1.18: a gene reference of 1e-6 does not raise it,
+    # one of 1e-5 (top allele 1e-4 × 0.1) does
     ad = frequency_limits(_ctx(rare, moi=("AD",)), _book(), "GENE1", KEY)
-    assert ad["bs1_source"] == "default" and ad["pm2_source"] == "gene" and ad["pm2"] == 0.00001 * 0.1
+    assert ad["bs1_source"] == "default" and ad["pm2_source"] == "default" and ad["pm2"] == 5e-6
+    higher = _plp(top=(0.0002, 0.0001))
+    ad = frequency_limits(_ctx(higher, moi=("AD",)), _book(), "GENE1", KEY)
+    assert ad["pm2_source"] == "gene" and ad["pm2"] == 0.0001 * 0.1
 
 
 def test_vcep_threshold_comes_first():

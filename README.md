@@ -7,6 +7,8 @@ v10.98：datalake 預設改用 `/datalake_Intermediate`、`/datalake_Raw/datalak
 v10.97：平台參考資料庫與工具改放各主機本機 `/home/pipeline/reference/hg38/ngs_ui/`（`NGS_UI_BIOTOOLS_DIR`，`scripts/ngs_ui_reference.py` check／relocate／sync）；UI 新增的 custom panel 改存 `NGS_UI_HOME/custom_panels/`（`scripts/move_user_custom_panels.py` 搬移既有的）；CNV rescue 改用 AnnotSV 容器。
 
 v10.90：個案清單與分類清單改為只 stat 各案登錄檔、有變動才重讀（`tertiary_output/_sample_list.json`），NFS v4.2 下主畫面不再每次開約 4,500 個小檔。
+v10.115：In-house ACMG 規則 v1.18——顯性基因最大 AF ≤5e-6 給 PM2_Supporting（原 0）；PS4 的 ClinVar 提交者 1–2 個 Supporting、3–5 個 Moderate、≥6 個 Strong（原最多 Supporting）；印記基因加倍維持關閉。更新後需 `build_engine_results.py --all --force`。
+
 v10.114：Research-only 個案的 SpliceAI 補值結果存在 `{LIS_ID}.snv_acmg_engine.sqlite`（`spliceai_fill` 表，SpliceAI 檔案大小／時間不變即沿用），`build_engine_results.py` 重算不再重查；新增 `scripts/acmg_engine/pm2_clinvar_check.py`，以顯性基因的全部 ClinVar P/LP 與 B/LB 檢查 PM2 上限（核心 `acmg_engine/pm2_clinvar.py`）。
 v10.113：ACMG 規則引擎新增三項預設關閉的選項，供驗證後再開啟：顯性基因 PM2 上限（`frequency.pm2_ad_like_max` 可設小的非零值）、印記基因 PM2 上限（`frequency.imprinted`，顯性上限 × `pm2_factor` 或 `pm2_max`）、PS4 ClinVar 依提交者數分級（`ps4.clinvar_strength_by_count`）；`validate_engine.py --rule-variants` 新增 `pm2_ad*`、`*+imprinted`、`imprinted_1e-05`、`ps4_cv_*`，院內個案影響也列 PS4 強度改變。
 v10.112：「是否正在分析」的檢查（`dragen_jobs.active_sample_ids()`，以及 Somatic／PRS／PGx 的 `active_ids()`）改用 `services/finished_jobs.scan()`：已結束且狀態檔 10 分鐘未變動的工作在本程序內記住、不再重讀，這段檢查只讀不寫；「載入新個案」選取個案與列清單在 NFS 上約省 2 秒（227 筆三級工作）。服務記錄 `pending-index detail`／`response` 多列各段耗時。

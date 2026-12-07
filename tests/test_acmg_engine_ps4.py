@@ -39,11 +39,15 @@ def test_ps4_needs_dominant_gene_and_pm2():
     assert _ps4(nothing)["status"] == "not_evaluated"
 
 
-def test_ps4_clinvar_capped_at_supporting_and_stronger_source_wins():
-    cv = {"123": {"submitters": 6, "individuals": 20}}
+def test_ps4_clinvar_strength_and_stronger_source_wins():
+    # v1.18: 1-2 ClinVar submitters Supporting, 3-5 Moderate, >=6 Strong
+    six = evaluate_variant(missense_row(CLINVAR_VARIATION_ID="6"),
+                           Context(moi={"AD"}, refs=refs(clinvar_cases={"6": {"submitters": 6}}, probands={})))
+    assert met(six, "PS4")[0]["strength"] == "strong" and "依提交者數" in _ps4(six)["reason"]
+    cv = {"123": {"submitters": 2, "individuals": 20}}
     variant = missense_row(CLINVAR_VARIATION_ID="123")
     only_cv = evaluate_variant(variant, Context(moi={"AD"}, refs=refs(clinvar_cases=cv, probands={})))
-    assert met(only_cv, "PS4")[0]["strength"] == "supporting" and "ClinVar 6 個提交者" in _ps4(only_cv)["reason"]
+    assert met(only_cv, "PS4")[0]["strength"] == "supporting" and "ClinVar 2 個提交者" in _ps4(only_cv)["reason"]
     both = evaluate_variant(variant, Context(moi={"AD"}, refs=refs(clinvar_cases=cv,
                                                                     probands={"chr1-1000-C-T": 2})))
     assert met(both, "PS4")[0]["strength"] == "moderate"            # max, not the sum
@@ -217,7 +221,7 @@ def test_pm3_from_clinvar_biallelic():
 def test_pm3_and_ps4_keep_only_the_stronger():
     variant = missense_row(CLINVAR_VARIATION_ID="123")
     r = evaluate_variant(variant, Context(moi={"AD", "AR"}, refs=refs(biallelic=_bi(2), probands={},
-                                                                         clinvar_cases={"123": {"submitters": 3}})))
+                                                                         clinvar_cases={"123": {"submitters": 1}})))
     assert met(r, "PM3") and not met(r, "PS4")                         # Moderate PM3 beats Supporting PS4
     assert "只計較強者" in by_code(r, "PS4")[0]["reason"]
     r = evaluate_variant(variant, Context(moi={"AD", "AR"}, refs=refs(biallelic=_bi(1),
