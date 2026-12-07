@@ -348,3 +348,40 @@ def test_evidence_detail_for_acmg_modal(tmp_path, monkeypatch):
     assert runner.evidence_detail("24WE0002-nckuh", "chr9-1-A-G", rows_loader=lambda vid: None) is None
     monkeypatch.setattr(runner, "shared_references", lambda: (_ for _ in ()).throw(OSError("boom")))
     assert sample_loader.acmg_engine_detail("24WE0002-nckuh", "chr1-1000-C-T") is None   # never raises
+
+
+def test_spliceai_fill_reuses_cache_from_previous_results(tmp_path, monkeypatch):
+    """Recomputing a Research-only case does not query the SpliceAI files again (v10.114)."""
+    from app.services import spliceai_lookup as SL
+    snv, indel = tmp_path / "snv.vcf.gz", tmp_path / "indel.vcf.gz"
+    for p in (snv, indel):
+        p.write_text("x")
+        Path(f"{p}.tbi").write_text("")
+    monkeypatch.setattr(SL, "default_paths", lambda: (snv, indel))
+    monkeypatch.setattr(SL, "available", lambda: True)
+    calls = []
+
+    def fake_lookup(sites):
+        calls.append(sorted(sites))
+        return {("chr1", "2000", "G", "A"): 0.42}           # chr1-1000 not in the files
+
+    monkeypatch.setattr(SL, "lookup", fake_lookup)
+    review = write_review(tmp_path / "S1.snv_indel.review.tsv", [LOF, MISSENSE])
+    out = tmp_path / "S1.snv_acmg_engine.sqlite"
+    kw = dict(review_tsv=review, out=out, sample_id="S1", test_type="WES", refs=refs(),
+              recurrence=None, moi_fn=lambda gene: {"AR"}, spliceai_fill=True)
+    first = runner.build_case(**kw)
+    assert first["spliceai_filled"] == 1 and len(calls) == 1
+    assert runner.read_spliceai_cache(out) == {"chr1|1000|C|T|GENE1": None, "chr1|2000|G|A|GENE1": 0.42}
+
+    second = runner.build_case(**kw)                       # same files: everything from the cache
+    assert second["spliceai_filled"] == 1 and second["spliceai_cached"] == 2 and len(calls) == 1
+
+    groups = runner.group_variant_rows([dict(MISSENSE)])   # read-only use (validation / web)
+    assert runner.fill_spliceai(groups, runner.read_spliceai_cache(out), query=False) == 1
+    assert groups["chr1-2000-G-A"][0]["SPLICEAI_MAX"] == "0.4200"
+
+    snv.write_text("changed")                              # files changed → cache ignored, queried again
+    assert runner.read_spliceai_cache(out) == {}
+    runner.build_case(**kw)
+    assert len(calls) == 2

@@ -59,8 +59,12 @@ def _max(values) -> float | None:
 
 
 # ── ClinVar ────────────────────────────────────────────────────────────────
-def iter_plp(variant_summary: Path, min_stars: int = 1, genes: set | None = None):
+def iter_plp(variant_summary: Path, min_stars: int = 1, genes: set | None = None,
+             categories=("P", "LP")):
     """GRCh38 germline ClinVar P/LP (non-conflicting) records with a VCF allele and one gene.
+
+    ``categories`` widens it to other ClinVar classes (``P.clinvar_category``:
+    P / LP / VUS / LB / B); each record carries its ``category``.
 
     ``csv.reader`` with column indexes and the cheap assembly / gene checks first:
     the file has about 8 million rows (both assemblies), most of them skipped."""
@@ -85,7 +89,8 @@ def iter_plp(variant_summary: Path, min_stars: int = 1, genes: set | None = None
             gene = fields[i_gene].strip() if i_gene >= 0 else ""
             if genes and gene not in genes and not any(f"({g})" in name_text for g in genes):
                 continue
-            if P.clinvar_category(fields[i_sig]) not in ("P", "LP"):
+            category = P.clinvar_category(fields[i_sig])
+            if category not in categories:
                 continue
             stars = review_stars(fields[i_rev] if i_rev >= 0 else "")
             if stars < min_stars:
@@ -110,7 +115,8 @@ def iter_plp(variant_summary: Path, min_stars: int = 1, genes: set | None = None
             if name_m:
                 name = name_m.group("c") + (f" ({name_m.group('p')})" if name_m.group("p") else "")
             yield {"gene": gene, "variant_key": f"chr{chrom}-{pos}-{ref}-{alt}", "stars": stars,
-                   "chrom": chrom, "pos": int(pos), "ref": ref, "alt": alt, "name": name}
+                   "chrom": chrom, "pos": int(pos), "ref": ref, "alt": alt, "name": name,
+                   "category": category}
 
 
 def collect_plp(variant_summary: Path, min_stars: int = 1, genes: set | None = None) -> dict[str, dict]:
@@ -247,28 +253,19 @@ def combine(genome: dict | None, dbnsfp: list[dict]) -> dict:
             "af_eas": _max((af_eas, genome_eas)), "af_grpmax": _max(grpmax), "grpmax": grpmax_pop}
 
 
-def build_gene_af_db(out_dir: Path, *, clinvar_summary: Path, gnomad_dir: Path, dbnsfp: list[Path] | None = None,
-                     clinvar_release: str = "", threads: int = 4, bcftools: str = "bcftools",
-                     tabix: str = "tabix", genes: set[str] | None = None, progress=None) -> dict:
-    """Build ``gene_af.sqlite`` in ``out_dir`` atomically; returns counts."""
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    final = out_dir / GENE_AF_DB_NAME
-    tmp = out_dir / f".{GENE_AF_DB_NAME}.{os.getpid()}.tmp"
-    if tmp.exists():
-        tmp.unlink()
-    dbnsfp = [Path(p) for p in (dbnsfp or []) if p]
+def lookup_af(records: dict[str, dict], *, gnomad_dir: Path, dbnsfp: list[Path], workdir_parent: Path,
+              threads: int = 4, bcftools: str = "bcftools", tabix: str = "tabix", progress=None):
+    """gnomAD genome and dbNSFP values for ``records`` (variant_key -> record), one
+    chromosome per thread.  Returns ``(genome, extra)``: variant_key -> genome values,
+    variant_key -> [dbNSFP values per file]; feed both to :func:`combine`."""
     say = progress or (lambda msg: None)
-    started = time.time()
-    say(f"讀取 ClinVar variant_summary（約 800 萬列，需數分鐘）：{clinvar_summary}")
-    records = collect_plp(clinvar_summary, genes=set(genes) if genes else None)
-    say(f"ClinVar P/LP ≥1★：{len(records)} 個變異（{time.time() - started:.0f} 秒）")
+    dbnsfp = [Path(p) for p in (dbnsfp or []) if p]
     by_chrom: dict[str, list[dict]] = {}
     for rec in records.values():
         by_chrom.setdefault(rec["chrom"], []).append(rec)
     genome: dict[str, dict] = {}
     extra: dict[str, list[dict]] = {}
-    work = Path(tempfile.mkdtemp(prefix="gene_af_", dir=out_dir))
+    work = Path(tempfile.mkdtemp(prefix="gene_af_", dir=workdir_parent))
     try:
         def one(chrom: str):
             recs = by_chrom[chrom]
@@ -292,6 +289,27 @@ def build_gene_af_db(out_dir: Path, *, clinvar_summary: Path, gnomad_dir: Path, 
                         extra.setdefault(key, [{} for _ in dbnsfp])[i] = values
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    return genome, extra
+
+
+def build_gene_af_db(out_dir: Path, *, clinvar_summary: Path, gnomad_dir: Path, dbnsfp: list[Path] | None = None,
+                     clinvar_release: str = "", threads: int = 4, bcftools: str = "bcftools",
+                     tabix: str = "tabix", genes: set[str] | None = None, progress=None) -> dict:
+    """Build ``gene_af.sqlite`` in ``out_dir`` atomically; returns counts."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    final = out_dir / GENE_AF_DB_NAME
+    tmp = out_dir / f".{GENE_AF_DB_NAME}.{os.getpid()}.tmp"
+    if tmp.exists():
+        tmp.unlink()
+    dbnsfp = [Path(p) for p in (dbnsfp or []) if p]
+    say = progress or (lambda msg: None)
+    started = time.time()
+    say(f"讀取 ClinVar variant_summary（約 800 萬列，需數分鐘）：{clinvar_summary}")
+    records = collect_plp(clinvar_summary, genes=set(genes) if genes else None)
+    say(f"ClinVar P/LP ≥1★：{len(records)} 個變異（{time.time() - started:.0f} 秒）")
+    genome, extra = lookup_af(records, gnomad_dir=gnomad_dir, dbnsfp=dbnsfp, workdir_parent=out_dir,
+                              threads=threads, bcftools=bcftools, tabix=tabix, progress=say)
     rows = []
     counts = {"variants": len(records), "in_gnomad_genome": 0, "in_dbnsfp": 0, "af_gt_0": 0}
     for key, rec in records.items():

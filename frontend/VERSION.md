@@ -6,6 +6,11 @@
 
 ## 版本紀錄
 
+### v10.114 — 2026-12-07
+
+- 重算 In-house ACMG 時，Research-only 個案原本每次都要重新查 SpliceAI（全部個案重算因此變慢很多）。現在查過的結果存在個案的 In-house 結果檔裡，SpliceAI 資料沒換就直接沿用；分類結果不變。
+- 新增用 ClinVar 全部已知點位檢查顯性基因 PM2 上限的工具：顯性基因中所有 ClinVar P/LP 與 B/LB 依 gnomAD 頻率分組，看放寬 PM2 後新增的點位中致病與良性各有多少。
+
 ### v10.113 — 2026-12-07
 
 - In-house ACMG 新增三項待驗證的規則選項，目前都**關閉**，畫面與分類不變：顯性基因的 PM2 頻率上限（原本只有未出現才給）、印記基因（MAGEL2、MKRN3、DLK1、IGF2、UBE3A、CDKN1C、KCNK9）的 PM2 上限為顯性的 2 倍，以及 PS4 依 ClinVar 提交者人數分級（原本最多 Supporting）。起因 MAGEL2 c.1996dup（gnomAD 4.2e-6）沒有 PM2、因而也沒有 PS4。驗證工具可比較各組數值，選定後再開啟。

@@ -96,10 +96,13 @@ def backfill(sample_ids, *, force: bool, dry_run: bool, refs, recurrence) -> dic
             stats = runner.build_case(review_tsv=case["review"], out=case["out"], sample_id=sid,
                                       test_type=case["test_type"], refs=refs,
                                       recurrence=recurrence, mrn=case["mrn"],
-                                      spliceai_fill=case["research_only"])
+                                      spliceai_fill=case["research_only"],
+                                      spliceai_cache_from=case["existing"])
             report["built"].append(sid)
             filled = stats.get("spliceai_filled")
             extra = f", SpliceAI 補 {filled} 列" if filled else ""
+            if stats.get("spliceai_cached"):
+                extra += f"（沿用上次查詢 {stats['spliceai_cached']} 個位點）"
             print(f"  {sid}: {stats['variants']} variants, {stats['seconds']}s{extra}", file=sys.stderr, flush=True)
         except Exception as exc:  # noqa: BLE001 — report and continue with the next case
             report["failed"][sid] = f"{type(exc).__name__}: {exc}"
@@ -141,9 +144,15 @@ def main(argv=None) -> int:
             if not args.out or len(args.sample) != 1:
                 ap.error("--review needs --out and exactly one --sample")
             test_type = "WGS" if args.test_type.upper() in ("WGS", "TITAN-WGS") else "WES"
+            published = None
+            if args.research_only:
+                try:   # post-processing writes into staging: reuse the published file's SpliceAI scores
+                    published = runner.case_inputs(args.sample[0])["existing"]
+                except Exception:  # noqa: BLE001 — only an optimisation
+                    published = None
             stats = runner.build_case(review_tsv=args.review, out=args.out, sample_id=args.sample[0],
                                       test_type=test_type, refs=refs, recurrence=recurrence, mrn=args.mrn,
-                                      spliceai_fill=args.research_only)
+                                      spliceai_fill=args.research_only, spliceai_cache_from=published)
             print(f"[acmg-engine] sample={stats['sample_id']} variants={stats['variants']} "
                   f"seconds={stats['seconds']} tables={','.join(stats['reference_tables']) or 'none'} "
                   f"omim={stats['omim']} "

@@ -503,6 +503,9 @@ def run(*, out_dir: Path, sample_ids=None, refs=None, recurrence=None, recurrenc
         cases[test_type] += 1
         with open(case["review"], encoding="utf-8", errors="replace", newline="") as handle:
             groups = runner.group_variant_rows(csv.DictReader(handle, delimiter="\t"))
+        if case.get("research_only"):
+            # same SpliceAI fill as the stored results, from their cache (no file lookup)
+            runner.fill_spliceai(groups, runner.read_spliceai_cache(case["existing"]), query=False)
         case_refs = runner.CaseRecurrence(refs, recurrence if test_type == "WES" else None, sid,
                                           runner.case_patient(recurrence, sid, case["mrn"]))
         case_manual = {normalize_variant_id(v): a for v, a in manual.get(sid, {}).items()}

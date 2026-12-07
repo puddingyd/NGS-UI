@@ -453,8 +453,11 @@ def _decompress(blob: bytes, zdict: bytes) -> bytes:
     return obj.decompress(blob) + obj.flush()
 
 
-def write_results(path: Path, results, manifest: dict) -> int:
-    """Atomically write results; details share one zlib dictionary per file."""
+def write_results(path: Path, results, manifest: dict, spliceai_cache: tuple | None = None) -> int:
+    """Atomically write results; details share one zlib dictionary per file.
+
+    ``spliceai_cache`` = (signature, {key: score}) is kept in the same file
+    (table ``spliceai_fill``) for the next recomputation."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
@@ -504,6 +507,11 @@ def write_results(path: Path, results, manifest: dict) -> int:
             count += len(batch)
         manifest = dict(manifest, variants=count, written_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
         conn.execute("INSERT INTO meta VALUES ('manifest', ?)", (json.dumps(manifest, ensure_ascii=False),))
+        if spliceai_cache and spliceai_cache[0] is not None:
+            conn.execute("CREATE TABLE spliceai_fill (key TEXT PRIMARY KEY, score REAL) WITHOUT ROWID")
+            conn.executemany("INSERT OR REPLACE INTO spliceai_fill VALUES (?, ?)",
+                             sorted(spliceai_cache[1].items()))
+            conn.execute("INSERT INTO meta VALUES ('spliceai_cache', ?)", (json.dumps(spliceai_cache[0]),))
         conn.commit()
     finally:
         conn.close()
@@ -584,7 +592,35 @@ def iter_results(path: Path, *, detail: bool = True):
         conn.close()
 
 
-def fill_spliceai(groups: dict[str, list[dict]]) -> int:
+def _spliceai_row_key(row) -> tuple:
+    return tuple(str(row.get(name) or "").strip() for name in ("CHROM", "POS", "REF", "ALT"))
+
+
+def spliceai_cache_key(site: tuple, genes) -> str:
+    """Cache key: the site plus the gene symbols the score was chosen for."""
+    return "|".join(site) + "|" + ",".join(sorted(g for g in genes if g))
+
+
+def spliceai_signature() -> dict | None:
+    """Size / mtime of the precomputed SpliceAI files (no path), None when missing.
+
+    Stored with the cached scores: a cached score (or "not in the files") stays
+    valid until the files change."""
+    from .. import spliceai_lookup
+    out = {"lookup": SPLICEAI_CACHE_VERSION}
+    for label, path in zip(("snv", "indel"), spliceai_lookup.default_paths()):
+        try:
+            st = Path(path).stat()
+        except OSError:
+            return None
+        out[label] = [st.st_size, st.st_mtime_ns]
+    return out
+
+
+SPLICEAI_CACHE_VERSION = 1   # bump when spliceai_lookup's choice of score changes
+
+
+def fill_spliceai(groups: dict[str, list[dict]], cache: dict | None = None, *, query: bool = True) -> int:
     """Give rows without ``SPLICEAI_MAX`` the precomputed SpliceAI score.
 
     The VEP SpliceAI plugin used by post-processing before 2026-12 dropped
@@ -592,36 +628,71 @@ def fill_spliceai(groups: dict[str, list[dict]]) -> int:
     PP3 of those variants stayed "not evaluated".  Used for Research-only
     cases only (the ones that get SpliceAI at all).  Returns rows filled;
     the files or tabix missing → 0.
-    """
-    from .. import spliceai_lookup
 
-    def key(row):
-        return tuple(str(row.get(name) or "").strip() for name in ("CHROM", "POS", "REF", "ALT"))
+    ``cache`` (``spliceai_cache_key`` → score, None = not in the files) is
+    used first and receives the scores looked up now, so a recomputation of
+    the same case does not query the files again (v10.114).  ``query=False``
+    uses the cache only (validation, web)."""
+    from .. import spliceai_lookup
 
     need: dict[tuple, set] = {}
     for rows in groups.values():
         for row in rows:
             if P.max_abs(row.get("SPLICEAI_MAX")) is not None:
                 continue
-            k = key(row)
+            k = _spliceai_row_key(row)
             if all(k):
                 need.setdefault(k, set()).add(str(row.get("GENE") or "").strip())
-    if not need or not spliceai_lookup.available():
+    if not need:
         return 0
-    try:
-        scores = spliceai_lookup.lookup(need)
-    except Exception:  # noqa: BLE001 — a failed lookup leaves the rows as they were
-        return 0
+    scores: dict[tuple, float] = {}
+    missing: dict[tuple, set] = {}
+    for site, genes in need.items():
+        ck = spliceai_cache_key(site, genes)
+        if cache is not None and ck in cache:
+            if cache[ck] is not None:
+                scores[site] = cache[ck]
+        else:
+            missing[site] = genes
+    if missing and query and spliceai_lookup.available():
+        try:
+            found = spliceai_lookup.lookup(missing)
+        except Exception:  # noqa: BLE001 — a failed lookup leaves the rows as they were
+            found = None
+        if found is not None:
+            scores.update(found)
+            if cache is not None:
+                for site, genes in missing.items():
+                    cache[spliceai_cache_key(site, genes)] = found.get(site)
     filled = 0
     for rows in groups.values():
         for row in rows:
             if P.max_abs(row.get("SPLICEAI_MAX")) is not None:
                 continue
-            score = scores.get(key(row))
+            score = scores.get(_spliceai_row_key(row))
             if score is not None:
                 row["SPLICEAI_MAX"] = f"{score:.4f}"
                 filled += 1
     return filled
+
+
+def read_spliceai_cache(path: Path, signature: dict | None = None) -> dict:
+    """Cached SpliceAI scores stored in a results file (empty when absent or the files changed)."""
+    path = Path(path)
+    signature = signature if signature is not None else spliceai_signature()
+    if signature is None or not path.is_file():
+        return {}
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            row = conn.execute("SELECT value FROM meta WHERE key='spliceai_cache'").fetchone()
+            if not row or json.loads(row[0]) != signature:
+                return {}
+            return {k: v for k, v in conn.execute("SELECT key, score FROM spliceai_fill")}
+        finally:
+            conn.close()
+    except (sqlite3.Error, ValueError):
+        return {}
 
 
 def case_research_only(sample_id: str) -> bool:
@@ -697,11 +768,15 @@ def case_patient(store, sample_id: str, mrn: str = "") -> str:
 
 def build_case(*, review_tsv: Path, out: Path, sample_id: str, test_type: str,
                refs: SqliteReferences | None = None, recurrence=None, mrn: str = "",
-               moi_fn=omim_moi, probands=None, spliceai_fill: bool = False) -> dict:
+               moi_fn=omim_moi, probands=None, spliceai_fill: bool = False,
+               spliceai_cache_from: Path | None = None) -> dict:
     """Evaluate every variant in ``review_tsv`` and write ``out``; returns stats.
 
     ``spliceai_fill`` (Research-only cases): rows without SpliceAI get the
-    precomputed score first (:func:`fill_spliceai`).
+    precomputed score first (:func:`fill_spliceai`), reusing the scores stored
+    in the previous ``out`` (or ``spliceai_cache_from`` — the published results
+    when post-processing writes into staging) while the SpliceAI files are
+    unchanged.
     """
     started = time.time()
     refs = refs if refs is not None else open_references()
@@ -711,7 +786,19 @@ def build_case(*, review_tsv: Path, out: Path, sample_id: str, test_type: str,
                                sample_id, case_patient(recurrence, sample_id, mrn), probands)
     with open(review_tsv, encoding="utf-8", errors="replace", newline="") as handle:
         groups = group_variant_rows(csv.DictReader(handle, delimiter="\t"))
-    spliceai_filled = fill_spliceai(groups) if spliceai_fill else None
+    spliceai_filled = spliceai_cache = None
+    if spliceai_fill:
+        # scores looked up for this case before (stored in the previous results file)
+        sig = spliceai_signature()
+        cache = read_spliceai_cache(out, sig)
+        if not cache and spliceai_cache_from and Path(spliceai_cache_from) != Path(out):
+            cache = read_spliceai_cache(Path(spliceai_cache_from), sig)
+        reused = len(cache)
+        spliceai_filled = fill_spliceai(groups, cache)
+        spliceai_cache = (sig, cache)
+        spliceai_reused = reused
+    else:
+        spliceai_reused = None
     classes: dict[str, int] = {}
 
     def _results():
@@ -730,10 +817,10 @@ def build_case(*, review_tsv: Path, out: Path, sample_id: str, test_type: str,
         "probands": probands.signature() if probands is not None else None,
         "spliceai_filled": spliceai_filled,
     }
-    count = write_results(out, _results(), manifest)
+    count = write_results(out, _results(), manifest, spliceai_cache)
     return {"sample_id": sample_id, "variants": count, "classes": classes, "omim": omim,
             "seconds": round(time.time() - started, 1), "reference_tables": sorted(refs.available),
-            "spliceai_filled": spliceai_filled}
+            "spliceai_filled": spliceai_filled, "spliceai_cached": spliceai_reused}
 
 
 # ── web side: attach results to UI payloads ────────────────────────────────
@@ -815,6 +902,7 @@ def attach(variants: dict, *, results_path: Path, review_tsv: Path, rows=None,
     test_type = "WGS" if str(test_type).upper() in ("WGS", "TITAN-WGS") else "WES"
     _case_refs = []
     _fill = []
+    _cache = []
 
     def prepared(groups):
         # same rows the stored results were computed from (fill_spliceai in build_case)
@@ -824,7 +912,9 @@ def attach(variants: dict, *, results_path: Path, review_tsv: Path, rows=None,
             except Exception:  # noqa: BLE001
                 _fill.append(False)
         if _fill[0]:
-            fill_spliceai(groups)
+            if not _cache:
+                _cache.append(read_spliceai_cache(results_path))
+            fill_spliceai(groups, _cache[0])
         return groups
 
     def case_refs():
