@@ -13955,9 +13955,14 @@ async function _secondaryRefreshLaunchLog() {
     const host = String(info.host || "DGX").toUpperCase();
     const via = info.via === "ssh" ? `（由 ${String(info.launched_from || "").toUpperCase()} 經 SSH 啟動）` : "";
     const attempt = Number(info.attempt) > 1 ? `（resume 第 ${info.attempt} 次）` : "";
-    meta.textContent = `${batch} · ${state}${attempt}${via} · tmux session ${info.session}（${host} 終端機：tmux attach -t ${info.session}）`;
+    const where = closed ? "" : ` · tmux session ${info.session}（${host} 終端機：tmux attach -t ${info.session}）`;
+    meta.textContent = `${batch} · ${state}${attempt}${via}${where}`;
   }
-  if (logEl) {
+  // After 「完成 (結束 tmux)」 the batch is over and nothing secondary is
+  // running: drop the black screen box (Resume still shows for a failure).
+  const hideScreen = !!info.finished && closed;
+  if (logEl) logEl.hidden = hideScreen;
+  if (logEl && !hideScreen) {
     const atBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 4;
     // The tmux screen (as in the terminal, with colours) when available;
     // otherwise the plain output log.
@@ -13974,7 +13979,7 @@ async function _secondaryRefreshLaunchLog() {
 async function _secondaryCloseLaunch() {
   const batch = _SECONDARY_STATE.launchedBatch;
   if (!batch) return;
-  if (!confirm(`結束 ${batch} 的 tmux 視窗？（批次已結束；畫面會保留最後的內容）`)) return;
+  if (!confirm(`結束 ${batch} 的 tmux 視窗？（批次已結束；關閉後執行畫面也會收起）`)) return;
   const btn = document.getElementById("secondary-launch-close");
   if (btn) btn.disabled = true;
   try {

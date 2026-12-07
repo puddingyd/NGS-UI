@@ -353,7 +353,12 @@ def jobs(sid: str | None = None) -> list[dict]:
 
 
 def active_ids() -> set[str]:
-    return {j["sample_id"] for j in jobs() if j.get("status") in ACTIVE}
+    from . import finished_jobs
+
+    def read(name):
+        return read_job(name) if RUN_RE.fullmatch(name) else None
+    return {j["sample_id"] for _, j in finished_jobs.scan(job_root(), read, lambda j: j.get("status") not in ACTIVE)
+            if j.get("sample_id")}
 
 
 @contextmanager

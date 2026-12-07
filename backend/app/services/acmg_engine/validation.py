@@ -84,7 +84,7 @@ RULE_VARIANTS.update({
                                                            exclude_genes=["CYP21A2"], pm2_ratio=0.2),
 })
 # Dominant-gene PM2 (B), imprinted genes (C) and PS4 ClinVar strength by
-# submitter count (D), v10.112.  pm2_ad_like_max 0 is the current rule; the
+# submitter count (D), v10.113.  pm2_ad_like_max 0 is the current rule; the
 # imprinted list multiplies the dominant limit by 2.  PS4 on the ClinVar labels
 # is circular for P/LP (the submitters are the label); read its in-house impact.
 IMPRINTED_GENES = {"MAGEL2": "paternal", "MKRN3": "paternal", "DLK1": "paternal", "IGF2": "paternal",

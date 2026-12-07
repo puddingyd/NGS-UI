@@ -32,7 +32,7 @@ from ..config import (DRAGEN_VCF_ROOTS, INHOUSE_VCF_ROOTS,
                        PIPELINE_VCF_INDEX_PATH,
                        PIPELINE_VCF_INDEX_TTL_HOURS, PIPELINE_OUT_ROOT,
                        LEGACY_PIPELINE_OUT_ROOT, REPO_ROOT)
-from . import sample_layout, nextflow_work, category_store, job_host
+from . import sample_layout, nextflow_work, category_store, job_host, finished_jobs
 
 def __getattr__(name):
     # Host-specific Nextflow work root, resolved on each access (settings page).
@@ -561,19 +561,48 @@ def list_jobs(limit: int = 50) -> list[dict]:
     return jobs[:limit]
 
 
+_FINAL_STATES = ("done", "failed", "cancelled")
+
+
+def _read_state_file(path: Path) -> dict | None:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _unfinished_jobs() -> list[dict]:
+    """Tertiary job states that are not final, reading each state file once.
+
+    Finished jobs are remembered (`finished_jobs`) and not read again, and this
+    path does not write: orphaned jobs are still marked failed by `list_jobs()`
+    (the job list the home page polls).
+    """
+    jobs: list[dict] = []
+    seen: set[str] = set()
+    for root in (TERTIARY_JOBS_DIR, LEGACY_DRAGEN_JOBS_DIR):
+        def read(name, root=root):
+            if name in seen:
+                return None
+            seen.add(name)
+            return _read_state_file(root / name / "state.json")
+        for name, state in finished_jobs.scan(root, read, lambda st: st.get("state") in _FINAL_STATES):
+            jobs.append({"job_id": name, **state})
+    return jobs
+
+
 def active_sample_ids() -> set[str]:
     """Return UI/source sample IDs currently owned by active tertiary jobs."""
     from . import somatic
     from . import prs_jobs
     from . import pgx_reannotation
     active: set[str] = somatic.active_ids() | prs_jobs.active_ids() | pgx_reannotation.active_ids()
-    for job in list_jobs(limit=1000):
+    for job in _unfinished_jobs():
         job_id = job.get("job_id", "")
-        if not (job.get("running") or job.get("state") in ("queued", "running")):
-            continue
-        if job.get("state") in ("done", "failed", "cancelled"):
-            continue
-        if job_id and not is_running(job_id) and job.get("state") != "queued":
+        # Same rule as before: a queued job counts; anything else only while
+        # its worker is alive (or it runs on the other host).
+        if job.get("state") != "queued" and not (job_id and is_running(job_id)):
             continue
         for sample in _job_samples(job):
             for sid in (sample.get("sample_id"), sample.get("source_sample_id")):

@@ -7,13 +7,14 @@ v10.98：datalake 預設改用 `/datalake_Intermediate`、`/datalake_Raw/datalak
 v10.97：平台參考資料庫與工具改放各主機本機 `/home/pipeline/reference/hg38/ngs_ui/`（`NGS_UI_BIOTOOLS_DIR`，`scripts/ngs_ui_reference.py` check／relocate／sync）；UI 新增的 custom panel 改存 `NGS_UI_HOME/custom_panels/`（`scripts/move_user_custom_panels.py` 搬移既有的）；CNV rescue 改用 AnnotSV 容器。
 
 v10.90：個案清單與分類清單改為只 stat 各案登錄檔、有變動才重讀（`tertiary_output/_sample_list.json`），NFS v4.2 下主畫面不再每次開約 4,500 個小檔。
-v10.112：ACMG 規則引擎新增三項預設關閉的選項，供驗證後再開啟：顯性基因 PM2 上限（`frequency.pm2_ad_like_max` 可設小的非零值）、印記基因 PM2 上限（`frequency.imprinted`，顯性上限 × `pm2_factor` 或 `pm2_max`）、PS4 ClinVar 依提交者數分級（`ps4.clinvar_strength_by_count`）；`validate_engine.py --rule-variants` 新增 `pm2_ad*`、`*+imprinted`、`imprinted_1e-05`、`ps4_cv_*`，院內個案影響也列 PS4 強度改變。
+v10.113：ACMG 規則引擎新增三項預設關閉的選項，供驗證後再開啟：顯性基因 PM2 上限（`frequency.pm2_ad_like_max` 可設小的非零值）、印記基因 PM2 上限（`frequency.imprinted`，顯性上限 × `pm2_factor` 或 `pm2_max`）、PS4 ClinVar 依提交者數分級（`ps4.clinvar_strength_by_count`）；`validate_engine.py --rule-variants` 新增 `pm2_ad*`、`*+imprinted`、`imprinted_1e-05`、`ps4_cv_*`，院內個案影響也列 PS4 強度改變。
+v10.112：「是否正在分析」的檢查（`dragen_jobs.active_sample_ids()`，以及 Somatic／PRS／PGx 的 `active_ids()`）改用 `services/finished_jobs.scan()`：已結束且狀態檔 10 分鐘未變動的工作在本程序內記住、不再重讀，這段檢查只讀不寫；「載入新個案」選取個案與列清單在 NFS 上約省 2 秒（227 筆三級工作）。服務記錄 `pending-index detail`／`response` 多列各段耗時。
 
 v10.111：SNV 卡片預設轉錄本優先選有基因名稱者（`snv_tsv._transcript_option_sort_key`），沒有基因的 lncRNA 列不再成為預設；VEP 沒有 HGVSc 的 ClinVar 點位，以 ClinVar 的 c.-N／c.*N 名稱顯示，ClinVar 只有 g. 名稱時依 MANE 轉錄本結構計算（`services/clinvar_names.py`，`clinvar_names.sqlite` 含名稱與 MANE `mane_tx` 表，由每週 ClinVar 更新或 `scripts/build_clinvar_names.py` 建立）。
 
 v10.110：Research-only 的 in-house WES 會補判 capture BED 外 100 bp 內的 ClinVar P/LP 位點（二級只在 target 內呼叫，例如 TH c.-70G>A）：三級讀二級 BAM（只讀）以 GATK HaplotypeCaller＋DeepVariant 1.6.1 在這些位置呼叫、照二級規則合併，另跑一次只含 SNV 的三級註解，結果存 `08/{SID}.clinvar_rescue.{acmg.tsv,annotated.tsv,json}` 並併入 review TSV（`services/clinvar_rescue.py`）；卡片標「target 外 ClinVar 補判」。部署見 `docs/ops/CLINVAR_RESCUE.md`。
 
-v10.109：二級分析網頁啟動的批次失敗時可按「Resume (重跑)」：`secondary_analysis.resume_launch()`（只限上次 FAILED／未啟動的批次；先 `close_launch()` 關掉 tmux，再以 launch.json 的 seq_type 呼叫 `launch(..., resume_of=)`，runner 本來就用同一批的 launch／work 目錄與 `-resume`），`POST /api/secondary/launches/{batch}/resume`；launch.json 多 `attempt`、`resumed`、`previous_launched_at`。DGM 也能關閉 DGX 本機啟動的批次的 tmux（經 SSH）。
+v10.109：二級分析網頁啟動的批次失敗時可按「Resume (重跑)」：`secondary_analysis.resume_launch()`（只限上次 FAILED／未啟動的批次；先 `close_launch()` 關掉 tmux，再以 launch.json 的 seq_type 呼叫 `launch(..., resume_of=)`，runner 本來就用同一批的 launch／work 目錄與 `-resume`），`POST /api/secondary/launches/{batch}/resume`；launch.json 多 `attempt`、`resumed`、`previous_launched_at`。DGM 也能關閉 DGX 本機啟動的批次的 tmux（經 SSH）。按「完成 (結束 tmux)」後黑底執行畫面隨之收起，表示目前沒有二級在跑。
 
 v10.108：候選清單排除 VAF < 0.2 的非 Somatic 點（也不當隱性配對；`prioritization.LOW_VAF`，清單「顯示低 VAF」可列入）；院內常見第一級與隱藏門檻改為 WES 病人 ≥2%、本院 AF ≥0.02（`inhouse_common.py`）。
 v10.96：SpliceAI 改為直接查預先計算檔（`services/spliceai_lookup.py`），修正 VEP 插件因基因改名漏給分數；Research-only 個案的 In-house 引擎缺 SpliceAI 時自行補查（`runner.fill_spliceai`）。

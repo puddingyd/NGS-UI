@@ -354,7 +354,7 @@ IMPRINT_ORIGIN = {"paternal": "父源表現", "maternal": "母源表現"}
 
 
 def imprinted_limit(rb: dict, gene: str) -> dict | None:
-    """PM2 limit for an imprinted dominant gene (``frequency.imprinted``, v10.112).
+    """PM2 limit for an imprinted dominant gene (``frequency.imprinted``, v10.113).
 
     Only one parental allele causes disease, so at most half of the carriers
     are affected and a pathogenic allele may be twice as common as for a
@@ -869,7 +869,7 @@ def _ps4(row: dict, key: str, ctx: Context, rb: dict, pm2_met: bool) -> tuple[Ev
 def clinvar_ps4_strength(counted: int, cfg: dict) -> str | None:
     """PS4 B strength from the number of ClinVar submitters counted.
 
-    ``clinvar_strength_by_count`` ([[n, strength], …], v10.112, absent = off)
+    ``clinvar_strength_by_count`` ([[n, strength], …], v10.113, absent = off)
     grades by count (ClinGen-style proband counting with submitters as a proxy
     for probands); otherwise ≥``clinvar_min_submitters`` gives
     ``clinvar_strength`` (Supporting)."""

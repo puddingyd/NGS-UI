@@ -1,4 +1,4 @@
-"""v10.112: dominant-gene PM2 limit (B), imprinted genes (C) and PS4 ClinVar strength by count (D).
+"""v10.113: dominant-gene PM2 limit (B), imprinted genes (C) and PS4 ClinVar strength by count (D).
 
 All three are off in the rulebook; the validation variants switch them on."""
 from app.services.acmg_engine import Context, evaluate_variant
