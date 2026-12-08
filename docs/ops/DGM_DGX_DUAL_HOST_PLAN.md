@@ -933,6 +933,107 @@ G-8b 測試：選一個測試個案，在 DGM 與 DGX 網頁同時打開。
 2. 兩邊都改 Comment（內容不同），後存的那邊應跳出對話框。選一邊後，重新整理確認結果。
 3. 測完把測試標記清掉。
 
+### 0.6.8 退役 `/home/n102968/NGS_UI`（2026-12-08，使用者決定，尚未執行）
+
+目標：平台不再放在個人資料夾。使用者決定：Python 環境改放 `/opt/ngs_ui/venv`、DGM 的 Nextflow 工作目錄改為 `/scratch/ngs_ui/nf_work`；PRS 院內批次驗證 cohort_v1 不再跑、刪除；`tertiary_output_backup`（518G）與 12/2 搬家前的舊資料快照刪除。下列項目先保留原樣、不在本次範圍：`/home/n102968/2026_INTERVENE_PRS`、`/scratch/n102968`（含舊 `nf_work` 402G，已不再使用）、DGX 的 `~/bin`、SSH 金鑰 `~/.ssh/ngs_ui_dgx_ed25519`、DRAGEN 搜尋路徑 `/datalake_Intermediate/n102968`、服務以 `n102968` 帳號執行（改服務帳號另案）。
+
+盤點結果（2026-12-08，DGM，`du -x`）：`prs_validation_work` 646G（cohort_v1，bind 到 `nf_work/prs/_validation_20261114/cohort_v1`）、`tertiary_output_backup` 518G、`nf_work` 402G（bind 自 `/scratch/n102968/nf_work`，fstab 第 22 行；cohort_v1 bind 為第 25 行）、`biotools` 175G（12/3 搬移時留下的 dbnsfp、gnomAD genome 檔、gnomad、AnnotSV，程式已不用）、`nf_work.hdd-backup-20261103-093439` 35G、`apptainer_cache` 6.8G，其餘（`data`、`OMIM`、`patient_*`、`phenotype_data`、`hosts`、`secrets.env` 等）是 12/2 搬家前的舊快照，datalake 已有現行版本。仍在使用的只有：web 與 worker 的 Python（`NGS-UI/.venv`，`hosts/dgm.env` 的 `NGS_UI_VENV_PYTHON`）、`data/host_settings.json` 的 dgm 工作目錄、`ngs-ui.service.d/50-ngs-scratch.conf`（啟動前檢查 nf_work 是掛載點）。共用快取指標 `contexts/shared-{dragen,nckuh}/work-dir.txt` 指向舊路徑。
+
+Nextflow 暫存不搬：快取裡下游 task 的輸入是上游 work 目錄的絕對路徑，換路徑後大多會重算，搬 402G 沒有意義，直接用新的空目錄。影響：已跑過的個案重跑三級時，Nextflow 各步驟會重算一次（Pangolin 有自己的快取，不受影響）；個案 PRS 的暫存（重建的基因型等）不見，重跑 PRS 會從 gVCF 重做。已發布的 00–08 結果、PRS 分數與風險快照都不受影響。
+
+R-1 建新的 Python 環境（不停服務）：
+
+```bash
+sudo install -d -o n102968 -g $(id -gn n102968) -m 0755 /opt/ngs_ui
+```
+
+```bash
+OLD=/home/n102968/NGS_UI/NGS-UI/.venv; PY=$(readlink -f $OLD/bin/python); echo "base: $PY"; $PY -m venv /opt/ngs_ui/venv && $OLD/bin/pip freeze > /tmp/ngs_ui_freeze.txt && /opt/ngs_ui/venv/bin/pip install -r /tmp/ngs_ui_freeze.txt
+```
+
+```bash
+diff <(/home/n102968/NGS_UI/NGS-UI/.venv/bin/pip freeze) <(/opt/ngs_ui/venv/bin/pip freeze) && echo 套件相同
+```
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI && time PYTHONPATH=backend /opt/ngs_ui/venv/bin/python -c "import app.main"
+```
+
+應印出「套件相同」，import 約 1–2 秒。
+
+R-2 換成新的 Python（重啟一次）：
+
+```bash
+sed -i.bak-venv 's#^NGS_UI_VENV_PYTHON=.*#NGS_UI_VENV_PYTHON=/opt/ngs_ui/venv/bin/python#' /datalake_Intermediate/pipeline/NGS_UI/hosts/dgm.env
+```
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI && python3 scripts/install_ngs_ui_service.py --host dgm --timers
+```
+
+預覽確認 `ExecStart` 改為 `/opt/ngs_ui/venv/bin/...` 後，同一行加 `--install`，再：
+
+```bash
+sudo systemctl restart ngs-ui ngs-ui-worker
+```
+
+```bash
+ps -u n102968 -o pid,args | grep -E "uvicorn|rq worker" | grep -v grep
+```
+
+兩個程序都應是 `/opt/ngs_ui/venv/bin/...`。回退：`mv hosts/dgm.env.bak-venv hosts/dgm.env`，再跑一次 `--install` 與 restart。
+
+R-3 Nextflow 工作目錄與 cohort_v1（需沒有三級、PRS、Somatic 在跑）：
+
+1. 建新目錄：
+
+```bash
+sudo install -d -o n102968 -g $(id -gn n102968) -m 2775 /scratch/ngs_ui /scratch/ngs_ui/nf_work
+```
+
+2. 網頁「設定 → 各主機路徑」把 dgm 的 Nextflow 工作目錄改成 `/scratch/ngs_ui/nf_work` 並儲存（有工作在跑時會拒絕）。之後送出的三級、PRS 都用新目錄。
+3. 停用舊的掛載檢查（改名保留，systemd 只讀 `*.conf`），重啟讓服務不再依賴舊掛載：
+
+```bash
+sudo mv /etc/systemd/system/ngs-ui.service.d/50-ngs-scratch.conf /etc/systemd/system/ngs-ui.service.d/50-ngs-scratch.conf.bak-retire && sudo systemctl daemon-reload && sudo systemctl restart ngs-ui
+```
+
+4. 卸載三個 bind（cohort_v1 在兩個路徑各出現一次，最後才卸 nf_work）：
+
+```bash
+sudo umount /home/n102968/NGS_UI/nf_work/prs/_validation_20261114/cohort_v1; sudo umount /scratch/n102968/nf_work/prs/_validation_20261114/cohort_v1; sudo umount /home/n102968/NGS_UI/nf_work && findmnt -rn -o TARGET | grep n102968 || echo 已全部卸載
+```
+
+5. fstab 移除第 22、25 行（兩行都含 `/home/n102968/NGS_UI/nf_work`），先備份：
+
+```bash
+sudo cp -p /etc/fstab /etc/fstab.bak-retire-$(date +%Y%m%d) && sudo sed -i '\#/home/n102968/NGS_UI/nf_work#d' /etc/fstab && grep -n n102968 /etc/fstab; sudo systemctl daemon-reload && sudo findmnt --verify
+```
+
+6. 確認：「設定 → 檢查」工作目錄可寫、不在網路磁碟；送一個小的三級（1 例 WES），`/scratch/ngs_ui/nf_work/contexts/` 應出現 `shared-nckuh` 或 `shared-dragen`。
+
+回退：`/etc/fstab.bak-retire-*` 還原、`sudo mount -a`，掛載檢查改回 `.conf`、daemon-reload，網頁工作目錄改回 `/home/n102968/NGS_UI/nf_work`，restart。
+
+R-4 觀察期：整個資料夾改名，觀察幾天；有東西壞掉就表示還有沒找到的依賴，改回原名即可。
+
+```bash
+mv /home/n102968/NGS_UI /home/n102968/NGS_UI.retired
+```
+
+```bash
+sudo journalctl -u ngs-ui -u ngs-ui-worker --since today | grep -iE "n102968/NGS_UI|No such file" | tail -20
+```
+
+R-5 刪除（觀察期沒有問題後）：內含 cohort_v1（646G）、`tertiary_output_backup`（518G）、舊快照（含病人資料與 `secrets.env`）、舊程式與 `.venv`。
+
+```bash
+rm -rf /home/n102968/NGS_UI.retired
+```
+
+有 Permission denied 時，對同一路徑改用 `sudo rm -rf`。可選：`/etc/systemd/system/ngs-ui*.bak-*`、`/etc/fstab.bak-*`、`50-ngs-scratch.conf.bak-retire` 都是舊設定備份，確認穩定後可刪。`/scratch/n102968/nf_work`（舊 Nextflow 暫存，含 cohort_v1 的盤點資料夾）依使用者決定暫留，平台已不使用，之後可刪。
+
+repo 同步：`deploy/hosts/dgm.env.example` 的 `NGS_UI_VENV_PYTHON` 與工作目錄註解改為新路徑。`migrate_nf_work_to_scratch.py`、`migrate_prs_study_storage.py`、`migrate_ngs_ui_home.py` 的預設路徑是當時一次性搬遷用，保留作歷史，不再執行。
+
 ## 1. 現況盤點（從 repo 與說明文件找到的路徑）
 
 ### 1.1 兩台主機的路徑對照
