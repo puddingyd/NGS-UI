@@ -24,12 +24,12 @@
     "MOLECULAR BASIS",
   ];
   const STATUS_TEXT = {
-    not_in_workbook: ["平台工作簿沒有這個 MIM", "warn"],
+    not_in_workbook: ["平台資料庫沒有這個 MIM", "warn"],
     missing_detail: ["平台只有疾病名稱，缺說明（*）", "warn"],
     outdated: ["OMIM 編輯日期比平台 Done 新，需要更新", "warn"],
     no_done_date: ["平台有資料，但沒有 Done 日期", "info"],
     up_to_date: ["平台資料已是最新", "ok"],
-    gene_in_workbook: ["基因在平台工作簿中", "info"],
+    gene_in_workbook: ["基因在平台資料庫中", "info"],
   };
   const SYNOPSIS_STATUS = {
     present: "已取得",
@@ -345,7 +345,7 @@
   function renderLinks(comparison) {
     const links = (comparison && comparison.phenotype_links) || [];
     if (!links.length) return "";
-    return `<div class="row"><b>平台工作簿</b><ul>${links.map(l => `
+    return `<div class="row"><b>平台資料庫</b><ul>${links.map(l => `
       <li>${esc(l.gene)}：Disease${esc((l.slots || []).join(",") || "—")}
         ${l.has_detail ? "有說明" : "只有名稱"} · Done ${esc(l.done || "—")} ${badge(l.status)}</li>`).join("")}
     </ul></div>`;

@@ -23,7 +23,7 @@ def _pm2(result):
 
 def test_v118_defaults():
     rb = load_rulebook()
-    assert rb["version"] == "ngsui-acmg-v1.18"
+    assert rb["version"] >= "ngsui-acmg-v1.18"
     assert rb["frequency"]["pm2_ad_like_max"] == 5e-6
     assert rb["frequency"]["imprinted"]["enabled"] is False
     assert rb["ps4"]["clinvar_strength_by_count"] == [[6, "strong"], [3, "moderate"], [1, "supporting"]]

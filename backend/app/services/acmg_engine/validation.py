@@ -113,6 +113,8 @@ RULE_VARIANTS.update({
     # v1.18 turned B (5e-6) and D (1/3/6) on; these switch each back off for comparison
     "pm2_ad_off": {"frequency": {"pm2_ad_like_max": 0.0}},
     "ps4_cv_off": {"ps4": {"clinvar_strength_by_count": None}},
+    # v1.19 added X-linked recessive genes to PS4; this switches them back off
+    "ps4_xlr_off": {"ps4": {"moi": ["AD", "XLD"]}},
 })
 VARIANT_CRITERIA = ("PM1", "PP2", "BS1", "PM2", "PS4")
 

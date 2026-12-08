@@ -1003,3 +1003,21 @@ def test_adoption_does_not_take_a_symbol_used_by_another_gene(db):
     _by_id, by_gene = omim_db.load_rows(db["path"])
     assert by_gene["ATXNX"]["gene_symbol"] == "ATXNX"
     assert by_gene["GENE1"]["OMIM_id"] == "100001"
+
+
+def test_rename_symbols_to_current_hgnc(db, monkeypatch):
+    from app.services import panel_deadzone
+    current = {"GENE1": "GENE1NEW", "ATXNX": "OTX9"}
+    monkeypatch.setattr(panel_deadzone, "canonical_panel_gene_symbol", lambda s: current.get(s, s))
+    plan = {p["old"]: p for p in omim_db.hgnc_symbol_plan(db["path"])}
+    assert plan["GENE1"]["status"] == "rename" and plan["GENE1"]["new"] == "GENE1NEW"
+    assert plan["ATXNX"]["status"] == "taken"
+    result = omim_db.apply_hgnc_symbols(path=db["path"])
+    assert [p["old"] for p in result["renamed"]] == ["GENE1"]
+    _by_id, by_gene = omim_db.load_rows(db["path"])
+    assert by_gene["GENE1NEW"]["OMIM_id"] == "100001"
+    assert by_gene["GENE1"]["gene_symbol"] == "GENE1NEW"   # old name kept as alias
+    with omim_db.connect(db["path"]) as con:
+        assert con.execute("SELECT COUNT(*) FROM change_log WHERE action = 'rename_gene' "
+                           "AND user = 'hgnc-sync'").fetchone()[0] == 1
+    assert omim_db.hgnc_symbol_plan(db["path"]) == [p for p in plan.values() if p["status"] == "taken"]

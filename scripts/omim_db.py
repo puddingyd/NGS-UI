@@ -5,6 +5,7 @@
     PYTHONPATH=backend python scripts/omim_db.py status
     PYTHONPATH=backend python scripts/omim_db.py reviews [--kind KIND]
     PYTHONPATH=backend python scripts/omim_db.py export --out OMIM_export.xlsx
+    PYTHONPATH=backend python scripts/omim_db.py rename-symbols [--apply] [--skip SYM ...]
 
 ``init`` first freezes legacy SNV report disease ticks
 (scripts/migrate_report_disease_picks.py --apply) while the platform still
@@ -90,6 +91,32 @@ def cmd_export(args) -> int:
     return 0
 
 
+def cmd_rename_symbols(args) -> int:
+    """Old OMIM gene symbols -> current HGNC symbols (dry-run unless --apply)."""
+    if not omim_db.exists():
+        print("database not built yet")
+        return 1
+    plan = omim_db.hgnc_symbol_plan()
+    skip = {s.upper() for s in args.skip}
+    rename = [p for p in plan if p["status"] == "rename"]
+    taken = [p for p in plan if p["status"] == "taken"]
+    print(f"== {len(plan)} 個基因的名稱不是 HGNC 現行名稱：可改 {len(rename)}、"
+          f"新名稱已被其他基因使用（不改）{len(taken)}")
+    for p in rename:
+        mark = "  略過" if p["old"].upper() in skip or p["new"].upper() in skip else ""
+        note = f"  ※{'、'.join(p['notes'])}" if p["notes"] else ""
+        print(f"rename\t{p['old']} -> {p['new']}\t(MIM {p['gene_mim']}){note}{mark}")
+    for p in taken:
+        print(f"taken\t{p['old']} -> {p['new']}\t(MIM {p['gene_mim']}；{p['new']} 是 MIM {p['taken_by']})")
+    if not args.apply:
+        print("== 預覽；確認後加 --apply 寫入（舊名稱保留為別名，change_log 記 rename_gene）")
+        return 0
+    result = omim_db.apply_hgnc_symbols(user=args.user, skip=skip)
+    print(f"== 已改名 {len(result['renamed'])} 個，略過 {len(result['skipped'])} 個；"
+          "平台會自動重新讀取資料庫，不需重啟")
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Platform OMIM database")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -108,6 +135,11 @@ def main(argv=None) -> int:
     p = sub.add_parser("export")
     p.add_argument("--out", required=True)
     p.set_defaults(func=cmd_export)
+    p = sub.add_parser("rename-symbols", help="old gene symbols -> current HGNC symbols")
+    p.add_argument("--apply", action="store_true", help="write (default: preview only)")
+    p.add_argument("--skip", nargs="*", default=[], help="old or new symbols to leave unchanged")
+    p.add_argument("--user", default="hgnc-sync", help="name recorded in change_log")
+    p.set_defaults(func=cmd_rename_symbols)
     args = ap.parse_args(argv)
     return args.func(args)
 

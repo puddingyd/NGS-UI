@@ -6,6 +6,11 @@
 
 ## 版本紀錄
 
+### v10.120 — 2026-12-08
+
+- In-house ACMG：PS4（院內與 ClinVar 的受影響病人數）也用於 X 性聯隱性基因。男性半合子沒有第二個變異，無法用 PM3（與另一個致病變異 in trans），之前這類變異沒有任何條目採計病人證據；例如 TAFAZZIN（Barth syndrome）。In-house 分類會重新計算。
+- OMIM 資料庫裡仍用舊名稱的基因一次改成 HGNC 現行名稱（例如 TAZ 改為 TAFAZZIN），舊名稱保留為別名；OMIM 擷取工具與 OMIM 頁面的「工作簿」改稱「資料庫」（擴充功能 0.6.9，請在 chrome://extensions 按重新載入）。
+
 ### v10.119 — 2026-12-08
 
 - 修正：OMIM 資料庫中仍用舊基因名稱的基因（例如 TAZ，現在的名稱是 TAFAZZIN），變異卡片找不到它的 OMIM 疾病（只出現沒有說明的 GenCC／ClinGen 補充列），In-house ACMG 也因此判為「遺傳模式未知」。現在用新、舊名稱都查得到；In-house 分類會重新計算。

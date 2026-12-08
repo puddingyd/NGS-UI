@@ -5,12 +5,12 @@
     { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]
   ));
   const STATUS = {
-    not_in_workbook: ["工作簿沒有此 MIM", "warn"],
+    not_in_workbook: ["資料庫沒有此 MIM", "warn"],
     missing_detail: ["只有名稱，缺說明", "warn"],
     outdated: ["OMIM 較新，需要更新", "warn"],
     no_done_date: ["沒有 Done 日期", "info"],
     up_to_date: ["已是最新", "ok"],
-    gene_in_workbook: ["基因在工作簿中", "info"],
+    gene_in_workbook: ["基因在資料庫中", "info"],
   };
   const SYNOPSIS = {
     present: ["已取得", "ok"],
@@ -123,15 +123,15 @@
     const links = (cmp.phenotype_links || []).map(l => `<li>${esc(l.gene)}：Disease${esc((l.slots || []).join(",") || "—")} · ${l.has_detail ? "有說明" : "只有名稱"} · Done ${esc(l.done || "—")} ${badge(STATUS[l.status] || [l.status, "info"])}</li>`).join("");
     const gene = cmp.gene && cmp.gene.in_workbook ? `
       <p><b>基因 ${esc(cmp.gene.gene)}</b>（Done ${esc(cmp.gene.done || "—")}）</p>
-      ${list("OMIM 有、工作簿沒有", cmp.gene.added_in_omim, r => `${esc(r.phenotype)} (${esc(r.phenotype_mim)})(${esc(r.inheritance)})`)}
-      ${list("工作簿有、OMIM 已不列出", cmp.gene.missing_from_omim, esc)}
-      ${list("名稱不同（同 MIM）", cmp.gene.renamed, r => `工作簿：${esc(r.workbook)}<br>OMIM：${esc(r.omim)}`)}
-      ${list("工作簿缺 MIM", cmp.gene.workbook_lines_without_mim, esc)}` : "";
+      ${list("OMIM 有、資料庫沒有", cmp.gene.added_in_omim, r => `${esc(r.phenotype)} (${esc(r.phenotype_mim)})(${esc(r.inheritance)})`)}
+      ${list("資料庫有、OMIM 已不列出", cmp.gene.missing_from_omim, esc)}
+      ${list("名稱不同（同 MIM）", cmp.gene.renamed, r => `資料庫：${esc(r.workbook)}<br>OMIM：${esc(r.omim)}`)}
+      ${list("資料庫缺 MIM", cmp.gene.workbook_lines_without_mim, esc)}` : "";
     box.innerHTML = `
       <p><b>${esc(summary.prefix)}${esc(summary.mim)} ${esc(summary.title)}</b> ${badge(STATUS[cmp.status] || [cmp.status, "info"])}</p>
       <p class="muted-text">擷取：${esc(fmtTime(meta.captured_at))} · ${esc(meta.user)} · <a href="${esc(meta.url)}" target="_blank" rel="noopener">${esc(meta.url)}</a></p>
       ${list("關係表", summary.relationships, r => `${esc(r.phenotype)} (${esc(r.phenotype_mim || "無 MIM")})(${esc(r.inheritance)}) · ${esc(r.gene)} ${esc(r.gene_mim)}`)}
-      ${links ? `<p><b>工作簿</b></p><ul>${links}</ul>` : ""}
+      ${links ? `<p><b>資料庫</b></p><ul>${links}</ul>` : ""}
       ${gene}
       ${list("注意", summary.warnings, esc)}
       ${(summary.disease_cells || []).map(c => `<p><b>${esc(c.gene)} Disease 欄預覽</b></p><pre>${esc(c.cell)}</pre>`).join("")}

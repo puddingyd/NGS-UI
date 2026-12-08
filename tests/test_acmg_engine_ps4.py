@@ -29,6 +29,9 @@ def test_ps4_needs_dominant_gene_and_pm2():
     recessive = evaluate_variant(missense_row(), Context(moi={"AR"}, refs=data))
     assert _ps4(recessive)["status"] == "not_met" and "PM3" in _ps4(recessive)["reason"]
     assert recessive["ps4_inhouse"] is None
+    for xl in ({"XLR"}, {"XL"}):
+        xlinked = evaluate_variant(missense_row(), Context(moi=xl, refs=data))
+        assert met(xlinked, "PS4") and xlinked["ps4_inhouse"] == 5
     mixed = evaluate_variant(missense_row(), Context(moi={"AD", "AR"}, refs=data))
     assert met(mixed, "PS4")
     common = evaluate_variant(missense_row(GNOMAD_E_AF="0.002"), Context(moi={"AD"}, refs=data))
@@ -457,3 +460,14 @@ def test_v115_explain_record_marks_unknown_submission():
     spec.loader.exec_module(tool)
     text = tool.describe(rec, "3363407", CC.DEFAULT_METHODS)
     assert "未註明是否有症狀" in text and "PMID 31715605, 22965468" in text
+
+
+def test_v119_ps4_for_xlinked_recessive_can_be_switched_off():
+    from app.services.acmg_engine.validation import RULE_VARIANTS, merge_rulebook
+    rb = load_rulebook()
+    assert rb["version"] == "ngsui-acmg-v1.19" and {"XL", "XLR"} <= set(rb["ps4"]["moi"])
+    off = merge_rulebook(rb, RULE_VARIANTS["ps4_xlr_off"])
+    data = refs(probands={"chr1-1000-C-T": 1})
+    r = evaluate_variant(missense_row(), Context(moi={"XLR"}, refs=data), off)
+    assert _ps4(r)["status"] == "not_met" and "PM3" in _ps4(r)["reason"]
+    assert met(evaluate_variant(missense_row(), Context(moi={"XLD"}, refs=data), off), "PS4")

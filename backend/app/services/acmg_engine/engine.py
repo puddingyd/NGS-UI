@@ -820,7 +820,9 @@ def _pp2(row: dict, ctx: Context, rb: dict) -> Evidence | None:
 def _ps4(row: dict, key: str, ctx: Context, rb: dict, pm2_met: bool) -> tuple[Evidence | None, int | None]:
     """PS4 from reported affected probands instead of PP5 (ClinGen SVI 2018).
 
-    Dominant disorders only (recessive cases are PM3) and only when PM2 is met:
+    Dominant and X-linked disorders (``ps4.moi``; v1.19 added XL / XLR: a
+    hemizygous male has no second allele, so PM3 cannot apply), not autosomal
+    recessive ones (PM3), and only when PM2 is met:
     a variant seen in affected people means little if it is also common.
     A: other unrelated patients on this platform whose case marked the
     variant Causative.  B: ClinVar submitters reporting it in affected
@@ -832,8 +834,8 @@ def _ps4(row: dict, key: str, ctx: Context, rb: dict, pm2_met: bool) -> tuple[Ev
     if not ctx.moi:
         return Evidence("PS4", "not_evaluated", reason="遺傳模式未知"), None
     codes = P.moi_codes(ctx.moi)
-    if not codes & set(cfg["dominant_moi"]):
-        return Evidence("PS4", "not_met", reason="隱性疾病以 PM3（與致病變異 trans）評估，不用 PS4"), None
+    if not codes & set(cfg.get("moi") or cfg.get("dominant_moi") or ()):
+        return Evidence("PS4", "not_met", reason="體染色體隱性疾病以 PM3（與致病變異 trans）評估，不用 PS4"), None
     if cfg.get("requires_pm2", True) and not pm2_met:
         return Evidence("PS4", "not_met", reason="PM2 不成立（族群資料庫中不夠罕見）"), None
     inhouse = ctx.refs.inhouse_probands(key)

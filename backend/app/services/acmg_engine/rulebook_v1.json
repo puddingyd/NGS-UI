@@ -1,5 +1,5 @@
 {
-  "version": "ngsui-acmg-v1.18",
+  "version": "ngsui-acmg-v1.19",
   "description": "NGS-UI ACMG rule engine thresholds (plan docs/research/NGS_Integrated_Prioritization_Plan_v3.md section 5.2). Values marked provisional must be validated (section 5.2.10).",
   "points": {
     "supporting": 1,
@@ -213,9 +213,11 @@
     "note": "ClinGen CSpec specs in vcep_specs.json (scripts/acmg_engine/update_vcep_specs.py): per-gene criteria applicability and strength caps, BA1/BS1/PM2 thresholds, PM1 hotspots. 2026-12-01 v1.16: a spec with separate dominant / recessive thresholds (hearing loss: BS1 0.02 % / 0.3 %, PM2 0.002 % / 0.007 %) gives genes with both dominant and recessive disorders, or unknown inheritance, the recessive values, as the general thresholds do (GJB2, MYO6, MYO7A, TECTA, CDH23 took the strict dominant BS1 / PM2 before)."
   },
   "ps4": {
-    "dominant_moi": [
+    "moi": [
       "AD",
-      "XLD"
+      "XLD",
+      "XL",
+      "XLR"
     ],
     "inhouse_strength": [
       [
@@ -271,7 +273,7 @@
       "inhouse_strength",
       "clinvar_min_submitters"
     ],
-    "note": "2026-11-24 v1.6: PS4 by proband counting (ClinGen VCEP style) instead of PP5; dominant genes with PM2 met only (recessive cases go to PM3). A: other unrelated patients marked Causative on this platform, 1 Supporting / 2-3 Moderate / >=4 Strong. B: ClinVar submitters reporting the variant in affected individuals (clinical testing, research, provider interpretation, case-control; literature-only and curation excluded; B/LB submissions excluded), capped at Supporting because case details and independence cannot be checked. The stronger of A and B is used (not added: the same patient may be in both). v1.7: when PM3 (ClinVar biallelic) is also met, only the stronger of PS4 and PM3 counts. 2026-11-30 v1.15 (user decision): a P/LP submission whose samples do not state the affected status (unknown / not provided; counted methods) also counts as a submitter (clinvar_count_unknown), and so does a P/LP submission of any method, literature only included, citing a paper that is not on general_pmids (clinvar_count_cited; general_pmids lists guidelines, databases and predictors cited by many submissions without reporting patients; GeneReviews and other book citations are skipped in the case table). Still capped at Supporting, so one ClinVar P/LP submission gives PS4_Supporting; since v1.13 a ClinVar call no longer changes the points, so this is the only place a ClinVar P/LP adds points. Needs the case table schema 5. v10.113: clinvar_strength_by_count ([[n, strength], ...], null = off) grades PS4 B by the number of ClinVar submitters counted instead of the Supporting cap; candidates 1/3/6, 1/5/10, 1/10/20 are compared with validate_engine.py --rule-variants ps4_cv_*.",
+    "note": "2026-11-24 v1.6: PS4 by proband counting (ClinGen VCEP style) instead of PP5; dominant genes with PM2 met only (recessive cases go to PM3). A: other unrelated patients marked Causative on this platform, 1 Supporting / 2-3 Moderate / >=4 Strong. B: ClinVar submitters reporting the variant in affected individuals (clinical testing, research, provider interpretation, case-control; literature-only and curation excluded; B/LB submissions excluded), capped at Supporting because case details and independence cannot be checked. The stronger of A and B is used (not added: the same patient may be in both). v1.7: when PM3 (ClinVar biallelic) is also met, only the stronger of PS4 and PM3 counts. 2026-11-30 v1.15 (user decision): a P/LP submission whose samples do not state the affected status (unknown / not provided; counted methods) also counts as a submitter (clinvar_count_unknown), and so does a P/LP submission of any method, literature only included, citing a paper that is not on general_pmids (clinvar_count_cited; general_pmids lists guidelines, databases and predictors cited by many submissions without reporting patients; GeneReviews and other book citations are skipped in the case table). Still capped at Supporting, so one ClinVar P/LP submission gives PS4_Supporting; since v1.13 a ClinVar call no longer changes the points, so this is the only place a ClinVar P/LP adds points. Needs the case table schema 5. v10.113: clinvar_strength_by_count ([[n, strength], ...], null = off) grades PS4 B by the number of ClinVar submitters counted instead of the Supporting cap; candidates 1/3/6, 1/5/10, 1/10/20 are compared with validate_engine.py --rule-variants ps4_cv_*. 2026-12-08 v1.19 (user decision): PS4 also applies to X-linked recessive genes (moi adds XL and XLR; the key was dominant_moi): a hemizygous male has no second allele, so PM3 (in trans) cannot be used and affected-proband counting is the evidence that applies (e.g. TAFAZZIN / Barth syndrome, where Franklin gives PM3_Strong). Autosomal recessive genes still use PM3.",
     "clinvar_strength_by_count": [
       [
         6,

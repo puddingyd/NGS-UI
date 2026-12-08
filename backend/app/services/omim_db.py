@@ -746,6 +746,69 @@ def _follow_symbol(con, gene: dict, symbol: str, user: str, capture_id: str) -> 
     return dict(con.execute("SELECT * FROM genes WHERE gene_mim = ?", (gene["gene_mim"],)).fetchone())
 
 
+_PSEUDOGENE_RE = re.compile(r"P\d*$")
+
+
+def hgnc_symbol_plan(path: Path | None = None) -> list[dict]:
+    """Genes whose symbol is not the current HGNC symbol (e.g. TAZ -> TAFAZZIN).
+
+    The current symbol comes from panel_deadzone.canonical_panel_gene_symbol
+    (HGNC previous / unique alias symbols), the same mapping VEP-era variant
+    cards use.  Each item: gene_mim, old, new, status ("rename", or "taken"
+    when another gene row already uses the new symbol) and notes (pseudogene,
+    case-only, ...) for review."""
+    from .panel_deadzone import canonical_panel_gene_symbol
+    with connect(path) as con:
+        genes = [dict(r) for r in con.execute(
+            "SELECT gene_mim, gene_symbol, alias_symbols FROM genes ORDER BY gene_symbol")]
+    used = {g["gene_symbol"]: g["gene_mim"] for g in genes if g["gene_symbol"]}
+    plan = []
+    for g in genes:
+        old = g["gene_symbol"] or ""
+        if not old:
+            continue
+        try:
+            new = canonical_panel_gene_symbol(old)
+        except Exception:
+            continue
+        if not new or new == old or not _SYMBOL_RE.match(new):
+            continue
+        notes = []
+        if old.upper() == new.upper():
+            notes.append("只有大小寫不同")
+        if _PSEUDOGENE_RE.search(new) and not _PSEUDOGENE_RE.search(old):
+            notes.append("新名稱是假基因（P 結尾）")
+        if "-AS" in new or new.startswith("LINC"):
+            notes.append("新名稱是 lncRNA")
+        other = used.get(new)
+        plan.append({"gene_mim": g["gene_mim"], "old": old, "new": new,
+                     "status": "taken" if other and other != g["gene_mim"] else "rename",
+                     "taken_by": other if other and other != g["gene_mim"] else "",
+                     "notes": notes})
+    return plan
+
+
+def apply_hgnc_symbols(*, user: str = "hgnc-sync", skip: set[str] | None = None,
+                       path: Path | None = None) -> dict:
+    """Rename every "rename" item of hgnc_symbol_plan (old symbol kept as an
+    alias, change_log rename_gene).  ``skip``: old or new symbols to leave."""
+    skip = {s.upper() for s in (skip or set())}
+    plan = hgnc_symbol_plan(path)
+    done, skipped = [], []
+    with connect(path, write=True) as con:
+        for item in plan:
+            if item["status"] != "rename" or item["old"].upper() in skip or item["new"].upper() in skip:
+                skipped.append(item)
+                continue
+            row = con.execute("SELECT * FROM genes WHERE gene_mim = ?", (item["gene_mim"],)).fetchone()
+            if not row or row["gene_symbol"] != item["old"]:
+                skipped.append(item)
+                continue
+            after = _follow_symbol(con, dict(row), item["new"], user, "")
+            (done if after.get("gene_symbol") == item["new"] else skipped).append(item)
+    return {"renamed": done, "skipped": skipped}
+
+
 def _merge_inheritance(values) -> str:
     seen = []
     for value in values:
