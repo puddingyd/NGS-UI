@@ -57,3 +57,41 @@ def test_exomiser_command_uses_this_hosts_data_directory(tmp_path, monkeypatch):
     monkeypatch.setenv("EXOMISER_DATA_DIR", str(tmp_path / "other"))
     assert f"-Dexomiser.data-directory={tmp_path / 'other'}" in exomiser_lirical.exomiser_command(tmp_path / "a.yml")
     assert config.EXOMISER_DATA_HG38 == tmp_path / "other" / "2508_hg38"
+
+
+def test_worker_keeps_queued_version_even_if_active_changes(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "LEGACY_TERTIARY_OUTPUT_ROOT", tmp_path)
+    monkeypatch.setattr(config, "PIPELINE_OUT_ROOT", tmp_path / "pipeline")
+    monkeypatch.setattr(config, "LEGACY_PIPELINE_OUT_ROOT", tmp_path / "old_pipeline")
+    monkeypatch.setattr(config, "DATA_ROOT", tmp_path / "data")
+    root = tmp_path / "S1"
+    for version, hpo in (("default", "HP:0000001"), ("other", "HP:0000002")):
+        d = root / "analyses" / version
+        d.mkdir(parents=True)
+        (d / "analysis.json").write_text(json.dumps({"hpo": [{"phenotype": hpo}]}))
+    meta_path = root / "sample_metadata.json"
+    meta_path.write_text(json.dumps({"active_analysis": "other", "genome_build": "hg38"}))
+    vcf = root / "fake.vcf.gz"
+    vcf.touch()
+    monkeypatch.setattr(exomiser_lirical.job_store, "read", lambda _: {"version": "default"})
+    monkeypatch.setattr(exomiser_lirical.job_store, "update", lambda _, patch: patch)
+    monkeypatch.setattr(exomiser_lirical.vcf_writer, "needs_rebuild", lambda _: False)
+    monkeypatch.setattr(exomiser_lirical.vcf_writer, "vcf_path_for", lambda _: vcf)
+    seen = []
+    def exo_render(template, work_dir, sample_id, vcf, hpo, assembly):
+        seen.append((work_dir, hpo))
+        return work_dir / "exo.yml", work_dir / "exo.tsv"
+    def lir_render(template, work_dir, sample_id, vcf, hpo):
+        seen.append((work_dir, hpo))
+        return work_dir / "lir.yml"
+    monkeypatch.setattr(exomiser_lirical, "_render_exomiser_yml", exo_render)
+    monkeypatch.setattr(exomiser_lirical, "_render_lirical_yaml", lir_render)
+    monkeypatch.setattr(exomiser_lirical, "_run", lambda *a, **k: 0)
+    result = exomiser_lirical.run_exomiser_lirical("job-1", "S1")
+    default = root / "analyses" / "default"
+    assert seen == [(default, ["HP:0000001"]), (default, ["HP:0000001"])]
+    assert result["status"] == "succeeded"
+    assert any(default.glob("*exomiser_results.tsv"))
+    assert any(default.glob("*lirical_results.tsv"))
+    assert not list((root / "analyses" / "other").glob("*results.tsv"))
+    assert json.loads(meta_path.read_text())["active_analysis"] == "other"

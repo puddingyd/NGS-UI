@@ -1169,26 +1169,57 @@ def _pipeline_clinvar_secondary_variants(
     return restored
 
 
+def _read_tool_scores(sample_id: str, sidecar_dir: Path) -> dict[str, dict]:
+    """Read only the two tool sidecars, using the same conversions as SNV loading."""
+    def scale_to_100(s):
+        n = _to_num(s)
+        if not isinstance(n, (int, float)):
+            return None
+        return int(round(n * 100))
+
+    scores: dict[str, dict] = {}
+    for vid, e in _read_tsv_dict(_sidecar_file(sample_id, sidecar_dir, "exomiser_results.tsv")).items():
+        scores[vid] = {
+            "total_score_exomiser_variant": scale_to_100(e.get("EXOMISER_GENE_COMBINED_SCORE")),
+            "pheno_score_exomiser": scale_to_100(e.get("EXOMISER_GENE_PHENO_SCORE")),
+            "exomiser_variant_score": scale_to_100(e.get("EXOMISER_VARIANT_SCORE")),
+            "rank_exomiser_variant": _to_num(e.get("EXOMISER_RANK")),
+        }
+    for vid, l in _read_tsv_dict(_sidecar_file(sample_id, sidecar_dir, "lirical_results.tsv")).items():
+        scores.setdefault(vid, {}).update({
+            "lirical_variant_score": _to_num(l.get("LIRICAL_VARIANT_SCORE")),
+            "rank_lirical_variant": _to_num(l.get("RANK_LIRICAL_VARIANT")),
+            "lirical_disease_name": l.get("DISEASE_NAME") or "",
+            "lirical_disease_curie": l.get("DISEASE_CURIE") or "",
+        })
+    return scores
+
+
+def load_tool_scores(sample_id: str, version: str | None = None) -> dict | None:
+    """Lightweight, read-only score snapshot; never fall back from an explicit version."""
+    sub = sample_layout.state_dir(sample_id)
+    if not sub.is_dir():
+        return None
+    chosen = version if version is not None else analyses_store.active_version(sample_id)
+    if chosen is not None:
+        analyses_store.validate_name(chosen)
+        if analyses_store.read_version(sample_id, chosen) is None:
+            return None
+    sidecar_dir = analyses_store.version_dir(sample_id, chosen) if chosen is not None else sub
+    return {"sample_id": sample_id, "version": chosen, "variants": _read_tool_scores(sample_id, sidecar_dir)}
+
+
 def _enrich_snv_variants(
     variants: dict[str, dict],
     sample_id: str,
     sidecar_dir: Path,
 ) -> dict[str, float]:
     """Join pheno / Exomiser / LIRICAL / OMIM data into variant payloads."""
-    exo_path = _sidecar_file(sample_id, sidecar_dir, "exomiser_results.tsv")
-    lir_path = _sidecar_file(sample_id, sidecar_dir, "lirical_results.tsv")
+    tool_scores = _read_tool_scores(sample_id, sidecar_dir)
     pheno_path = _sidecar_file(sample_id, sidecar_dir, "pheno_score.tsv")
-    exo = _read_tsv_dict(exo_path)
-    lir = _read_tsv_dict(lir_path)
     pheno_by_gene = _read_pheno_scores(pheno_path)
     review_policy = _read_json_or(sample_layout.review_manifest(sample_id), {}) or {}
     show_star = review_policy.get('gpn_star_research_only') is True
-
-    def _scale_to_100(s):
-        n = _to_num(s)
-        if not isinstance(n, (int, float)):
-            return None
-        return int(round(n * 100))
 
     # Refresh OMIM and supplemental disease data once per batch; individual
     # variant joins use only in-memory dict lookups.
@@ -1208,18 +1239,7 @@ def _enrich_snv_variants(
         ps = v.get("pheno_score")
         if gs is not None or ps is not None:
             v["total_score"] = (gs or 0) + (ps or 0)
-        e = exo.get(vid)
-        if e:
-            v["total_score_exomiser_variant"] = _scale_to_100(e.get("EXOMISER_GENE_COMBINED_SCORE"))
-            v["pheno_score_exomiser"]         = _scale_to_100(e.get("EXOMISER_GENE_PHENO_SCORE"))
-            v["exomiser_variant_score"]       = _scale_to_100(e.get("EXOMISER_VARIANT_SCORE"))
-            v["rank_exomiser_variant"]        = _to_num(e.get("EXOMISER_RANK"))
-        l = lir.get(vid)
-        if l:
-            v["lirical_variant_score"] = _to_num(l.get("LIRICAL_VARIANT_SCORE"))
-            v["rank_lirical_variant"]  = _to_num(l.get("RANK_LIRICAL_VARIANT"))
-            v["lirical_disease_name"]  = l.get("DISEASE_NAME") or ""
-            v["lirical_disease_curie"] = l.get("DISEASE_CURIE") or ""
+        v.update(tool_scores.get(vid, {}))
         omim_id = omim_store.parse_omim_id_from_link(v.get("OMIM_link", ""))
         rec = omim_store.lookup_cached(omim_id=omim_id, gene=gene)
         if rec:

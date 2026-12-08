@@ -72,10 +72,8 @@ def _enqueue(
     except ImportError as e:
         raise HTTPException(500, f"RQ not installed: {e}")
 
-    # Worker pulls HPO + sidecar paths from active_version. If the
-    # caller asked for a specific version, switch active before
-    # enqueueing so the worker lands on the right one. Validates the
-    # name exists; falls back to the existing active otherwise.
+    # Keep the historical set-active behavior; the worker itself uses the
+    # recorded target_version, so a later version switch cannot retarget it.
     if version:
         try:
             analyses_store.set_active(sample_id, version)

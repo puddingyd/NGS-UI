@@ -30,7 +30,7 @@ import yaml
 
 from .. import config
 from ..config import JAVA_BIN, JAVA_OPTS, REPO_ROOT
-from ..services import analyses_store, job_store, sample_layout, vcf_writer
+from ..services import analyses_store, category_store, job_store, sample_layout, vcf_writer
 from .results_parser import parse_exomiser_variants_tsv, parse_lirical_variant_tsv
 
 EXOMISER_TEMPLATE = REPO_ROOT / "phenotype_reference" / "exomiser_input.yml"
@@ -63,6 +63,7 @@ def _log_perf(event: str, started: float, **fields) -> None:
     print(" ".join(parts), flush=True)
 
 
+@category_store.serialized
 def _write_meta_vcf_path(meta_path: Path, meta: dict, vcf: Path) -> None:
     path = str(vcf)
     try:
@@ -191,7 +192,7 @@ def run_exomiser_lirical(job_id: str, sample_id: str) -> dict:
     """RQ worker entry. Updates job_store as it progresses.
 
     Reads VCF + genome_build from the patient's sample_metadata.json,
-    reads HPO from the active analysis version's analysis.json, and
+    reads HPO from the queued job's analysis version (legacy jobs use active), and
     writes every intermediate (analysis_files/) + sidecar
     (exomiser_results.tsv, lirical_results.tsv) into the version
     directory. Pre-migration samples (no analyses/ dir) fall back to
@@ -208,12 +209,20 @@ def run_exomiser_lirical(job_id: str, sample_id: str) -> dict:
     # preparation so an old/stale queued job cannot waste time scanning a
     # large TSV or surface a misleading prepare-vcf failure after HPO was
     # cleared.
-    active = analyses_store.active_version(sample_id)
-    if active:
-        analysis = analyses_store.read_version(sample_id, active) or {}
+    # Pin both HPO and output directory to the queued version; another
+    # reviewer can change active_analysis while this job is queued/running.
+    record = job_store.read(job_id) or {}
+    target = record.get("version") or analyses_store.active_version(sample_id)
+    if target:
+        analysis = analyses_store.read_version(sample_id, target)
+        if analysis is None:
+            job_store.update(job_id, {"status": "failed", "step": "version", "error": "analysis version not found"})
+            raise RuntimeError(f"analysis version not found: {target}")
         hpo_list = analysis.get("hpo") or []
+        work_dir = analyses_store.version_dir(sample_id, target)
     else:
         hpo_list = meta.get("hpo") or []
+        work_dir = sample_root
     hpo_ids = _hpo_ids(hpo_list)
     if not hpo_ids:
         result = {
@@ -253,7 +262,6 @@ def run_exomiser_lirical(job_id: str, sample_id: str) -> dict:
     if assembly not in ("hg19", "hg38"):
         raise RuntimeError(f"unsupported genome_build: {assembly!r}")
 
-    work_dir = analyses_store.active_version_dir(sample_id)
     work_dir.mkdir(parents=True, exist_ok=True)
     log_path = sample_layout.scoped_file(
         work_dir / "analysis_files",

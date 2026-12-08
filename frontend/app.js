@@ -301,7 +301,9 @@ function resetSampleScopedUiState() {
   if (omimFilter) omimFilter.checked = true;
   const lowVafFilter = document.getElementById("gene-search-filter-lowvaf");
   if (lowVafFilter) lowVafFilter.checked = false;
-  document.getElementById("gene-search-modal")?.classList.remove("hide-omim");
+  const geneModal = document.getElementById("gene-search-modal");
+  geneModal?.classList.remove("hide-omim");
+  if (geneModal) delete geneModal.dataset.rankTool;
   hideModal("gene-search-modal");
   _geneSearchToken += 1;
 }
@@ -330,7 +332,9 @@ async function _loadSample(LIS_ID) {
   if (!Array.isArray(reports.tags))          reports.tags = [];
   if (!Array.isArray(reports.manual_variants)) reports.manual_variants = [];
   if (!Array.isArray(reports.cnv_sv_merges)) reports.cnv_sv_merges = [];
+  _stopJobPolling();
   state.data       = data;
+  state.toolScores = null;
   state.snvSearchVariants = {};
   _litvar2PendingIds.clear();
   state.reports    = reports;
@@ -369,6 +373,7 @@ async function _loadSample(LIS_ID) {
       .then(aux => {
         if (token !== state._auxLoadToken || !state.data) return;
         if (aux) {
+          _applyToolScoresToVariants(aux.variants);
           state.data.variants = { ...(state.data.variants || {}), ...(aux.variants || {}) };
           state.data.categories = { ...(state.data.categories || {}), ...(aux.categories || {}) };
           state.data.secondary_pending = false;
@@ -2625,22 +2630,21 @@ function renderPhenotype() {
 }
 
 async function _resumeJobPollingIfAny() {
-  if (!state.currentLIS) return;
-  clearInterval(_jobPollTimer);
+  const context = _toolJobContext();
+  const generation = _stopJobPolling();
   _setJobStatus("");
-  if (!Array.isArray(phenoEdit.hpo) || !phenoEdit.hpo.length) return;
-  const row = (state.index || []).find(r => r.LIS_ID === state.currentLIS);
-  const sid = row?.sample_id || state.currentLIS;
+  if (!context || !Array.isArray(phenoEdit.hpo) || !phenoEdit.hpo.length) return;
   try {
-    const jobs = await apiFetch(`/samples/${encodeURIComponent(sid)}/jobs`) || [];
-    const live = jobs.find(j => j.status === "queued" || j.status === "running");
-    if (live) {
-      _activeJobId = live.job_id;
-      const tool = _stepTool(live.step);
-      _setJobStatus(tool ? `${live.status} ${tool}` : live.status, true);
-      _startJobPolling(sid, live.job_id);
-    } else if (jobs.length) {
-      _setJobStatus(jobs[0].status);
+    const jobs = await apiFetch(`/samples/${encodeURIComponent(context.sid)}/jobs`) || [];
+    if (!_toolJobCurrent(context, generation)) return;
+    // Only this version's latest job is relevant; another version can run
+    // in the background without changing the current review.
+    const latest = jobs.find(j => _toolJobMatches(j, context));
+    if (!latest) return;
+    if (["queued", "running", "succeeded"].includes(latest.status)) {
+      _startJobPolling(context.sid, latest.job_id, context.version, latest);
+    } else {
+      _setJobStatus(latest.status);
     }
   } catch (e) { /* ignore */ }
 }
@@ -3333,11 +3337,15 @@ function _snvSortScore(v) {
 }
 
 async function _geneSearchSnv(genesUpper, { filterGnomad = true } = {}) {
-  const sid = state.data?.sample_id || state.currentLIS;
+  const data = state.data;
+  const sid = data?.sample_id || state.currentLIS;
   if (sid && genesUpper.length) {
     const params = new URLSearchParams({ genes: genesUpper.join(",") });
+    if (data?.active_analysis) params.set("version", data.active_analysis);
     const payload = await apiFetch(`/samples/${encodeURIComponent(sid)}/snv-search?${params}`);
+    if (data !== state.data) return [];
     if (payload?.variants) {
+      _applyToolScoresToVariants(payload.variants);
       state.snvSearchVariants = state.snvSearchVariants || {};
       Object.assign(state.snvSearchVariants, payload.variants);
     }
@@ -3562,6 +3570,8 @@ function openSameGeneModal(gene) {
 }
 
 function openGeneSearchModal(kind, gene) {
+  const modal = document.getElementById("gene-search-modal");
+  if (modal) delete modal.dataset.rankTool;
   document.querySelector("#gene-search-modal .gene-search-card")?.classList.remove("prio-wide");
   const inp = document.getElementById("gene-search-modal-input");
   document.getElementById("gene-search-filter-row")
@@ -3583,32 +3593,59 @@ function openGeneSearchModal(kind, gene) {
 // shell. Variants with a per-variant rank 1–20 for the chosen tool,
 // sorted by rank ascending; the card's #N marker shows the rank.
 function openToolRankModal(tool) {
+  _geneSearchToken += 1;
+  const modal = document.getElementById("gene-search-modal");
+  if (modal) modal.dataset.rankTool = tool;
   document.querySelector("#gene-search-modal .gene-search-card")?.classList.remove("prio-wide");
-  const titleEl = document.getElementById("gene-search-title");
-  const host    = document.getElementById("gene-search-results");
-  const inp      = document.getElementById("gene-search-modal-input");
+  const inp = document.getElementById("gene-search-modal-input");
   document.getElementById("gene-search-filter-row")?.classList.remove("hidden");
   document.getElementById("gene-search-filter-gnomad-label")?.classList.add("hidden");
   document.getElementById("gene-search-filter-lowvaf-label")?.classList.add("hidden");
-  if (inp) inp.style.display = "none";   // re-search input is meaningless in rank mode
-  const rankKey  = tool === "lirical" ? "rank_lirical_variant" : "rank_exomiser_variant";
+  if (inp) inp.style.display = "none";
+  _renderToolRankList(tool);
+  showModal("gene-search-modal");
+}
+
+// Reuse cards still in the top 20; only membership/order can change.
+// In particular, never replace an existing comment input just to update a rank.
+function _renderToolRankList(tool, { preserve = false } = {}) {
+  const titleEl = document.getElementById("gene-search-title");
+  const host = document.getElementById("gene-search-results");
+  const rankKey = tool === "lirical" ? "rank_lirical_variant" : "rank_exomiser_variant";
   const toolName = tool === "lirical" ? "LIRICAL" : "Exomiser";
   const matches = Object.entries(state.data?.variants || {})
     .map(([id, v]) => [id, v, Number(v[rankKey])])
     .filter(([, , r]) => Number.isFinite(r) && r >= 1 && r <= 20)
     .sort((a, b) => a[2] - b[2]);
   if (titleEl) titleEl.textContent = `${toolName} rank 1–20（${matches.length}）`;
-  if (host) {
-    host.innerHTML = "";
-    if (!matches.length) {
-      host.innerHTML = `<div class="muted" style="padding:12px">沒有 ${toolName} rank 1–20 的變異（可能還沒跑分析）。</div>`;
-    } else {
-      matches.forEach(([id, v, rank]) => {
-        host.appendChild(renderVariantCard(v, id, "candidate", { index: rank, diseaseCheckbox: true }));
-      });
+  if (!host) return;
+  const scroll = host.scrollTop;
+  const focused = preserve && host.contains(document.activeElement) ? document.activeElement : null;
+  const selection = focused && typeof focused.selectionStart === "number"
+    ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
+  if (!preserve) host.innerHTML = "";
+  const existing = new Map([...host.children].map(card => [card.dataset.variantId, card]));
+  if (!matches.length) {
+    host.innerHTML = `<div class="muted" style="padding:12px">沒有 ${toolName} rank 1–20 的變異（可能還沒跑分析）。</div>`;
+  } else {
+    const wanted = new Set(matches.map(([id]) => id));
+    for (const card of [...host.children]) {
+      if (!wanted.has(card.dataset.variantId)) card.remove();
     }
+    matches.forEach(([id, v, rank], i) => {
+      const card = existing.get(id) || renderVariantCard(v, id, "candidate", { index: rank, diseaseCheckbox: true });
+      const badge = card.querySelector(".card-idx");
+      if (badge) badge.textContent = `#${rank}`;
+      if (host.children[i] !== card) host.insertBefore(card, host.children[i] || null);
+    });
   }
-  showModal("gene-search-modal");
+  if (preserve) {
+    if (focused && host.contains(focused) && document.activeElement !== focused) {
+      focused.focus({ preventScroll: true });
+      if (selection) focused.setSelectionRange(...selection);
+    }
+    host.scrollTop = scroll;
+  }
 }
 
 // In-house prioritization candidate diagnoses (plan §10.11, phase 5a): one
@@ -3995,6 +4032,9 @@ async function _prioLoadExplain(host) {
 
 function openPrioCandidatesModal() {
   if (state.data?.prioritization?.mode !== "prio") return;
+  const modal = document.getElementById("gene-search-modal");
+  if (modal) delete modal.dataset.rankTool;
+  _geneSearchToken += 1;
   const inp = document.getElementById("gene-search-modal-input");
   document.getElementById("gene-search-filter-row")?.classList.remove("hidden");
   document.getElementById("gene-search-filter-gnomad-label")?.classList.add("hidden");
@@ -4950,7 +4990,95 @@ async function handleLogout() {
 // ---- Phase C: Exomiser/LIRICAL rerun --------------------------------
 
 let _jobPollTimer = null;
-let _activeJobId  = null;
+let _jobPollGeneration = 0;
+
+const TOOL_SCORE_FIELDS = [
+  "total_score_exomiser_variant", "pheno_score_exomiser", "exomiser_variant_score", "rank_exomiser_variant",
+  "lirical_variant_score", "rank_lirical_variant", "lirical_disease_name", "lirical_disease_curie",
+];
+
+function _fmtToolScoreRank(score, rank) {
+  if (!_hasNum(score) && !_hasNum(rank)) return "—";
+  const s = _hasNum(score) ? fmtInt(score) : "—";
+  return _hasNum(rank) ? `${s} (rank ${Number(rank)})` : s;
+}
+
+function _withToolScores(v, id) {
+  if (!state.toolScores) return v;
+  const fresh = state.toolScores[id] || {};
+  const updated = { ...v };
+  // The snapshot is complete, not a delta: clear old scores missing on rerun.
+  for (const field of TOOL_SCORE_FIELDS) {
+    if (Object.hasOwn(fresh, field)) updated[field] = fresh[field];
+    else delete updated[field];
+  }
+  return updated;
+}
+
+function _applyToolScoresToVariants(variants) {
+  if (!state.toolScores || !variants) return;
+  for (const [id, v] of Object.entries(variants)) {
+    const fresh = state.toolScores[id] || {};
+    // Keep existing variant objects (the review UI may hold references).
+    for (const field of TOOL_SCORE_FIELDS) {
+      if (Object.hasOwn(fresh, field)) v[field] = fresh[field];
+      else delete v[field];
+    }
+  }
+}
+
+function _applyToolScoreSnapshot(scores) {
+  state.toolScores = scores;
+  _applyToolScoresToVariants(state.data?.variants);
+  _applyToolScoresToVariants(state.snvSearchVariants);
+  for (const card of document.querySelectorAll(".variant-card[data-variant-id]")) {
+    const v = scores[card.dataset.variantId] || {};
+    const exo = card.querySelector('[data-tool-score="exomiser"]');
+    const lir = card.querySelector('[data-tool-score="lirical"]');
+    if (exo) exo.textContent = _fmtToolScoreRank(v.total_score_exomiser_variant, v.rank_exomiser_variant);
+    if (lir) lir.textContent = _fmtToolScoreRank(v.lirical_variant_score, v.rank_lirical_variant);
+  }
+  const modal = document.getElementById("gene-search-modal");
+  if (modal && !modal.classList.contains("hidden") && modal.dataset.rankTool) {
+    _renderToolRankList(modal.dataset.rankTool, { preserve: true });
+  }
+}
+
+function _toolJobContext() {
+  const data = state.data;
+  if (!data || !state.currentLIS) return null;
+  const row = (state.index || []).find(r => r.LIS_ID === state.currentLIS);
+  return { data, sid: data.sample_id || row?.sample_id || state.currentLIS, version: data.active_analysis ?? null };
+}
+
+function _stopJobPolling() {
+  clearTimeout(_jobPollTimer);
+  _jobPollTimer = null;
+  return ++_jobPollGeneration;
+}
+
+function _toolJobCurrent(context, generation) {
+  const current = _toolJobContext();
+  return generation === _jobPollGeneration && current?.data === context.data
+    && current.sid === context.sid && current.version === context.version;
+}
+
+function _toolJobMatches(job, context) {
+  return job.sample_id === context.sid && (job.version ?? null) === context.version
+    && (!job.kind || job.kind === "exomiser_lirical");
+}
+
+async function _refreshToolScores(context, generation) {
+  const params = context.version === null ? "" : `?version=${encodeURIComponent(context.version)}`;
+  const fresh = await apiFetch(`/samples/${encodeURIComponent(context.sid)}/tool-scores${params}`);
+  if (!_toolJobCurrent(context, generation)) return false;
+  if (!fresh || fresh.sample_id !== context.sid || (fresh.version ?? null) !== context.version
+      || !fresh.variants || typeof fresh.variants !== "object" || Array.isArray(fresh.variants)) {
+    throw new Error("分析結果的個案或版本不符");
+  }
+  _applyToolScoreSnapshot(fresh.variants);
+  return true;
+}
 
 // Map a worker step like "exomiser:run" / "lirical:render" to the
 // short tool name shown in the status pill. Anything else (parse,
@@ -5041,40 +5169,61 @@ async function startAnalysis(opts = {}) {
     const job = await apiPost(`/samples/${encodeURIComponent(sid)}/jobs/exomiser_lirical`, {
       version,
     });
-    _activeJobId = job.job_id;
-    _setJobStatus(`已排入：${job.job_id}`, true);
-    _startJobPolling(sid, job.job_id);
+    _startJobPolling(sid, job.job_id, version);
   } catch (e) {
     _setJobStatus("Exomiser 排入失敗：" + e.message, false);
   }
 }
 
-function _startJobPolling(sid, jobId) {
-  clearInterval(_jobPollTimer);
-  _jobPollTimer = setInterval(async () => {
+function _startJobPolling(sid, jobId, version, initialJob = null) {
+  const context = _toolJobContext();
+  if (!context || context.sid !== sid || context.version !== version) return false;
+  const generation = _stopJobPolling();
+  // Sequential polling avoids overlapping requests and prevents an old tick
+  // from clearing a newer job's timer after case/version changes.
+  const tick = async (knownJob = null) => {
+    if (!_toolJobCurrent(context, generation)) return;
+    let retry = true;
     try {
-      const j = await apiFetch(`/jobs/${encodeURIComponent(jobId)}`);
+      const j = knownJob || await apiFetch(`/jobs/${encodeURIComponent(jobId)}`);
+      if (!_toolJobCurrent(context, generation)) return;
       if (!j) return;
+      if (!_toolJobMatches(j, context) || j.job_id !== jobId) {
+        retry = false;
+        _setJobStatus("分析工作與目前版本不符", false);
+        return;
+      }
       const status = j.status || j.rq_status || "?";
-      const tool   = _stepTool(j.step);
+      const tool = _stepTool(j.step);
       _setJobStatus(tool ? `${status} ${tool}` : status,
                     status === "queued" || status === "running");
-      if (status === "succeeded" || status === "failed") {
-        clearInterval(_jobPollTimer);
-        if (status === "succeeded") {
+      if (status === "succeeded") {
+        try {
+          if (!await _refreshToolScores(context, generation)) return;
+          if (!_toolJobCurrent(context, generation)) return;
           _setJobStatus(`完成 · Exomiser ${j.n_exomiser_variants ?? 0} / LIRICAL ${j.n_lirical_variants ?? 0} variants`, false);
-          // Reload sample so cards pick up the new score columns,
-          // without blocking the reviewer behind the global loading modal.
-          await loadSample(state.currentLIS, { showLoading: false });
-          renderAll();
-        } else {
-          _setJobStatus(`失敗 (${j.step || ""}) — 看 analysis_files/rerun.log`, false);
+          retry = false;
+        } catch (e) {
+          if (_toolJobCurrent(context, generation)) _setJobStatus("完成 · 結果更新失敗，稍後重試", false);
         }
+      } else if (status === "failed") {
+        _setJobStatus(`失敗 (${j.step || ""}) — 看 analysis_files/rerun.log`, false);
+        retry = false;
       }
     } catch (e) {
       // Network blip — keep polling.
+    } finally {
+      if (retry && _toolJobCurrent(context, generation)) {
+        _jobPollTimer = setTimeout(tick, 5000);
+      }
     }
-  }, 5000);
+  };
+  if (initialJob) void tick(initialJob);
+  else {
+    _setJobStatus(`已排入：${jobId}`, true);
+    _jobPollTimer = setTimeout(tick, 5000);
+  }
+  return true;
 }
 
 // ---------- Render: variant card -----------------------------------
@@ -5537,6 +5686,7 @@ function renderVariantCard(v, id, dropdownKind, opts = {}) {
   card.dataset.variantId = id;
   card.dataset.inPanel = v.in_panel ? "true" : "false";
   v = _variantWithSelectedTranscript(v, id);
+  if (state.toolScores) v = _withToolScores(v, id);
 
   const links = [
     v.POS ? `<a href="#" class="btn-igv" data-id="${escapeAttr(id)}" title="在 IGV 內檢視">IGV</a>` : "",
@@ -5683,11 +5833,6 @@ function renderVariantCard(v, id, dropdownKind, opts = {}) {
     const rank = _hasNum(v.old_rank) ? ` (rank ${Number(v.old_rank)})` : "";
     return `${_i(t)} (${_i(g)} + ${_i(p)})${rank}`;
   })();
-  const fmtScoreRank = (score, rank) => {
-    if (!_hasNum(score) && !_hasNum(rank)) return "—";
-    const s = _hasNum(score) ? fmtInt(score) : "—";
-    return _hasNum(rank) ? `${s} (rank ${Number(rank)})` : s;
-  };
 
   card.innerHTML = `
     <div class="variant-head">
@@ -5712,8 +5857,8 @@ function renderVariantCard(v, id, dropdownKind, opts = {}) {
       <div>
         <span class="k">In-house prioritization${prioHint}</span><span class="v prio-score">${escapeHtml(_prioScoreText(v))}</span>
         <span class="k">Score (old)${scoreHint}</span><span class="v">${escapeHtml(scoreLine)}</span>
-        <span class="k">Exomiser</span><span class="v">${escapeHtml(fmtScoreRank(v.total_score_exomiser_variant, v.rank_exomiser_variant))}</span>
-        <span class="k">LIRICAL</span><span class="v">${escapeHtml(fmtScoreRank(v.lirical_variant_score, v.rank_lirical_variant))}</span>
+        <span class="k">Exomiser</span><span class="v" data-tool-score="exomiser">${escapeHtml(_fmtToolScoreRank(v.total_score_exomiser_variant, v.rank_exomiser_variant))}</span>
+        <span class="k">LIRICAL</span><span class="v" data-tool-score="lirical">${escapeHtml(_fmtToolScoreRank(v.lirical_variant_score, v.rank_lirical_variant))}</span>
       </div>
       <div>
         <span class="k">Zygosity</span><span class="v ${snvZygosityClass(v.zygosity)}">${escapeHtml(snvZygosityDisplay(v.zygosity))}</span>
@@ -6389,6 +6534,7 @@ async function saveAcmgEditor() {
       _reportBase.edits[_acmgEditor.id] = JSON.parse(JSON.stringify(state.reports.edits[_acmgEditor.id]));
     }
     if (result.variant) {
+      result.variant = _withToolScores(result.variant, _acmgEditor.id);
       state.data.variants[_acmgEditor.id] = result.variant;
       if (state.snvSearchVariants?.[_acmgEditor.id]) {
         state.snvSearchVariants[_acmgEditor.id] = result.variant;
@@ -9548,6 +9694,7 @@ async function somaticRefresh(sid) {
   const secondaryIds = new Set(Object.entries(state.data.categories || {})
     .filter(([tier]) => !["1A", "1B", "1C", "2"].includes(tier)).flatMap(([, ids]) => ids));
   const retained = Object.fromEntries(Object.entries(state.data.variants || {}).filter(([id]) => secondaryIds.has(id)));
+  _applyToolScoresToVariants(fresh.variants);
   state.data.variants = { ...retained, ...fresh.variants };
   for (const tier of ["1A", "1B", "1C", "2"]) state.data.categories[tier] = fresh.categories[tier] || [];
   state.data.somatic = fresh.somatic;
@@ -13412,7 +13559,7 @@ document.getElementById("new-case-form")?.addEventListener("submit", async (ev) 
     renderAll();
     const stEl = document.getElementById("search-status");
     if (stEl) stEl.textContent = `已登錄 ${out.sample_id}`;
-    if (out.job_id) _startJobPolling(out.sample_id, out.job_id);
+    if (out.job_id) _startJobPolling(out.sample_id, out.job_id, "default");
   } catch (e) {
     errEl.textContent = e.message;
     errEl.classList.remove("hidden");

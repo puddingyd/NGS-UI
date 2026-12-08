@@ -383,6 +383,18 @@ def get_sample(sample_id: str, version: str | None = None):
     return payload
 
 
+@router.get("/samples/{sample_id}/tool-scores")
+def get_sample_tool_scores(sample_id: str, version: str | None = None):
+    """Refresh Exomiser/LIRICAL scores without reloading report or variant data."""
+    try:
+        payload = sample_loader.load_tool_scores(sample_id, version=version)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if payload is None:
+        raise HTTPException(404, "sample or analysis version not found")
+    return payload
+
+
 @router.get("/samples/{sample_id}/cnv-sv")
 def get_sample_cnv_sv(sample_id: str, version: str | None = None):
     """CNV/SV side-channels for the staged loader."""

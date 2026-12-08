@@ -7,6 +7,8 @@ v10.98：datalake 預設改用 `/datalake_Intermediate`、`/datalake_Raw/datalak
 v10.97：平台參考資料庫與工具改放各主機本機 `/home/pipeline/reference/hg38/ngs_ui/`（`NGS_UI_BIOTOOLS_DIR`，`scripts/ngs_ui_reference.py` check／relocate／sync）；UI 新增的 custom panel 改存 `NGS_UI_HOME/custom_panels/`（`scripts/move_user_custom_panels.py` 搬移既有的）；CNV rescue 改用 AnnotSV 容器。
 
 v10.90：個案清單與分類清單改為只 stat 各案登錄檔、有變動才重讀（`tertiary_output/_sample_list.json`），NFS v4.2 下主畫面不再每次開約 4,500 個小檔。
+v10.121：Exomiser／LIRICAL 背景完成後只透過 `GET /api/samples/{id}/tool-scores?version=...` 更新卡片分數與工具 Top 20，不重載個案，不關閉候選診斷／基因搜尋 modal，不覆蓋判讀或取消自動儲存；輪詢及 worker 綁定送出的個案與分析版本。不需重跑既有分析。
+
 v10.120：規則 `ngsui-acmg-v1.19`，PS4 也用於 X 性聯隱性（OMIM XL／XLR）基因（`ps4.moi`，原 `dominant_moi`；男性半合子無法用 PM3），`validate_engine.py --rule-variants ps4_xlr_off` 與舊規則比較，部署後 `build_engine_results.py --all --force`。`scripts/omim_db.py rename-symbols [--apply] [--skip …]` 把 OMIM 資料庫的舊基因名稱改為 HGNC 現行名稱（舊名稱留作別名，新名稱已被其他基因使用者不改）；擷取工具與 `/omim/` 的「工作簿」改稱「資料庫」（擴充功能 0.6.9）。
 v10.119：平台 OMIM 資料庫用舊基因名稱（例如 TAZ，現為 TAFAZZIN）的基因，以 HGNC 現行名稱也查得到（`omim_store._add_current_symbols()`），In-house 規則的遺傳模式與卡片 OMIM 疾病不再因名稱不同而缺漏（部署後 `build_engine_results.py --all --force`）；採用 OMIM 頁面時基因名稱跟著 OMIM 更新、舊名稱留作別名。新增 `scripts/update_ngs_ui.sh`：在 DGM 一次完成 git pull、DGM 與 DGX 重啟與健康檢查。
 
