@@ -2509,8 +2509,7 @@ def main() -> int:
             for sample in chunk:
                 sid = sample["sample_id"]
                 post_dir = staged_sample_dir_by_sid[sid] / sample_layout.POSTPROCESSING_DIRNAME
-                for pattern in (".snv_indel.*.working.tsv", ".flank_rescue.*.working.tsv",
-                                ".clinvar_rescue.*.working.tsv"):
+                for pattern in (".snv_indel.*.working.tsv", ".flank_rescue.*.working.tsv"):
                     for stale_work in post_dir.glob(pattern):
                         stale_work.unlink(missing_ok=True)
                 work_tsv = post_dir / f".snv_indel.{job_id}.working.tsv"

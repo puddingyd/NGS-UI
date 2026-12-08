@@ -706,10 +706,13 @@ def _log(con, user, action, gene_mim="", phenotype_mim="", capture_id="", before
     )
 
 
+_SYMBOL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
 def _gene_row(con, gene_mim: str, symbol: str, user: str, capture_id: str) -> dict:
     row = con.execute("SELECT * FROM genes WHERE gene_mim = ?", (gene_mim,)).fetchone()
     if row:
-        return dict(row)
+        return _follow_symbol(con, dict(row), symbol, user, capture_id)
     if symbol:
         row = con.execute("SELECT * FROM genes WHERE gene_symbol = ?", (symbol,)).fetchone()
         if row:
@@ -721,6 +724,26 @@ def _gene_row(con, gene_mim: str, symbol: str, user: str, capture_id: str) -> di
     )
     _log(con, user, "add_gene", gene_mim, "", capture_id, None, {"gene_symbol": symbol})
     return dict(con.execute("SELECT * FROM genes WHERE gene_mim = ?", (gene_mim,)).fetchone())
+
+
+def _follow_symbol(con, gene: dict, symbol: str, user: str, capture_id: str) -> dict:
+    """Use the gene symbol OMIM shows now (e.g. TAZ -> TAFAZZIN); the old
+    symbol is kept as an alias so lookups by either name still work."""
+    symbol = (symbol or "").split(",")[0].strip()
+    old = gene.get("gene_symbol") or ""
+    if not symbol or symbol == old or not _SYMBOL_RE.match(symbol):
+        return gene
+    if con.execute("SELECT 1 FROM genes WHERE gene_symbol = ? AND gene_mim != ?",
+                   (symbol, gene["gene_mim"])).fetchone():
+        return gene   # another gene row already uses this symbol
+    aliases = [a for a in (gene.get("alias_symbols") or "").split(",") if a and a != symbol]
+    if old and old not in aliases:
+        aliases.append(old)
+    con.execute("UPDATE genes SET gene_symbol = ?, alias_symbols = ?, updated_at = ? WHERE gene_mim = ?",
+                (symbol, ",".join(aliases), _now(), gene["gene_mim"]))
+    _log(con, user, "rename_gene", gene["gene_mim"], "", capture_id,
+         {"gene_symbol": old}, {"gene_symbol": symbol})
+    return dict(con.execute("SELECT * FROM genes WHERE gene_mim = ?", (gene["gene_mim"],)).fetchone())
 
 
 def _merge_inheritance(values) -> str:

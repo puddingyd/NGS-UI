@@ -266,41 +266,6 @@ def test_mark_variants_and_review_path(tmp_path, monkeypatch):
     assert variants == {"chr11-2171856-C-T": {"flank_rescue": True}, "chr11-1-A-G": {}}
 
 
-def test_legacy_clinvar_rescue_files_still_read(tmp_path):
-    # v10.110-v10.117 called this "ClinVar rescue" and wrote {SID}.clinvar_rescue.*
-    legacy = tmp_path / "S-nckuh.clinvar_rescue.annotated.tsv"
-    legacy.write_text(RESCUE)
-    review = tmp_path / "S-nckuh.snv_indel.review.tsv"
-    assert flank_rescue.review_rescue_path(review) == legacy
-    new = tmp_path / "S-nckuh.flank_rescue.annotated.tsv"
-    new.write_text(RESCUE)
-    assert flank_rescue.review_rescue_path(review) == new   # new name wins once re-run
-    assert {"clinvar_rescue.acmg.tsv", "clinvar_rescue.annotated.tsv",
-            "clinvar_rescue.json"} <= flank_rescue.MANAGED_NAMES   # removed by a re-run
-
-
-def test_legacy_review_manifest_key_is_not_a_change(tmp_path, monkeypatch):
-    raw, post, options = _review(tmp_path, monkeypatch)
-    (post / "S-nckuh.clinvar_rescue.annotated.tsv").write_text(RESCUE)
-    review = snv_review.ensure_review_tsv(raw, **options)
-    manifest_path = post / "S-nckuh.snv_indel.review.tsv.source.json"
-    manifest = json.loads(manifest_path.read_text())
-    manifest["clinvar_rescue"] = manifest.pop("flank_rescue")   # as written before v10.118
-    manifest_path.write_text(json.dumps(manifest))
-    before = review.stat().st_mtime_ns
-    monkeypatch.setattr(snv_review, "_load_bed", lambda *_a: (_ for _ in ()).throw(AssertionError("rebuilt")))
-    snv_review.ensure_review_tsv(raw, **options)
-    assert review.stat().st_mtime_ns == before
-
-
-def test_legacy_environment_variables(monkeypatch, tmp_path):
-    monkeypatch.delenv("NGS_UI_FLANK_RESCUE_DIR", raising=False)
-    monkeypatch.setenv("NGS_UI_CLINVAR_RESCUE_DIR", str(tmp_path / "old"))
-    assert flank_rescue.sites_dir() == tmp_path / "old"
-    monkeypatch.setenv("NGS_UI_FLANK_RESCUE_DIR", str(tmp_path / "new"))
-    assert flank_rescue.sites_dir() == tmp_path / "new"
-
-
 def test_worker_publishes_rescue_files():
     from app.workers import dragen_run
     assert flank_rescue.MANAGED_NAMES <= dragen_run.MANAGED_POSTPROCESSING_NAMES

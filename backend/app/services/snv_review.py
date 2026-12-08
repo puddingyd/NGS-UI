@@ -308,13 +308,9 @@ def _base_review_source(raw_tsv, test_type, overlay_path, rescue_tsv=None):
 
 
 RESCUE_KEY = "flank_rescue"
-LEGACY_RESCUE_KEY = "clinvar_rescue"   # v10.110-v10.117 manifests
 
 
 def _base_changes(current, source):
-    if LEGACY_RESCUE_KEY in current and RESCUE_KEY not in current:
-        current = {**current, RESCUE_KEY: current[LEGACY_RESCUE_KEY]}
-        del current[LEGACY_RESCUE_KEY]
     # File locations are ignored (size/mtime still count): see storage.without_paths.
     changed = [key for key, value in source.items() if (
         _filter_test_type(current.get(key)) != _filter_test_type(value)

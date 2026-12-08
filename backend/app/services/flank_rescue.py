@@ -26,9 +26,8 @@ it and its 03 TSV is published to 08_postprocessing as
 ``{LIS}.flank_rescue.acmg.tsv``.  Nothing in the secondary output or the
 case's 00-07 directories is written.
 
-Named "ClinVar rescue" (``clinvar_rescue``) in v10.110-v10.117: results with
-the old file names are still read, the old ``NGS_UI_CLINVAR_RESCUE_*``
-environment variables still apply, and a re-run removes the old files.
+Named "ClinVar rescue" (``clinvar_rescue``) in v10.110-v10.117; files from
+those versions were renamed once on the server (see docs/ops/FLANK_RESCUE.md).
 """
 from __future__ import annotations
 
@@ -56,9 +55,7 @@ SITES_SCHEMA = 1
 DV_VERSION = "1.6.1"   # Google DeepVariant matching Parabricks 4.4.0 (secondary)
 PSEUDO_SUFFIX = "-flank-rescue"
 RESULT_NAMES = ("flank_rescue.acmg.tsv", "flank_rescue.annotated.tsv", "flank_rescue.json")
-# v10.110-v10.117 names: still read, removed when the case is re-run.
-LEGACY_RESULT_NAMES = ("clinvar_rescue.acmg.tsv", "clinvar_rescue.annotated.tsv", "clinvar_rescue.json")
-MANAGED_NAMES = set(RESULT_NAMES) | set(LEGACY_RESULT_NAMES)
+MANAGED_NAMES = set(RESULT_NAMES)
 
 _PLP_RE = re.compile(r"(^|[|,_/])(pathogenic|likely_pathogenic)", re.I)
 _BASES = re.compile(r"^[ACGTN]+$")
@@ -68,12 +65,8 @@ Runner = Callable[[list[str]], None]
 
 # --------------------------------------------------------------------- paths
 def _env(name: str) -> str:
-    """NGS_UI_FLANK_RESCUE_<name>, else the pre-v10.118 NGS_UI_CLINVAR_RESCUE_<name>."""
-    for prefix in ("NGS_UI_FLANK_RESCUE_", "NGS_UI_CLINVAR_RESCUE_"):
-        value = (os.environ.get(prefix + name) or "").strip()
-        if value:
-            return value
-    return ""
+    """Value of NGS_UI_FLANK_RESCUE_<name> ("" when unset)."""
+    return (os.environ.get("NGS_UI_FLANK_RESCUE_" + name) or "").strip()
 
 
 def _first_existing(env: str, candidates: Iterable[str]) -> Path:
@@ -573,13 +566,7 @@ _ROWS_CACHE: dict[str, tuple[tuple, list[dict]]] = {}
 
 
 def annotated_path(post_dir: Path, sample_id: str) -> Path:
-    """``{SID}.flank_rescue.annotated.tsv``; a case last run in v10.110-v10.117
-    only has ``{SID}.clinvar_rescue.annotated.tsv``, which is used instead."""
-    path = Path(post_dir) / f"{sample_id}.flank_rescue.annotated.tsv"
-    legacy = Path(post_dir) / f"{sample_id}.clinvar_rescue.annotated.tsv"
-    if not path.exists() and legacy.exists():
-        return legacy
-    return path
+    return Path(post_dir) / f"{sample_id}.flank_rescue.annotated.tsv"
 
 
 def review_rescue_path(review_tsv: Path) -> Path | None:

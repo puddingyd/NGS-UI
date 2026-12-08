@@ -151,6 +151,30 @@ def _load(path: Path) -> tuple[dict, dict]:
     return by_omim_id, by_gene
 
 
+def _add_current_symbols(by_gene: dict) -> dict:
+    """Also index each row under the HGNC-current symbol of its gene symbol.
+
+    OMIM rows keep the symbol of the curator workbook (e.g. TAZ), while
+    variant annotation uses the current HGNC symbol (TAFAZZIN); without this
+    a gene-symbol lookup finds nothing and the gene looks as if OMIM had no
+    disease or inheritance for it.  Symbols already present keep their row.
+    """
+    try:
+        from .panel_deadzone import canonical_panel_gene_symbol
+    except Exception:
+        return by_gene
+    extra: dict = {}
+    for symbol, row in by_gene.items():
+        try:
+            current = canonical_panel_gene_symbol(symbol)
+        except Exception:
+            continue
+        if current and current != symbol and current not in by_gene:
+            extra.setdefault(current, row)
+    by_gene.update(extra)
+    return by_gene
+
+
 def source() -> str:
     """"db" when the platform OMIM database is in use, else "xlsx"."""
     return "db" if OMIM_DB and OMIM_DB.is_file() else "xlsx"
@@ -171,7 +195,7 @@ def _ensure_loaded_db() -> None:
             return
         _state["mtime"] = sig
         _state["by_omim_id"] = by_id
-        _state["by_gene"] = by_gene
+        _state["by_gene"] = _add_current_symbols(by_gene)
 
 
 def _ensure_loaded() -> None:
@@ -210,7 +234,7 @@ def _ensure_loaded() -> None:
             return
         _state["mtime"] = mtime
         _state["by_omim_id"] = by_id
-        _state["by_gene"] = by_gene
+        _state["by_gene"] = _add_current_symbols(by_gene)
 
 
 def parse_omim_id_from_link(link: str) -> Optional[int]:

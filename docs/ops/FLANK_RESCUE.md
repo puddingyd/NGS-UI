@@ -1,7 +1,7 @@
 # Research-only：flank rescue（target 旁 ClinVar P/LP 位點重新呼叫）
 
 v10.110 加入時名為「ClinVar rescue」，v10.118 改名為 flank rescue：救回的是 capture target
-旁邊的點位，ClinVar P/LP 只是挑選位點的條件。舊名稱的結果檔仍可讀取（見「改名」）。
+旁邊的點位，ClinVar P/LP 只是挑選位點的條件。平台只讀新名稱，舊個案的檔案已一次改名（見「改名」）。
 
 ## 為什麼需要
 in-house 二級（DGX，pipeline_code）的 DeepVariant 與 HaplotypeCaller 在 WES 都只用
@@ -49,13 +49,14 @@ GATK 需要 FASTA 的 `.fai` 與 `.dict`（`Homo_sapiens_assembly38.dict`）在�
 
 ## 改名（v10.118）
 - 結果檔：`{SID}.clinvar_rescue.{acmg.tsv,annotated.tsv,json}` → `{SID}.flank_rescue.*`。
-  已跑過的個案不必重跑：平台在沒有新名稱時讀舊檔；重跑三級時舊檔會被移除。
-- 位點清單目錄：`<ref>/ngs_ui/clinvar_rescue/` → `<ref>/ngs_ui/flank_rescue/`，第一次執行時自動建立。
-  舊目錄不再使用，可以刪除。
+  平台只讀新名稱；v10.118 部署時以一次性的改名程式把已跑過個案的檔案改名（`os.rename`，大小與
+  修改時間不變），review TSV manifest 的簽章鍵 `clinvar_rescue` 一併改為 `flank_rescue`，
+  所以 review 不會重建；同一個案已有新名稱的舊檔視為過期刪除。
+- 位點清單目錄：`<ref>/ngs_ui/clinvar_rescue/` → `<ref>/ngs_ui/flank_rescue/`（同一程式改名；
+  沒有時第一次執行會自動重建）。
 - 環境變數：`NGS_UI_CLINVAR_RESCUE_*` → `NGS_UI_FLANK_RESCUE_*`（`DIR`、`TARGET_BED`、`FASTA`、
-  `PLOIDY`、`HAPLOID_AWK`、`THREADS`）；舊名稱仍有效，兩者都設時用新名稱。
+  `PLOIDY`、`HAPLOID_AWK`、`THREADS`），舊名稱不再讀取。
 - 三級 Log 的 step 名稱：`clinvar-rescue` → `flank-rescue`；腳本 `scripts/build_flank_rescue_sites.py`。
-- review TSV manifest 的簽章鍵 `clinvar_rescue` 改為 `flank_rescue`，舊鍵視為相同，不會因改名重建。
 
 ## 驗證
 以 23WE0094R 重跑三級並勾 Research-only，三級 Log 會有 `step=flank-rescue` 行（每例呼叫到幾個、

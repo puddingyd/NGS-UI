@@ -951,3 +951,55 @@ def test_removed_gene_entry_becomes_an_item_to_confirm(db):
     assert "removed_entry" in kinds
     unknown = dict(parsed, removed=False, moved_to=[])
     assert omim_db.adoption_blockers(unknown) == ["已移除或搬移的 entry（看不出搬到哪裡）"]
+
+
+def test_rows_are_found_by_current_hgnc_symbol(tmp_path, monkeypatch):
+    # The workbook keeps TAZ; variant annotation uses TAFAZZIN (HGNC-current).
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(HEADERS)
+    blank = [None] * 17   # Disease1..16, Done
+    ws.append([300394, "TAZ", "Barth syndrome (302060)(XLR)", "XLR"] + blank)
+    ws.append([100001, "GENE1", "Disease A (600001)(AD)", "AD"] + blank)
+    xlsx = tmp_path / "OMIM.xlsx"
+    wb.save(xlsx)
+    target = tmp_path / "omim.sqlite"
+    built = omim_db.build_from_xlsx(xlsx, target)
+    omim_db.install(__import__("pathlib").Path(built["path"]), target)
+    monkeypatch.setattr(omim_store, "OMIM_DB", target)
+    monkeypatch.setattr(omim_store, "_state", {"mtime": None, "by_omim_id": {}, "by_gene": {}})
+    row = omim_store.lookup(gene="TAFAZZIN")
+    assert row is not None and row["gene_symbol"] == "TAZ"
+    assert omim_store.lookup(gene="TAZ") is row
+    from app.services.acmg_engine import runner
+    assert runner.omim_moi("TAFAZZIN") == {"XLR"}
+
+
+def test_adopting_a_page_follows_the_omim_gene_symbol(db):
+    parsed = {
+        "mim": "100004", "entry_type": "gene", "prefix": "*", "symbol": "ATXNNEW, ATXNX", "title": "ATAXIN X",
+        "relationships": [
+            {"phenotype": "Spinocerebellar ataxia 1", "phenotype_mim": "164400", "inheritance": "AD",
+             "mapping_key": "3", "gene": "ATXNNEW", "gene_mim": "100004", "location": ""},
+        ],
+        "description": "", "synopsis": "", "content_hash": "g",
+    }
+    omim_db.adopt_capture(parsed, user="rev", capture_id="100004/x")
+    _by_id, by_gene = omim_db.load_rows(db["path"])
+    assert by_gene["ATXNNEW"]["gene_symbol"] == "ATXNNEW"
+    assert by_gene["ATXNX"] is by_gene["ATXNNEW"]   # old symbol kept as an alias
+    with omim_db.connect(db["path"]) as con:
+        actions = [r["action"] for r in con.execute("SELECT action FROM change_log WHERE gene_mim = '100004'")]
+    assert "rename_gene" in actions
+
+
+def test_adoption_does_not_take_a_symbol_used_by_another_gene(db):
+    parsed = {
+        "mim": "100004", "entry_type": "gene", "prefix": "*", "symbol": "GENE1", "title": "ATAXIN X",
+        "relationships": [], "relationship_section": "unknown",
+        "description": "", "synopsis": "", "content_hash": "g",
+    }
+    omim_db.adopt_capture(parsed, user="rev", capture_id="100004/y")
+    _by_id, by_gene = omim_db.load_rows(db["path"])
+    assert by_gene["ATXNX"]["gene_symbol"] == "ATXNX"
+    assert by_gene["GENE1"]["OMIM_id"] == "100001"

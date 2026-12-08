@@ -7,7 +7,9 @@ v10.98：datalake 預設改用 `/datalake_Intermediate`、`/datalake_Raw/datalak
 v10.97：平台參考資料庫與工具改放各主機本機 `/home/pipeline/reference/hg38/ngs_ui/`（`NGS_UI_BIOTOOLS_DIR`，`scripts/ngs_ui_reference.py` check／relocate／sync）；UI 新增的 custom panel 改存 `NGS_UI_HOME/custom_panels/`（`scripts/move_user_custom_panels.py` 搬移既有的）；CNV rescue 改用 AnnotSV 容器。
 
 v10.90：個案清單與分類清單改為只 stat 各案登錄檔、有變動才重讀（`tertiary_output/_sample_list.json`），NFS v4.2 下主畫面不再每次開約 4,500 個小檔。
-v10.118：v10.110 的 Research-only「ClinVar rescue」改名為 flank rescue（救回的是 capture target 旁的點位，ClinVar P/LP 只是挑選位點的條件；也避免與 review TSV 的 ClinVar rescue 同名）：`services/flank_rescue.py`、結果檔 `08/{SID}.flank_rescue.*`、位點清單 `<ref>/ngs_ui/flank_rescue/`、env `NGS_UI_FLANK_RESCUE_*`、三級 Log step `flank-rescue`、卡片 badge「flank rescue」、`scripts/build_flank_rescue_sites.py`、`docs/ops/FLANK_RESCUE.md`。舊檔名與舊 env 仍可讀，已跑過的個案不必重跑；重跑三級時移除舊檔。
+v10.119：平台 OMIM 資料庫用舊基因名稱（例如 TAZ，現為 TAFAZZIN）的基因，以 HGNC 現行名稱也查得到（`omim_store._add_current_symbols()`），In-house 規則的遺傳模式與卡片 OMIM 疾病不再因名稱不同而缺漏（部署後 `build_engine_results.py --all --force`）；採用 OMIM 頁面時基因名稱跟著 OMIM 更新、舊名稱留作別名。新增 `scripts/update_ngs_ui.sh`：在 DGM 一次完成 git pull、DGM 與 DGX 重啟與健康檢查。
+
+v10.118：v10.110 的 Research-only「ClinVar rescue」改名為 flank rescue（救回的是 capture target 旁的點位，ClinVar P/LP 只是挑選位點的條件；也避免與 review TSV 的 ClinVar rescue 同名）：`services/flank_rescue.py`、結果檔 `08/{SID}.flank_rescue.*`、位點清單 `<ref>/ngs_ui/flank_rescue/`、env `NGS_UI_FLANK_RESCUE_*`、三級 Log step `flank-rescue`、卡片 badge「flank rescue」、`scripts/build_flank_rescue_sites.py`、`docs/ops/FLANK_RESCUE.md`。已跑過的個案以部署時的一次性程式改名，平台只讀新名稱。
 
 v10.117：帳號分「管理者」與「使用者」：刪除個案（個案清單、三級分析清單）、清理 Nextflow 暫存、更新 HPO／LitVar2、管理分類、採用 OMIM 擷取、修改主機設定限管理者，使用者看不到這些按鈕；三級／PRS／Somatic 工作只有送出者或管理者可以終止。管理者在右上角「設定 → 帳號管理」修改權限、停用、重設密碼與刪除帳號；第一位管理者為 `cym`（或 `python -m app set-role NAME admin`）。
 
