@@ -26,7 +26,9 @@ const server=http.createServer((req,res)=>{
   const target=path.resolve(repo,'frontend',p==='/'?'index.html':p.slice(1));
   if(!target.startsWith(path.join(repo,'frontend')+path.sep)||!fs.existsSync(target)){res.writeHead(404);res.end();return;}
   res.setHeader('Content-Type',target.endsWith('.js')?'text/javascript':target.endsWith('.css')?'text/css':'text/html; charset=utf-8');
-  res.end(fs.readFileSync(target));
+  let body=fs.readFileSync(target,'utf8');
+  if(p==='/app.js')body+='\nwindow.registerTest={showLoginModal};\n';
+  res.end(body);
 });
 (async()=>{
   await new Promise(r=>server.listen(0,r));
@@ -47,19 +49,26 @@ const server=http.createServer((req,res)=>{
     assert.ok(await page.isVisible('#login-form'));
     await page.click('#btn-show-register');
     await page.fill('#register-name','測試者');
-    await page.fill('#register-password','secret123');
+    // A background poll hitting 401 (e.g. job recovery every 15 s) must
+    // not switch back to the login form or move focus.
+    await page.focus('#register-name');
+    await page.evaluate(()=>window.registerTest.showLoginModal());
+    assert.ok(await page.isVisible('#register-form'));
+    assert.ok(!(await page.isVisible('#login-form')));
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'register-name');
+    await page.fill('#register-password','1');
     await page.fill('#register-confirm','different');
     await page.click('#register-form button[type=submit]');
     assert.match(await page.textContent('#register-error'),/不一致/);
     assert.equal(posts.length,0);
     await page.fill('#register-username','taken');
-    await page.fill('#register-confirm','secret123');
+    await page.fill('#register-confirm','1');
     await page.click('#register-form button[type=submit]');
     await page.waitForFunction(()=>/已被使用/.test(document.querySelector('#register-error').textContent));
     await page.fill('#register-username','newuser');
     await page.click('#register-form button[type=submit]');
     await page.waitForSelector('#login-modal.hidden',{state:'attached'});
-    assert.deepEqual(posts.at(-1),{username:'newuser',name:'測試者',password:'secret123'});
+    assert.deepEqual(posts.at(-1),{username:'newuser',name:'測試者',password:'1'});
     assert.equal(await page.inputValue('#register-password'),'');
     console.log('browser_register ok');
   }finally{await browser.close();server.close();}

@@ -38,6 +38,7 @@ def test_register_logs_in_and_stores_name(client):
     assert client.get("/api/auth/me").status_code == 401
     r = client.post("/api/auth/login", json={"username": "alice", "password": "secret123"})
     assert r.status_code == 200 and r.json()["name"] == "王小明"
+    assert _reg(client, username="bob", password="1").status_code == 200
     assert users.list_users()[0]["display_name"] == "王小明"
 
 
@@ -53,7 +54,7 @@ def test_duplicate_username_conflict(client):
     {"username": "中文帳號"},
     {"name": "   "},
     {"name": "x" * 51},
-    {"password": "short"},
+    {"password": ""},
     {"password": "a" * 73},
 ])
 def test_invalid_input_rejected(client, kw):

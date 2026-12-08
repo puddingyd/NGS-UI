@@ -3251,9 +3251,17 @@ function showLoginModal(msg) {
   const err = document.getElementById("login-error");
   if (msg) { err.textContent = msg; err.classList.remove("hidden"); }
   else     { err.classList.add("hidden"); }
+  // Background polling (e.g. the 15 s job recovery) also lands here on
+  // 401 while nobody is signed in — don't yank someone who is filling in
+  // the register form back to the login form, or steal focus.
+  const reg = document.getElementById("register-form");
+  if (!m.classList.contains("hidden") && reg && !reg.classList.contains("hidden")) return;
+  const wasHidden = m.classList.contains("hidden");
   _showLoginForm("login");
   m.classList.remove("hidden");
-  document.getElementById("login-username").focus();
+  if (wasHidden || !m.contains(document.activeElement)) {
+    document.getElementById("login-username").focus();
+  }
 }
 function hideLoginModal() {
   document.getElementById("login-modal")?.classList.add("hidden");
@@ -4486,7 +4494,7 @@ async function handleRegister(ev) {
   const confirm = document.getElementById("register-confirm").value;
   if (!/^[A-Za-z0-9._-]{3,32}$/.test(username)) { show("帳號需為 3–32 個英文字母、數字或 . _ -"); return; }
   if (!name) { show("請輸入姓名"); return; }
-  if (password.length < 8) { show("密碼至少 8 個字元"); return; }
+  if (!password) { show("請輸入密碼"); return; }
   if (password !== confirm) { show("兩次輸入的密碼不一致"); return; }
   const btn = ev?.submitter || document.querySelector("#register-form button[type=submit]");
   if (btn) btn.disabled = true;

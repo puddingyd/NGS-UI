@@ -14,7 +14,6 @@ log = logging.getLogger(__name__)
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{3,32}$")
 NAME_MAX = 50
-PASSWORD_MIN = 8
 
 
 def _login_session(request: Request, user: dict) -> dict:
@@ -45,8 +44,8 @@ def register(request: Request, payload: dict):
         raise HTTPException(400, "帳號需為 3–32 個英文字母、數字或 . _ -")
     if not name or len(name) > NAME_MAX:
         raise HTTPException(400, f"請輸入姓名（最多 {NAME_MAX} 字）")
-    if len(password) < PASSWORD_MIN:
-        raise HTTPException(400, f"密碼至少 {PASSWORD_MIN} 個字元")
+    if not password:
+        raise HTTPException(400, "請輸入密碼")
     if len(password.encode("utf-8")) > 72:
         raise HTTPException(400, "密碼太長（最多 72 bytes）")
     try:
