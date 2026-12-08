@@ -15,7 +15,7 @@ import zipfile
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 
-from ..auth import current_user
+from ..auth import check_admin, current_user, is_admin, require_admin
 from ..config import REPO_ROOT
 from ..services import capture_tokens, omim_capture, omim_db, omim_lookup, omim_queue, omim_store, omim_updates
 
@@ -33,13 +33,15 @@ def capture_user(request: Request) -> dict:
         user = capture_tokens.verify(header[7:])
         if not user:
             raise HTTPException(401, "invalid capture token")
+        if user.get("disabled"):
+            raise HTTPException(401, "此帳號已停用")
         return user
     return current_user(request)
 
 
 @router.get("/ping")
 def ping(user: dict = Depends(capture_user)):
-    return {"ok": True, "username": user.get("username")}
+    return {"ok": True, "username": user.get("username"), "admin": is_admin(user)}
 
 
 @router.get("/status")
@@ -96,6 +98,7 @@ async def create_capture(request: Request, user: dict = Depends(capture_user)):
     summary["db_enabled"] = omim_db.exists()
     summary["adopt_preview"] = omim_db.preview_adoption(parsed) if summary["db_enabled"] else None
     summary["blockers"] = omim_db.adoption_blockers(parsed)
+    summary["can_adopt"] = is_admin(user)
     return {"capture": stored, "summary": summary}
 
 
@@ -298,7 +301,7 @@ def list_adoptions(limit: int = 200, user: dict = Depends(current_user)):
 
 
 @router.post("/captures/adopt-pending")
-def adopt_pending(payload: dict | None = None, user: dict = Depends(current_user)):
+def adopt_pending(payload: dict | None = None, user: dict = Depends(require_admin)):
     """Adopt many pending captures; ones with blockers are skipped, not forced."""
     if not omim_db.exists():
         raise HTTPException(409, "平台 OMIM 資料庫尚未建立（請先執行 scripts/omim_db.py init）")
@@ -373,7 +376,8 @@ def get_capture(mim: str, name: str, user: dict = Depends(current_user)):
 
 @router.post("/captures/{mim}/{name}/adopt")
 def adopt_capture(mim: str, name: str, user: dict = Depends(capture_user)):
-    """Write a capture into the platform OMIM database."""
+    """Write a capture into the platform OMIM database (administrators)."""
+    check_admin(user)
     if not omim_db.exists():
         raise HTTPException(409, "平台 OMIM 資料庫尚未建立（請先執行 scripts/omim_db.py init）")
     _data, parsed = _load_parsed(mim, name)
@@ -409,6 +413,7 @@ def list_reviews(status: str = "open", kind: str = "", limit: int = 500,
 
 @router.post("/reviews/{item_id}")
 def resolve_review(item_id: int, payload: dict, user: dict = Depends(capture_user)):
+    check_admin(user)
     if not omim_db.exists():
         raise HTTPException(409, "平台 OMIM 資料庫尚未建立")
     try:
@@ -440,12 +445,12 @@ def list_tokens(user: dict = Depends(current_user)):
 
 
 @router.post("/capture-tokens")
-def create_token(payload: dict | None = None, user: dict = Depends(current_user)):
+def create_token(payload: dict | None = None, user: dict = Depends(require_admin)):
     return capture_tokens.create(user, (payload or {}).get("label") or "")
 
 
 @router.delete("/capture-tokens/{token_id}")
-def delete_token(token_id: int, user: dict = Depends(current_user)):
+def delete_token(token_id: int, user: dict = Depends(require_admin)):
     if not capture_tokens.revoke(user, token_id):
         raise HTTPException(404, "token not found")
     return {"ok": True}

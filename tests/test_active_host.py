@@ -256,7 +256,7 @@ def test_offline_host_refuses_downloads(data, monkeypatch):
     monkeypatch.setattr(config, "HOST_OFFLINE", True)
     monkeypatch.setattr(active_host, "start", lambda: True)
     monkeypatch.setattr(active_host, "stop", lambda: None)
-    main.app.dependency_overrides[current_user] = lambda: {"username": "t"}
+    main.app.dependency_overrides[current_user] = lambda: {"username": "t", "role": "admin"}
     try:
         with TestClient(main.app) as client:
             r = client.post("/api/dragen/litvar2/update")

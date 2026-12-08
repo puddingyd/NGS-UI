@@ -37,7 +37,24 @@ def _list_users() -> int:
         print("(no users yet — run create-user)")
         return 0
     for r in rows:
-        print(f"  id={r['id']:<3}  {r['username']:<20}  {r.get('display_name') or '':<12}  created {r['created_at']}")
+        print(f"  id={r['id']:<3}  {r['username']:<20}  {r.get('display_name') or '':<12}  {r['role']:<5}  {'disabled ' if r['disabled'] else ''}created {r['created_at']}")
+    return 0
+
+
+def _set_role(argv: list[str]) -> int:
+    if len(argv) != 2 or argv[1] not in users.ROLES:
+        print("usage: python -m app set-role USERNAME admin|user", file=sys.stderr)
+        return 2
+    user = users.get_by_username(argv[0])
+    if not user:
+        print(f"ERROR: no such user: {argv[0]}", file=sys.stderr)
+        return 2
+    try:
+        users.update_user(user["id"], role=argv[1], disabled=False if argv[1] == "admin" else None)
+    except users.LastAdminError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 2
+    print(f"{argv[0]}: role={argv[1]}")
     return 0
 
 
@@ -46,7 +63,8 @@ def main(argv: list[str]) -> int:
         print(
             "usage: python -m app COMMAND [...]\n"
             "  create-user [USERNAME]   create a new account\n"
-            "  list-users               list existing accounts\n",
+            "  list-users               list existing accounts\n"
+            "  set-role USER admin|user change an account's permission\n",
             file=sys.stderr,
         )
         return 0
@@ -55,6 +73,8 @@ def main(argv: list[str]) -> int:
         return _create_user(rest)
     if cmd == "list-users":
         return _list_users()
+    if cmd == "set-role":
+        return _set_role(rest)
     print(f"unknown command: {cmd}", file=sys.stderr)
     return 2
 

@@ -180,6 +180,8 @@ body.sidebar-collapsed .container { margin-left: auto; }
 }
 .card h2 { font-size: 16px; margin: 0 0 12px; }
 .hidden { display: none !important; }
+/* Admin-only controls: hidden unless the signed-in account is an admin (body.is-admin). */
+body:not(.is-admin) .admin-only { display: none !important; }
 .muted { color: var(--muted); font-size: 12px; }
 .error { color: var(--danger); font-size: 13px; margin: 8px 0; }
 

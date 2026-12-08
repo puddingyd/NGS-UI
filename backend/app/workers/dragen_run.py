@@ -1675,6 +1675,7 @@ def _run_prs_postprocessing(samples, job_id):
     from ..services import prs, prs_jobs
     from . import prs_run
     children, warnings = {}, []
+    owner = str((dragen_jobs.load_state(job_id) or {}).get('requested_by') or '')
     _set_step(job_id, 'post-processing:prs', prs_execution='postprocessing', prs_progress_pct=95)
     for index, sample in enumerate(samples):
         sid = sample['sample_id']
@@ -1698,7 +1699,7 @@ def _run_prs_postprocessing(samples, job_id):
         worker = submitted = None
         _log(postprocessing_log.event(sid, 'prs', 'start', detail='三級後處理'))
         try:
-            submitted = prs_jobs.start(sid, parent_job_id=job_id, launch=False)
+            submitted = prs_jobs.start(sid, username=owner, parent_job_id=job_id, launch=False)
             children[sid] = submitted
             _update(job_id, prs_jobs=dict(children), prs_sample=sid)
             with (prs_jobs.job_dir(submitted['job_id'])/'log.txt').open('a', buffering=1) as log:

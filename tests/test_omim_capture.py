@@ -222,6 +222,7 @@ def client(tmp_path, monkeypatch, workbook):
     monkeypatch.setattr(users, "DATA_ROOT", tmp_path)
     monkeypatch.setattr(omim_capture, "OMIM_CAPTURE_DIR", tmp_path / "captures")
     user = users.create_user("reviewer", "secret-pass")
+    user = users.update_user(user["id"], role="admin")  # adopt / tokens need admin (v10.117)
     app = FastAPI()
     app.include_router(router_mod.router)
     app.dependency_overrides[auth.current_user] = lambda: user
@@ -235,7 +236,7 @@ def test_capture_api_requires_valid_token(client):
         "Authorization": "Bearer ngsc_wrong"}).status_code == 401
     token = capture_tokens.create(user, "laptop")["token"]
     ping = c.get("/api/omim/ping", headers={"Authorization": f"Bearer {token}"})
-    assert ping.json() == {"ok": True, "username": "reviewer"}
+    assert ping.json() == {"ok": True, "username": "reviewer", "admin": True}
     assert capture_tokens.list_for_user(user)[0]["last_used_at"]
 
 

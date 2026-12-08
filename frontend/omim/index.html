@@ -33,6 +33,7 @@
           <li>沒有本機 repo 時：<a class="btn btn-secondary" href="/api/omim/extension.zip">下載 ngs-omim-capture.zip</a>，解壓縮到固定位置後同樣用「載入未封裝項目」載入。</li>
         </ol>
 
+        <div class="admin-only">
         <h2 class="section-title">2. 產生 capture token，貼到擴充功能設定</h2>
         <div class="token-create">
           <input id="token-label" type="text" maxlength="60" placeholder="名稱，例如：辦公室電腦">
@@ -47,6 +48,8 @@
           <thead><tr><th>名稱</th><th>建立時間</th><th>最後使用</th><th></th></tr></thead>
           <tbody></tbody>
         </table>
+        </div>
+        <p class="muted-text non-admin-only">產生 capture token、採用擷取與處理待確認項目限管理者。</p>
 
         <h2 class="section-title">3. 在 OMIM 頁面按 Capture</h2>
         <p class="muted-text">打開 <code>omim.org/entry/{MIM}</code>，右下角會出現「NGS OMIM Capture」面板，顯示平台目前的狀態（缺說明、OMIM 已更新、已是最新）。按「Capture 送到平台」後，擴充功能會自動展開 Clinical Synopsis 並把頁面內容送回平台；接著可在面板按「採用到平台」，或回到這一頁的「待採用」清單逐筆或全部採用。每月一次開 <code>omim.org/statistics/update</code>（OMIM Update List），在面板按「擷取缺少的月份」，平台就會把 OMIM 之後更新過的頁面列進待補清單。想連續處理時，按面板待補清單的「Capture 並前往」，會擷取目前這一頁後直接前往下一步，最後再回這一頁「全部採用」。</p>
@@ -80,7 +83,7 @@
           <button class="tab" type="button" data-view="adopted" role="tab">已採用紀錄</button>
         </div>
         <div class="head-actions">
-          <button id="btn-adopt-all" class="btn btn-primary" type="button" hidden>全部採用</button>
+          <button id="btn-adopt-all" class="btn btn-primary admin-only" type="button" hidden>全部採用</button>
           <button id="btn-refresh" class="btn btn-secondary" type="button">重新整理</button>
         </div>
       </div>

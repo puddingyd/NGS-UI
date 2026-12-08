@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from ..auth import current_user
+from ..auth import current_user, require_admin
 from .. import config
 from ..services import hpo_update, job_host, reference_versions
 
@@ -26,7 +26,7 @@ def get_hpo_update(user: dict = Depends(current_user)):
 
 
 @router.post("/hpo/update")
-def post_hpo_update(user: dict = Depends(current_user)):
+def post_hpo_update(user: dict = Depends(require_admin)):
     if config.HOST_OFFLINE:
         raise HTTPException(409, job_host.offline_message("更新 HPO"))
     try:

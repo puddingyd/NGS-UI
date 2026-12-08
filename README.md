@@ -7,6 +7,8 @@ v10.98：datalake 預設改用 `/datalake_Intermediate`、`/datalake_Raw/datalak
 v10.97：平台參考資料庫與工具改放各主機本機 `/home/pipeline/reference/hg38/ngs_ui/`（`NGS_UI_BIOTOOLS_DIR`，`scripts/ngs_ui_reference.py` check／relocate／sync）；UI 新增的 custom panel 改存 `NGS_UI_HOME/custom_panels/`（`scripts/move_user_custom_panels.py` 搬移既有的）；CNV rescue 改用 AnnotSV 容器。
 
 v10.90：個案清單與分類清單改為只 stat 各案登錄檔、有變動才重讀（`tertiary_output/_sample_list.json`），NFS v4.2 下主畫面不再每次開約 4,500 個小檔。
+v10.117：帳號分「管理者」與「使用者」：刪除個案（個案清單、三級分析清單）、清理 Nextflow 暫存、更新 HPO／LitVar2、管理分類、採用 OMIM 擷取、修改主機設定限管理者，使用者看不到這些按鈕；三級／PRS／Somatic 工作只有送出者或管理者可以終止。管理者在右上角「設定 → 帳號管理」修改權限、停用、重設密碼與刪除帳號；第一位管理者為 `cym`（或 `python -m app set-role NAME admin`）。
+
 v10.116：登入視窗新增「註冊」（在「登入」左邊）：帳號、姓名、密碼、確認密碼，送出後立即可用並自動登入；`POST /api/auth/register`，`users.db` 多 `display_name` 欄（舊資料庫第一次連線自動加欄），`/api/auth/me` 回 `name`。
 
 v10.115：In-house ACMG 規則 v1.18——顯性基因最大 AF ≤5e-6 給 PM2_Supporting（原 0）；PS4 的 ClinVar 提交者 1–2 個 Supporting、3–5 個 Moderate、≥6 個 Strong（原最多 Supporting）；印記基因加倍維持關閉。更新後需 `build_engine_results.py --all --force`。
@@ -441,7 +443,7 @@ PYTHONPATH=backend NGS_UI_HOME=/path/to/NGS_UI python3 -m app.workers.run   # �
 
 ## 4. Reviewer 操作流程
 
-1. **登入** — 右上角登入；沒有帳號可在登入視窗按「註冊」自行建立（立即可用），管理者也可用 `create-user` 建立。
+1. **登入** — 右上角登入；沒有帳號可在登入視窗按「註冊」自行建立（立即可用），管理者也可用 `create-user` 建立。自行註冊的帳號權限為「使用者」，由管理者在「設定 → 帳號管理」調整。
 
 ### 載入效能
 

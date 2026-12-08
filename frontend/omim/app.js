@@ -166,7 +166,7 @@
           ? "OMIM 頁面沒有 Gene-Phenotype Relationships（例如染色體異常），採用後只保存說明，不會連到任何基因，也會從待補清單移除。" : "");
     return `<p><b>採用</b></p>${lines ? `<ul>${lines}</ul>` : ""}
       <p class="muted-text">${esc(note)}</p>
-      <button class="btn btn-primary" type="button" data-adopt="${esc(id)}" ${preview.same_content ? "disabled" : ""}>採用到平台</button>
+      <button class="btn btn-primary admin-only" type="button" data-adopt="${esc(id)}" ${preview.same_content ? "disabled" : ""}>採用到平台</button>
       <span id="adopt-result" class="muted-text"></span>`;
   }
 
@@ -202,7 +202,7 @@
     const canRemove = r.disease_id && r.disease_active;
     return `<li data-review-item="${r.id}">${esc(r.kind_label)}：${esc(label)}
       ${d.suggestion ? `<br><span class="muted-text">可能是：${esc(d.suggestion)}</span>` : ""}
-      <span class="review-actions"><button class="btn btn-secondary" type="button" data-review="${r.id}" data-action="keep">保留</button>${
+      <span class="review-actions admin-only"><button class="btn btn-secondary" type="button" data-review="${r.id}" data-action="keep">保留</button>${
         canRemove ? `<button class="btn btn-secondary" type="button" data-review="${r.id}" data-action="remove">移除疾病</button>` : ""}</span></li>`;
   }
 
@@ -552,7 +552,9 @@
     try {
       const me = await api("/api/auth/me");
       $("#whoami").textContent = me.username;
-      await Promise.all([loadTokens(), loadCaptures(), loadDbStatus(), loadQueue(), loadUpdates()]);
+      const admin = me.role === "admin";
+      document.body.classList.toggle("is-admin", admin);
+      await Promise.all([admin ? loadTokens() : null, loadCaptures(), loadDbStatus(), loadQueue(), loadUpdates()]);
     } catch (_) { /* login hint already shown */ }
   })();
 })();

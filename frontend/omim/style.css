@@ -144,3 +144,7 @@ a.mim-pill:hover { background: #ffd8b8; color: #6b2e00; text-decoration: none; }
 #new-diseases { margin-top: 8px; }
 #new-diseases summary { cursor: pointer; font-weight: 600; }
 #queue-table th, .lookup-table th { white-space: nowrap; }
+
+/* Admin-only controls (adopt, reviews, capture tokens): hidden unless body.is-admin. */
+body:not(.is-admin) .admin-only { display: none !important; }
+body.is-admin .non-admin-only { display: none !important; }

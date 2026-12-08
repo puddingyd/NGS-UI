@@ -31,7 +31,9 @@ def _reg(client, **kw):
 def test_register_logs_in_and_stores_name(client):
     r = _reg(client)
     assert r.status_code == 200
-    assert r.json() == {"username": "alice", "name": "王小明"}
+    body = r.json()
+    assert body["username"] == "alice" and body["name"] == "王小明"
+    assert body["role"] == "user"   # self-registered accounts are never admins
     me = client.get("/api/auth/me").json()
     assert me["username"] == "alice" and me["name"] == "王小明"
     client.post("/api/auth/logout")

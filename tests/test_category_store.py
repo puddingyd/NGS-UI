@@ -200,7 +200,7 @@ def test_authenticated_api_updates_old_cases_and_retains_tag_options(cases, monk
     app.include_router(samples.router)
     client = TestClient(app)
     assert client.put("/api/options/categories", json={}).status_code == 401
-    app.dependency_overrides[current_user] = lambda: {"id": 1, "username": "test"}
+    app.dependency_overrides[current_user] = lambda: {"id": 1, "username": "test", "role": "admin"}
     snapshot = client.get("/api/options").json()
     assert snapshot["tag_suggestions"] == ["keep tag"]
     response = client.put("/api/options/categories", json=edit(snapshot, {"GI": "Gastro"}))

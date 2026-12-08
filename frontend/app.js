@@ -4292,7 +4292,7 @@ async function _renderCaseList({ refresh = true } = {}) {
         <th>Comment</th>
         <th>簽收時間</th>
         <th>載入時間</th>
-        <th></th>
+        <th class="admin-only"></th>
       </tr>`;
     const body = rows.map(r => `
       <tr>
@@ -4307,7 +4307,7 @@ async function _renderCaseList({ refresh = true } = {}) {
         <td class="case-list-long">${escapeHtml(r.comment || "—")}</td>
         <td class="case-list-date">${escapeHtml(_fmtUploadTime(r.sign_received_at))}</td>
         <td class="case-list-date">${escapeHtml(_fmtUploadTime(r.created_at))}</td>
-        <td><button type="button" class="btn btn-danger case-list-delete"
+        <td class="admin-only"><button type="button" class="btn btn-danger case-list-delete"
           data-sample-id="${escapeAttr(r.lis_id || r.sample_id || "")}">刪除</button></td>
       </tr>`).join("");
     host.innerHTML = `<table>${head}${body}</table>`;
@@ -4412,7 +4412,23 @@ function setupCaseList() {
   });
 }
 
-function setLoggedInUser(username) {
+// Signed-in account and role. Admin-only buttons carry class
+// "admin-only" and are hidden (CSS) unless <body> has "is-admin"; the
+// backend checks the role again on every request.
+const CURRENT_USER = { username: "", role: "" };
+function isAdminUser() { return CURRENT_USER.role === "admin"; }
+// Job cancel: the account that started the job, or an admin. Jobs from
+// before roles existed have no owner and anyone signed in may cancel.
+function canManageJob(owner) {
+  return isAdminUser() || !owner || owner === CURRENT_USER.username;
+}
+window.NgsUser = { current: CURRENT_USER, isAdmin: isAdminUser, canManageJob };
+
+function setLoggedInUser(username, role = "") {
+  CURRENT_USER.username = username || "";
+  CURRENT_USER.role = username ? (role || "user") : "";
+  document.body.classList.toggle("is-admin", isAdminUser());
+  document.dispatchEvent(new CustomEvent("ngs-user-changed", { detail: { ...CURRENT_USER } }));
   const span = document.getElementById("topbar-user");
   const btn  = document.getElementById("btn-logout");   // doubles as the 登入 button when signed out
   if (span) { span.textContent = username; span.hidden = !username; }
@@ -4434,7 +4450,7 @@ function setLoggedInUser(username) {
   const omimCapture = document.getElementById("btn-omim-capture");
   if (omimCapture) omimCapture.hidden = !username;
   const hostSettings = document.getElementById("btn-host-settings");
-  if (hostSettings) hostSettings.hidden = !username;
+  if (hostSettings) hostSettings.hidden = !isAdminUser();
   if (username) checkOmimUpdateReminder();
   if (!username) resetFileInventory();
   const pipelineList = document.getElementById("btn-pipeline-list");
@@ -4472,12 +4488,17 @@ async function handleLogin(ev) {
       body: JSON.stringify({ username: u, password: p }),
     }).then(async r => {
       if (r.status === 401) throw new Error("帳號或密碼錯誤");
+      if (r.status === 403) {
+        let detail = "";
+        try { detail = (await r.json())?.detail || ""; } catch (_) { /* ignore */ }
+        throw new Error(typeof detail === "string" && detail ? detail : "此帳號已停用");
+      }
       if (!r.ok) throw new Error(`登入失敗 (${r.status})`);
       return r.json();
     });
     document.getElementById("login-password").value = "";
     hideLoginModal();
-    setLoggedInUser(me.username);
+    setLoggedInUser(me.username, me.role);
     await bootAfterAuth();
   } catch (e) {
     showLoginModal(e.message);
@@ -4515,7 +4536,7 @@ async function handleRegister(ev) {
     const lp = document.getElementById("login-password");
     if (lp) lp.value = "";
     hideLoginModal();
-    setLoggedInUser(me.username);
+    setLoggedInUser(me.username, me.role);
     await bootAfterAuth();
   } catch (e) {
     show(e.message);
@@ -9453,8 +9474,9 @@ function renderSomaticJobPanel(data) {
   document.getElementById("somatic-job-progress-text").textContent = `${pct}%`;
   const cancel = document.getElementById("somatic-job-cancel-btn");
   const active = ["queued", "running", "cancelling"].includes(job.status);
-  cancel.hidden = !active;
-  cancel.classList.toggle("hidden", !active);
+  const mayCancel = active && canManageJob(job.requested_by);
+  cancel.hidden = !mayCancel;
+  cancel.classList.toggle("hidden", !mayCancel);
   cancel.disabled = !active;
   const log = document.getElementById("somatic-job-log");
   log.hidden = !somaticUi.logOpen;
@@ -9564,7 +9586,7 @@ async function somaticPoll(sid) {
     ${brokenRunIds.has(job.run_id) ? `<strong class="text-danger">結果檔遺失</strong>` : ""}
     <button type="button" class="btn btn-ghost somatic-run-detail" data-run="${escapeAttr(job.run_id)}">詳細／Log</button>
     ${job.status === "completed" && Number(job.counts?.new_candidates) > 0 ? `<button type="button" class="btn somatic-candidates-open" data-run="${escapeAttr(job.run_id)}">候選變異 ${Number(job.counts.new_candidates)}</button>` : ""}
-    ${["queued", "running", "cancelling"].includes(job.status) ? `<button type="button" class="btn btn-ghost somatic-cancel" data-run="${escapeAttr(job.run_id)}">取消</button>` : ""}
+    ${["queued", "running", "cancelling"].includes(job.status) && canManageJob(job.requested_by) ? `<button type="button" class="btn btn-ghost somatic-cancel" data-run="${escapeAttr(job.run_id)}">取消</button>` : ""}
     ${!["queued", "running", "cancelling"].includes(job.status) ? `<button type="button" class="btn btn-danger somatic-delete" data-run="${escapeAttr(job.run_id)}">刪除</button>` : ""}
     ${job.error ? `<span>${escapeHtml(job.error)}</span>` : ""}</div>`).join("");
   const panelJob = active || data.jobs[0];
@@ -9772,7 +9794,7 @@ async function loadReferenceVersions() {
     if (!resp.ok) throw new Error(`${resp.status} ${resp.statusText}`);
     const data = await resp.json();
     const updateCell = (r) => r.action === "hpo_update"
-      ? `<button type="button" id="btn-hpo-update" class="btn btn-ghost references-action" title="下載最新 HPO、重建表型查表與知識庫並啟用（需登入）">更新 HPO</button>`
+      ? `<button type="button" id="btn-hpo-update" class="btn btn-ghost references-action admin-only" title="下載最新 HPO、重建表型查表與知識庫並啟用（限管理者）">更新 HPO</button>`
       : escapeHtml(r.update || "");
     const items = data.items || [];
     const half = Math.ceil(items.length / 2);
@@ -12259,7 +12281,7 @@ async function bootAfterAuth() {
       mrn: state.data?.meta?.MRN || "",
       sourceSampleId: state.data?.sample_id || state.currentLIS || "",
     }),
-    onLogin: me => setLoggedInUser(me?.username || ""),
+    onLogin: me => setLoggedInUser(me?.username || "", me?.role || ""),
   });
 
   // Probe /auth/me; show login modal if no session, otherwise boot the
@@ -12269,7 +12291,7 @@ async function bootAfterAuth() {
     const me = await fetch(`${API_BASE}/auth/me`, { credentials: "same-origin" })
       .then(r => r.ok ? r.json() : null);
     if (!me) { setLoggedInUser(""); showLoginModal(); return; }
-    setLoggedInUser(me.username);
+    setLoggedInUser(me.username, me.role);
     await bootAfterAuth();
   } catch (e) {
     showLoginModal(`啟動失敗：${e.message}`);
@@ -14843,7 +14865,7 @@ function _dragenSetJob(state) {
     if (progressBar) progressBar.classList.toggle("failed", state.state === "failed");
     if (cancelBtn) {
       const running = state.state === "queued" || state.state === "running" || !!state.running;
-      cancelBtn.hidden = !running;
+      cancelBtn.hidden = !running || !canManageJob(state.requested_by);
       cancelBtn.disabled = !running || !!state.cancel_requested;
     }
     if (isNewJob && logEl) logEl.hidden = true;
@@ -15256,7 +15278,7 @@ function _drawPipelineListRows() {
       <th>狀態</th>
       <th>最近更新</th>
       <th>Log</th>
-      <th></th>
+      <th class="admin-only"></th>
     </tr>`;
   const body = rows.map(row => {
     const ready = row.has_acmg ? "完成" : (row.has_output ? "未完成" : "無輸出");
@@ -15276,7 +15298,7 @@ function _drawPipelineListRows() {
             data-sample-id="${escapeAttr(row.sample_id || "")}"
             title="下載這次三級分析保存的完整 .nextflow.log">下載 .nextflow.log</button>
         </div></td>
-        <td><button type="button" class="btn btn-danger pipeline-output-delete"
+        <td class="admin-only"><button type="button" class="btn btn-danger pipeline-output-delete"
           data-sample-id="${escapeAttr(row.sample_id || "")}"
           data-pipeline-sample-id="${escapeAttr(row.pipeline_sample_id || row.source_sample_id || row.sample_id || "")}">刪除</button></td>
       </tr>`;

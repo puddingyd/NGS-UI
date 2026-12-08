@@ -2,7 +2,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 
-from ..auth import current_user
+from ..auth import check_job_owner, current_user
 from .. import config
 from ..services import prs, prs_presentation
 
@@ -70,9 +70,11 @@ def start_score(sample_id: str, payload: dict, user=Depends(current_user)):
 
 
 @router.post('/jobs/{job_id}/cancel')
-def cancel_score(sample_id: str, job_id: str):
+def cancel_score(sample_id: str, job_id: str, user=Depends(current_user)):
     from ..services import prs_jobs
     checked(prs.case_metadata, sample_id)
+    job = checked(prs_jobs.read_job, job_id)
+    check_job_owner(user, job.get('requested_by'))
     return checked(prs_jobs.cancel, sample_id, job_id)
 
 

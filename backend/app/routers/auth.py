@@ -19,7 +19,12 @@ NAME_MAX = 50
 def _login_session(request: Request, user: dict) -> dict:
     request.session["user_id"] = user["id"]
     request.session["username"] = user["username"]
-    return {"username": user["username"], "name": user.get("display_name") or ""}
+    return _me(user)
+
+
+def _me(user: dict) -> dict:
+    return {"username": user["username"], "id": user["id"],
+            "name": user.get("display_name") or "", "role": user.get("role") or "user"}
 
 
 @router.post("/login")
@@ -29,6 +34,8 @@ def login(request: Request, payload: dict):
     user = users.verify_user(username, password)
     if not user:
         raise HTTPException(401, "incorrect username or password")
+    if user.get("disabled"):
+        raise HTTPException(403, "此帳號已停用，請聯絡管理者")
     return _login_session(request, user)
 
 
@@ -67,5 +74,4 @@ def logout(request: Request):
 
 @router.get("/me")
 def me(user: dict = Depends(current_user)):
-    return {"username": user["username"], "id": user["id"],
-            "name": user.get("display_name") or ""}
+    return _me(user)

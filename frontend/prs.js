@@ -203,7 +203,7 @@ function renderPipeline(pipeline={}) {
   byId('prs-pipeline-message').textContent=[currentJob ? `${labels[currentJob.status]||currentJob.status}：${currentJob.step}` : '尚無平台分析紀錄',currentJob?.error,currentJob?.warning,pipeline.setup_issue].filter(Boolean).join('；');
   byId('prs-run').disabled=!pipeline.can_start;byId('prs-run').textContent=currentJob?'重新分析／重試':'開始 PRS 分析';
   byId('prs-new-run').hidden=!pipeline.can_start || !['failed','cancelled','done_with_warnings'].includes(currentJob?.status);
-  byId('prs-cancel').hidden=!active(currentJob);byId('prs-cancel').disabled=false;
+  byId('prs-cancel').hidden=!active(currentJob)||!(window.NgsUser?.canManageJob(currentJob?.requested_by)??true);byId('prs-cancel').disabled=false;
   const choices=pipeline.candidates||[], select=byId('prs-source'), previous=select.value;
   select.replaceChildren();
   if(choices.length>1)select.append(new Option('請確認原始 gVCF',''));

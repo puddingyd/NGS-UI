@@ -249,6 +249,7 @@ def client(db, tmp_path, monkeypatch):
     monkeypatch.setattr(users, "DATA_ROOT", tmp_path)
     monkeypatch.setattr(omim_capture, "OMIM_CAPTURE_DIR", tmp_path / "captures")
     user = users.create_user("reviewer", "secret-pass")
+    user = users.update_user(user["id"], role="admin")  # adopt / tokens need admin (v10.117)
     app = FastAPI()
     app.include_router(router_mod.router)
     app.dependency_overrides[auth.current_user] = lambda: user

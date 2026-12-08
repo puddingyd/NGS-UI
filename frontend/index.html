@@ -30,7 +30,7 @@
       <a id="btn-omim-capture" class="btn btn-ghost" href="/omim/" target="_blank" rel="noopener" hidden title="OMIM：查詢基因、待補清單、擷取與更新清單">OMIM</a>
       <button id="btn-upload-list" class="btn btn-ghost" type="button" hidden title="上傳未完成報告清單 xlsx（建立 LIS_ID ↔ MRN ↔ 姓名 對應）">上傳個案清單</button>
       <input id="upload-list-file" type="file" accept=".xlsx,.xlsm" multiple hidden />
-      <button id="btn-host-settings" class="btn btn-ghost" type="button" hidden title="各主機的平台 reference 與 Nextflow 工作目錄（儲存後立即生效）">設定</button>
+      <button id="btn-host-settings" class="btn btn-ghost" type="button" hidden title="各主機路徑與帳號管理（限管理者）">設定</button>
     </div>
   </header>
 
@@ -206,7 +206,7 @@
           </div>
           <div><span class="label">日期</span><span id="m-generated"></span></div>
           <div>
-            <span class="label category-label-tools"><span>分類</span><button type="button" class="category-manage-btn" data-manage-categories title="管理分類" aria-label="管理分類">⚙</button></span>
+            <span class="label category-label-tools"><span>分類</span><button type="button" class="category-manage-btn admin-only" data-manage-categories title="管理分類" aria-label="管理分類">⚙</button></span>
             <select id="m-category" class="meta-select" aria-label="分類"></select>
           </div>
           <div>
@@ -664,7 +664,7 @@
           </select>
         </label>
         <label>
-          <span class="category-label-tools"><span>Category</span><button type="button" class="category-manage-btn" data-manage-categories title="管理分類" aria-label="管理分類">⚙</button></span>
+          <span class="category-label-tools"><span>Category</span><button type="button" class="category-manage-btn admin-only" data-manage-categories title="管理分類" aria-label="管理分類">⚙</button></span>
           <select name="category" id="new-case-category">
             <option value="" selected>—</option>
           </select>
@@ -964,7 +964,7 @@
       <div class="dragen-form secondary-form">
         <div class="dragen-form-row dragen-vcf-row">
           <span id="secondary-index-meta" class="muted dragen-index-meta"></span>
-          <button id="secondary-show-clean-command" class="btn btn-ghost dragen-toolbar-btn" type="button"
+          <button id="secondary-show-clean-command" class="btn btn-ghost dragen-toolbar-btn admin-only" type="button"
                   title="產生需貼到 DGX2 執行的 Nextflow work 清理指令">顯示 DGX2 清理指令</button>
           <button id="secondary-refresh-btn" class="btn btn-ghost dragen-toolbar-btn" type="button" title="重新掃描 FASTQ root 目錄">↻ 更新索引</button>
         </div>
@@ -1101,7 +1101,7 @@
             <input id="dragen-prs" type="checkbox" />
             <span>PRS</span>
           </label>
-          <button id="dragen-litvar2-update-btn" class="btn btn-ghost dragen-toolbar-btn" type="button" title="下載官方 LitVar2 bulk JSON 並重建本地 SQLite">更新 LitVar2</button>
+          <button id="dragen-litvar2-update-btn" class="btn btn-ghost dragen-toolbar-btn admin-only" type="button" title="下載官方 LitVar2 bulk JSON 並重建本地 SQLite">更新 LitVar2</button>
           <button id="dragen-refresh-btn" class="btn btn-ghost dragen-toolbar-btn" type="button" title="重新掃描所有 root 目錄">↻ 更新索引</button>
           <button id="btn-pipeline-list" class="btn btn-ghost dragen-toolbar-btn" type="button">三級分析清單</button>
         </div>
@@ -1185,9 +1185,9 @@
     <div class="modal-card modal-card-wide">
       <h2>三級分析清單</h2>
       <div class="pipeline-list-toolbar">
-        <p class="muted">刪除會一併移除 pipeline output、NGS-UI 個案資料與 job log。</p>
+        <p class="muted admin-only">刪除會一併移除 pipeline output、NGS-UI 個案資料與 job log。</p>
         <div class="pipeline-list-controls">
-          <button id="pipeline-clean-nf-work" class="btn btn-danger" type="button">清理 Nextflow 暫存</button>
+          <button id="pipeline-clean-nf-work" class="btn btn-danger admin-only" type="button">清理 Nextflow 暫存</button>
           <input id="pipeline-list-search" type="search" placeholder="搜尋 sample ID" autocomplete="off" />
         </div>
       </div>

@@ -975,6 +975,7 @@ def start_job(
     with_prs: bool = False,
     mito_vcf: str = "",
     samples: list[dict] | None = None,
+    requested_by: str = "",
 ) -> str:
     """Spawn a detached worker that runs the chosen pipeline chain.
 
@@ -1104,6 +1105,7 @@ def start_job(
             "nextflow_step_history": [],
             "paths":          default_paths.snapshot_of(job_env),
             "host":           job_host.current(),
+            "requested_by":   requested_by,
         })
 
         log_fh = _log_path(job_id).open("w", buffering=1)

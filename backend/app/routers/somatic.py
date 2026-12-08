@@ -1,7 +1,7 @@
 """Authenticated, sample-scoped targeted somatic analysis endpoints."""
 from fastapi import APIRouter, Depends, HTTPException
 
-from ..auth import current_user
+from ..auth import check_job_owner, current_user
 from ..services import somatic, sample_layout
 
 router = APIRouter(prefix="/api/samples/{sample_id}/somatic", tags=["somatic"],
@@ -77,11 +77,12 @@ def detail(sample_id: str, run_id: str):
 
 
 @router.post("/jobs/{run_id}/cancel")
-def cancel(sample_id: str, run_id: str):
+def cancel(sample_id: str, run_id: str, user=Depends(current_user)):
     with somatic.submission_lock():
         job = owned_job(sample_id, run_id)
         if job.get("status") not in somatic.ACTIVE:
             raise HTTPException(409, "此工作已結束")
+        check_job_owner(user, job.get("requested_by"))
         (somatic.job_dir(run_id) / "cancel").touch()
     return {"cancel_requested": True}
 

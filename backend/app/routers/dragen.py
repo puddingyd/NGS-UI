@@ -23,8 +23,8 @@ from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException
 from fastapi.responses import FileResponse, Response
 
 from .. import config
-from ..auth import current_user
-from ..services import dragen_jobs, litvar2_jobs, file_index, job_host
+from ..auth import check_job_owner, current_user, require_admin
+from ..services import admin_audit, dragen_jobs, litvar2_jobs, file_index, job_host
 
 router = APIRouter(
     prefix="/api/dragen",
@@ -96,7 +96,7 @@ def get_litvar2_status():
 
 
 @router.post("/litvar2/update")
-def post_litvar2_update():
+def post_litvar2_update(user: dict = Depends(require_admin)):
     """Start an atomic local bulk download/index rebuild in the background."""
     if config.HOST_OFFLINE:
         raise HTTPException(409, job_host.offline_message("更新 LitVar2"))
@@ -107,7 +107,7 @@ def post_litvar2_update():
 
 
 @router.post("/jobs")
-def post_dragen_job(payload: dict = Body(...)):
+def post_dragen_job(payload: dict = Body(...), user: dict = Depends(current_user)):
     """Spawn a pipeline worker.
 
     Body:
@@ -151,6 +151,7 @@ def post_dragen_job(payload: dict = Body(...)):
             with_prs=bool(payload.get("with_prs", False)),
             mito_vcf=mito_vcf,
             samples=samples,
+            requested_by=str(user.get("username") or ""),
         )
     except FileNotFoundError as e:
         raise HTTPException(404, str(e))
@@ -198,7 +199,7 @@ def download_postprocessing_log(job_id: str):
 
 
 @router.post("/jobs/{job_id}/cancel")
-def cancel_dragen_job(job_id: str):
+def cancel_dragen_job(job_id: str, user: dict = Depends(current_user)):
     state = dragen_jobs.load_state(job_id)
     if state is None:
         raise HTTPException(404, f"job not found: {job_id}")
@@ -206,7 +207,8 @@ def cancel_dragen_job(job_id: str):
         state = dict(state)
         state["running"] = False
         return state
-    cancelled = dragen_jobs.cancel_job(job_id)
+    check_job_owner(user, state.get("requested_by"))
+    cancelled = dragen_jobs.cancel_job(job_id, user=str(user.get("username") or ""))
     if not cancelled:
         raise HTTPException(409, f"job is not running: {job_id}")
     state = dragen_jobs.load_state(job_id) or {}
@@ -219,7 +221,7 @@ def cancel_dragen_job(job_id: str):
 
 
 @router.post("/nf-work/cleanup")
-async def cleanup_nf_work():
+async def cleanup_nf_work(user: dict = Depends(require_admin)):
     try:
         return await asyncio.to_thread(dragen_jobs.cleanup_nf_work)
     except ValueError as e:
@@ -261,9 +263,11 @@ def download_pipeline_nextflow_log(sample_id: str):
 
 
 @router.delete("/outputs/{sample_id}")
-def delete_pipeline_output(sample_id: str):
+def delete_pipeline_output(sample_id: str, user: dict = Depends(require_admin)):
     try:
-        return dragen_jobs.delete_pipeline_output(sample_id)
+        result = dragen_jobs.delete_pipeline_output(sample_id)
+        admin_audit.record("tertiary_output_delete", user, sample=sample_id)
+        return result
     except ValueError as e:
         raise HTTPException(400, str(e))
     except FileNotFoundError as e:

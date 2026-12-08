@@ -6,7 +6,8 @@ from urllib.parse import quote
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 
-from ..auth import current_user
+from ..auth import current_user, require_admin
+from ..services import admin_audit
 from ..services import (
     category_store,
     analyses_store,
@@ -144,12 +145,17 @@ def get_unregistered_sample(sample_id: str, mrn: str = Query("")):
 
 
 @router.delete("/samples/{sample_id}")
-def delete_sample(sample_id: str, delete_pipeline_output: bool = False):
-    """Unregister one sample, or optionally delete its pipeline output."""
+def delete_sample(sample_id: str, delete_pipeline_output: bool = False,
+                  user: dict = Depends(require_admin)):
+    """Unregister one sample, or optionally delete its pipeline output.
+    Administrators only (v10.117)."""
     try:
-        return patient_store.delete(
+        result = patient_store.delete(
             sample_id, delete_pipeline_output=delete_pipeline_output,
         )
+        admin_audit.record("case_delete", user, sample=sample_id,
+                           pipeline_output=bool(delete_pipeline_output))
+        return result
     except ValueError as e:
         raise HTTPException(400, str(e))
     except FileNotFoundError as e:
@@ -726,7 +732,7 @@ def get_options():
 
 
 @router.put("/options/categories")
-def put_categories(payload: dict, user: dict = Depends(current_user)):
+def put_categories(payload: dict, user: dict = Depends(require_admin)):
     try:
         return category_store.save(payload, user=user)
     except (OSError, ValueError) as exc:

@@ -216,7 +216,7 @@ def active_ids():
 
 def public_job(job):
     if not job: return None
-    keys = ('job_id', 'status', 'step', 'created', 'updated', 'error', 'warning', 'parent_job_id')
+    keys = ('job_id', 'status', 'step', 'created', 'updated', 'error', 'warning', 'parent_job_id', 'requested_by')
     return {k: job.get(k) for k in keys}
 
 

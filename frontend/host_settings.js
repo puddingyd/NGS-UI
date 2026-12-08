@@ -3,6 +3,8 @@
 // at once on every host (no service restart); a running job keeps the paths it
 // started with.  Plain DOM; every server value goes through textContent.
 
+import { renderAccounts } from "./account_admin.js";
+
 const API = "/api/host/settings";
 let view = null;      // last GET/PUT result
 let rows = [];        // editable copy of view.hosts
@@ -29,14 +31,30 @@ function buildModal() {
                       "aria-modal": "true", "aria-labelledby": "host-settings-title" });
   modal.append(el("div", { class: "modal-card host-settings-card" },
     el("div", { class: "host-settings-head" },
-      el("h2", { id: "host-settings-title", text: "設定：各主機路徑" }),
+      el("h2", { id: "host-settings-title", text: "設定" }),
       el("button", { type: "button", class: "btn btn-ghost", text: "關閉", onclick: close })),
-    el("div", { id: "host-settings-body" })));
+    el("div", { class: "host-settings-tabs", role: "tablist" },
+      el("button", { type: "button", class: "host-settings-tab active", role: "tab", "data-tab": "hosts",
+                     text: "各主機路徑", onclick: () => showTab("hosts") }),
+      el("button", { type: "button", class: "host-settings-tab", role: "tab", "data-tab": "accounts",
+                     text: "帳號管理", onclick: () => showTab("accounts") })),
+    el("div", { id: "host-settings-body", "data-panel": "hosts" }),
+    el("div", { id: "account-admin-body", "data-panel": "accounts", hidden: true })));
   modal.addEventListener("click", (ev) => { if (ev.target === modal) close(); });
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && modal && !modal.classList.contains("hidden")) close();
   });
   document.body.append(modal);
+}
+
+function showTab(name) {
+  modal.querySelectorAll(".host-settings-tab").forEach((b) => {
+    const on = b.dataset.tab === name;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  modal.querySelectorAll("[data-panel]").forEach((p) => { p.hidden = p.dataset.panel !== name; });
+  if (name === "accounts") renderAccounts(document.getElementById("account-admin-body"));
 }
 
 function close() {
@@ -62,6 +80,7 @@ async function request(method, url, body) {
 export async function openHostSettings() {
   if (!modal) buildModal();
   modal.classList.remove("hidden");
+  showTab("hosts");
   const body = document.getElementById("host-settings-body");
   body.replaceChildren(el("p", { class: "muted", text: "載入中…" }));
   try {

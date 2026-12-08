@@ -415,6 +415,10 @@
     if (!summary.db_enabled) {
       return `<p class="muted">平台尚未啟用 OMIM 資料庫，暫時只保存擷取內容，無法採用。</p>`;
     }
+    // Older platforms do not send can_adopt; keep the buttons there.
+    if (summary.can_adopt === false) {
+      return `<p class="muted">已送到平台。採用到平台限管理者，請管理者在平台 OMIM 頁「待採用」處理。</p>`;
+    }
     const preview = summary.adopt_preview || {};
     const isGene = summary.entry_type === "gene";
     const lines = (preview.genes || []).map(g => {

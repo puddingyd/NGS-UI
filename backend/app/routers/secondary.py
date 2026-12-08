@@ -7,7 +7,7 @@ import time
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException
 
-from ..auth import current_user
+from ..auth import current_user, require_admin
 from ..services import secondary_analysis, file_index
 
 log = logging.getLogger(__name__)
@@ -73,7 +73,7 @@ async def post_refresh_index():
 
 
 @router.get("/nf-work/cleanup-command")
-def get_cleanup_nf_work_command():
+def get_cleanup_nf_work_command(user: dict = Depends(require_admin)):
     try:
         return secondary_analysis.cleanup_nf_work_command()
     except ValueError as e:
