@@ -18,7 +18,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import clinvar_rescue, gpn_msa, gpn_star, storage
+from . import flank_rescue, gpn_msa, gpn_star, storage
 from .snv_overlay import OverlayReader, overlay_signature, row_key
 from .snv_rows import is_reportable_raw_row
 
@@ -295,7 +295,7 @@ def _base_review_source(raw_tsv, test_type, overlay_path, rescue_tsv=None):
         "candidate_bed": _bed_signature(_candidate_bed_path()),
         "overlay": overlay_signature(raw_tsv, overlay_path),
     }
-    # Research-only ClinVar rescue rows (in-house WES). Only present when the
+    # Research-only flank rescue rows (in-house WES). Only present when the
     # file exists, so existing review manifests stay valid.
     if rescue_tsv is not None:
         try:
@@ -307,10 +307,14 @@ def _base_review_source(raw_tsv, test_type, overlay_path, rescue_tsv=None):
     return source
 
 
-RESCUE_KEY = "clinvar_rescue"
+RESCUE_KEY = "flank_rescue"
+LEGACY_RESCUE_KEY = "clinvar_rescue"   # v10.110-v10.117 manifests
 
 
 def _base_changes(current, source):
+    if LEGACY_RESCUE_KEY in current and RESCUE_KEY not in current:
+        current = {**current, RESCUE_KEY: current[LEGACY_RESCUE_KEY]}
+        del current[LEGACY_RESCUE_KEY]
     # File locations are ignored (size/mtime still count): see storage.without_paths.
     changed = [key for key, value in source.items() if (
         _filter_test_type(current.get(key)) != _filter_test_type(value)
@@ -323,7 +327,7 @@ def _base_changes(current, source):
 
 
 def _rescue_tsv_for(review_tsv, rescue_tsv=None):
-    return Path(rescue_tsv) if rescue_tsv is not None else clinvar_rescue.review_rescue_path(review_tsv)
+    return Path(rescue_tsv) if rescue_tsv is not None else flank_rescue.review_rescue_path(review_tsv)
 
 
 def _paths(raw_tsv, options):
@@ -485,8 +489,8 @@ def ensure_review_tsv(
 ) -> Path:
     """Return a compact review TSV with MSA and opt-in Research-only Star.
 
-    Annotated Research-only ClinVar rescue rows (``rescue_tsv``, default the
-    ``{SID}.clinvar_rescue.annotated.tsv`` beside the review TSV) are appended
+    Annotated Research-only flank rescue rows (``rescue_tsv``, default the
+    ``{SID}.flank_rescue.annotated.tsv`` beside the review TSV) are appended
     under the same retention rule; raw rows win over a rescue row of the
     same variant.
 
@@ -585,7 +589,7 @@ def ensure_review_tsv(
         for field in overlay.fields:
             if field not in fieldnames:
                 fieldnames.append(field)
-        rescue_rows = (clinvar_rescue.read_rows(rescue_path)
+        rescue_rows = (flank_rescue.read_rows(rescue_path)
                        if RESCUE_KEY in base_source else [])
         for row in rescue_rows[:1]:
             for field in row:
@@ -602,7 +606,7 @@ def ensure_review_tsv(
             for row in reader:
                 scanned += 1
                 if rescue_rows:
-                    raw_keys.add(clinvar_rescue.row_id(row))
+                    raw_keys.add(flank_rescue.row_id(row))
                 clinically_changed = row_key(row) in clinvar_change_keys
                 keep = is_review_retained(
                     row,
@@ -620,7 +624,7 @@ def ensure_review_tsv(
                 writer.writerows(overlay.apply_many(batch))
             for row in rescue_rows:
                 # Already annotated in post-processing; same retention rule.
-                if clinvar_rescue.row_id(row) in raw_keys or not is_review_retained(
+                if flank_rescue.row_id(row) in raw_keys or not is_review_retained(
                         row, test_type=test_type_key, bed=candidate_bed):
                     continue
                 writer.writerow(row)

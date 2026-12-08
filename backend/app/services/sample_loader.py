@@ -51,7 +51,7 @@ from . import (
     analyses_store,
     clinvar_latest_store,
     clinvar_names,
-    clinvar_rescue,
+    flank_rescue,
     cnv_disease_selection,
     disease_picks,
     gene_disease_store,
@@ -1239,7 +1239,7 @@ def _enrich_snv_variants(
             v["Inheritance"] = "AR"
     litvar2_on_demand.apply_cached(variants, sample_id)
     roh.annotate_variants(variants, sample_id)
-    clinvar_rescue.mark_variants(variants, sample_id)
+    flank_rescue.mark_variants(variants, sample_id)
     clinvar_names.fill_missing_hgvs(variants)
     _attach_engine_acmg(variants, sample_id)
     return pheno_by_gene
@@ -1696,14 +1696,14 @@ def _scan_raw_snv_rows_by_genes(raw_tsv: Path, genes: set[str]) -> list[dict[str
 
 
 def _rescue_rows_by_ids(sample_id: str, wanted: set[str]) -> list[dict[str, str]]:
-    """Research-only ClinVar rescue rows (already annotated) for these ids."""
-    return [row for row in clinvar_rescue.sample_rows(sample_id)
-            if is_reportable_raw_row(row) and clinvar_rescue.row_id(row) in wanted]
+    """Research-only flank rescue rows (already annotated) for these ids."""
+    return [row for row in flank_rescue.sample_rows(sample_id)
+            if is_reportable_raw_row(row) and flank_rescue.row_id(row) in wanted]
 
 
 def _rescue_rows_by_genes(sample_id: str, genes: set[str]) -> list[dict[str, str]]:
     out = []
-    for row in clinvar_rescue.sample_rows(sample_id):
+    for row in flank_rescue.sample_rows(sample_id):
         if not is_reportable_raw_row(row):
             continue
         gene, _hgnc_id = panel_deadzone.canonical_gene_symbol(row.get("GENE") or "", row.get("HGNC_ID") or "")

@@ -5883,8 +5883,8 @@ function renderVariantBadges(v, id) {
               :                          "badge-callers";
     chips.push(`<span class="badge ${cls}" title="Variant callers">${escapeHtml(v.callers)}</span>`);
   }
-  if (v.clinvar_rescue) {
-    chips.push(`<span class="badge badge-clinvar-rescue" title="Research-only：二級只在 capture BED 內呼叫，這個 ClinVar P/LP 位點在 target 外（100 bp 內），由三級以 HaplotypeCaller＋DeepVariant 在該位置補判。target 邊緣深度較低，請以 IGV 確認">target 外 ClinVar 補判</span>`);
+  if (v.flank_rescue) {
+    chips.push(`<span class="badge badge-flank-rescue" title="flank rescue（Research-only）：二級只在 capture BED 內呼叫變異；這個 ClinVar P/LP 位點在 target 外 100 bp 內，由三級以 HaplotypeCaller＋DeepVariant 在此位置重新呼叫。只在 ClinVar P/LP 位點呼叫，target 旁的其他變異不會列出。target 邊緣深度較低，請以 IGV 確認">flank rescue</span>`);
   }
   if (v.haploid_het) {
     const callers = String(v.haploid_het_callers || "").replace(/,/g, "+");

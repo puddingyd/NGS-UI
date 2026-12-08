@@ -1,9 +1,11 @@
-"""Research-only ClinVar rescue for in-house WES (target-edge P/LP sites).
+"""Research-only flank rescue for in-house WES (P/LP sites beside the target).
 
 The in-house secondary pipeline calls variants only inside the capture BED
-(Illumina Exome v1.2, no padding), so ClinVar pathogenic / likely pathogenic
-variants a few bases outside a target -- 5'UTR, splice and near-intron sites
--- are never called (example: TH c.-70G>A, 19 bp past the target end).
+(Illumina Exome v1.2, no padding), so variants a few bases outside a target
+-- 5'UTR, splice and near-intron sites -- are never called (example: TH
+c.-70G>A, 19 bp past the target end).  Flank rescue calls the bases beside
+the target again, restricted to known ClinVar pathogenic / likely pathogenic
+alleles (ClinVar is the condition, not what is rescued).
 
 For an in-house WES case started with Research-only, the tertiary worker:
 
@@ -21,8 +23,12 @@ For an in-house WES case started with Research-only, the tertiary worker:
 The result is a small ``{pseudo}.ensemble.fixed.vcf.gz`` in a job-private
 shadow input directory; a separate best-effort tertiary Nextflow run annotates
 it and its 03 TSV is published to 08_postprocessing as
-``{LIS}.clinvar_rescue.acmg.tsv``.  Nothing in the secondary output or the
+``{LIS}.flank_rescue.acmg.tsv``.  Nothing in the secondary output or the
 case's 00-07 directories is written.
+
+Named "ClinVar rescue" (``clinvar_rescue``) in v10.110-v10.117: results with
+the old file names are still read, the old ``NGS_UI_CLINVAR_RESCUE_*``
+environment variables still apply, and a re-run removes the old files.
 """
 from __future__ import annotations
 
@@ -48,9 +54,11 @@ WINDOW = 100         # calling window on each side of a site
 BQSR_PADDING = 200   # extra reads kept around each window for the assembly
 SITES_SCHEMA = 1
 DV_VERSION = "1.6.1"   # Google DeepVariant matching Parabricks 4.4.0 (secondary)
-PSEUDO_SUFFIX = "-clinvar-rescue"
-RESULT_NAMES = ("clinvar_rescue.acmg.tsv", "clinvar_rescue.annotated.tsv", "clinvar_rescue.json")
-MANAGED_NAMES = set(RESULT_NAMES)
+PSEUDO_SUFFIX = "-flank-rescue"
+RESULT_NAMES = ("flank_rescue.acmg.tsv", "flank_rescue.annotated.tsv", "flank_rescue.json")
+# v10.110-v10.117 names: still read, removed when the case is re-run.
+LEGACY_RESULT_NAMES = ("clinvar_rescue.acmg.tsv", "clinvar_rescue.annotated.tsv", "clinvar_rescue.json")
+MANAGED_NAMES = set(RESULT_NAMES) | set(LEGACY_RESULT_NAMES)
 
 _PLP_RE = re.compile(r"(^|[|,_/])(pathogenic|likely_pathogenic)", re.I)
 _BASES = re.compile(r"^[ACGTN]+$")
@@ -59,8 +67,17 @@ Runner = Callable[[list[str]], None]
 
 
 # --------------------------------------------------------------------- paths
+def _env(name: str) -> str:
+    """NGS_UI_FLANK_RESCUE_<name>, else the pre-v10.118 NGS_UI_CLINVAR_RESCUE_<name>."""
+    for prefix in ("NGS_UI_FLANK_RESCUE_", "NGS_UI_CLINVAR_RESCUE_"):
+        value = (os.environ.get(prefix + name) or "").strip()
+        if value:
+            return value
+    return ""
+
+
 def _first_existing(env: str, candidates: Iterable[str]) -> Path:
-    value = (os.environ.get(env) or "").strip()
+    value = _env(env)
     if value:
         return Path(value)
     candidates = list(candidates)
@@ -79,28 +96,28 @@ PIPELINE_CODE_DIRS = ("/datalake_Intermediate/pipeline/pipeline_code",
 
 
 def target_bed() -> Path:
-    return _first_existing("NGS_UI_CLINVAR_RESCUE_TARGET_BED",
+    return _first_existing("TARGET_BED",
                            (f"{d}/Illumina_Exome_TargetedRegions_v1.2.hg38.bed" for d in REFERENCE_DIRS))
 
 
 def fasta() -> Path:
-    return _first_existing("NGS_UI_CLINVAR_RESCUE_FASTA",
+    return _first_existing("FASTA",
                            (f"{d}/Homo_sapiens_assembly38.fasta" for d in REFERENCE_DIRS))
 
 
 def ploidy_file() -> Path:
-    return _first_existing("NGS_UI_CLINVAR_RESCUE_PLOIDY",
+    return _first_existing("PLOIDY",
                            (f"{d}/sex_ploidy_GRCh38.txt" for d in REFERENCE_DIRS))
 
 
 def haploid_awk() -> Path:
-    return _first_existing("NGS_UI_CLINVAR_RESCUE_HAPLOID_AWK",
+    return _first_existing("HAPLOID_AWK",
                            (f"{d}/scripts/haploid_het.awk" for d in PIPELINE_CODE_DIRS))
 
 
 def sites_dir() -> Path:
-    value = (os.environ.get("NGS_UI_CLINVAR_RESCUE_DIR") or "").strip()
-    return Path(value) if value else default_paths.biotools_dir() / "clinvar_rescue"
+    value = _env("DIR")
+    return Path(value) if value else default_paths.biotools_dir() / "flank_rescue"
 
 
 def clinvar_vcf() -> Path:
@@ -131,7 +148,7 @@ def bcftools_image() -> Path:
 
 def threads() -> int:
     try:
-        value = int(os.environ.get("NGS_UI_CLINVAR_RESCUE_THREADS") or 0)
+        value = int(_env("THREADS") or 0)
     except ValueError:
         value = 0
     return value if value > 0 else max(1, min(8, os.cpu_count() or 1))
@@ -326,7 +343,7 @@ def ensure_sites(directory: Path | None = None, *, clinvar: Path | None = None,
             return read_manifest(directory)
         started = time.monotonic()
         manifest = build_sites(clinvar=clinvar, bed=bed, out_dir=directory)
-        log(f"[clinvar-rescue] site list rebuilt: {manifest['counts']['kept']} sites "
+        log(f"[flank-rescue] site list rebuilt: {manifest['counts']['kept']} sites "
             f"(ClinVar {manifest['clinvar_release']}) in {time.monotonic() - started:.0f}s")
         return manifest
 
@@ -546,7 +563,7 @@ def call_sample(
                   "bcftools": str(bcftools_image()), "deepvariant_version": DV_VERSION},
     }
     shutil.rmtree(work, ignore_errors=True)
-    log(f"[clinvar-rescue] {source_sample_id}: {len(kept)} ClinVar P/LP site(s) called "
+    log(f"[flank-rescue] {source_sample_id}: {len(kept)} ClinVar P/LP site(s) called "
         f"from {len(sites)} ({summary['seconds']['total']}s; HC {round(hc_seconds)}s, DV {round(dv_seconds)}s)")
     return summary
 
@@ -556,7 +573,13 @@ _ROWS_CACHE: dict[str, tuple[tuple, list[dict]]] = {}
 
 
 def annotated_path(post_dir: Path, sample_id: str) -> Path:
-    return Path(post_dir) / f"{sample_id}.clinvar_rescue.annotated.tsv"
+    """``{SID}.flank_rescue.annotated.tsv``; a case last run in v10.110-v10.117
+    only has ``{SID}.clinvar_rescue.annotated.tsv``, which is used instead."""
+    path = Path(post_dir) / f"{sample_id}.flank_rescue.annotated.tsv"
+    legacy = Path(post_dir) / f"{sample_id}.clinvar_rescue.annotated.tsv"
+    if not path.exists() and legacy.exists():
+        return legacy
+    return path
 
 
 def review_rescue_path(review_tsv: Path) -> Path | None:
@@ -606,4 +629,4 @@ def mark_variants(variants: dict, sample_id: str) -> None:
     if not ids:
         return
     for vid in ids & set(variants):
-        variants[vid]["clinvar_rescue"] = True
+        variants[vid]["flank_rescue"] = True

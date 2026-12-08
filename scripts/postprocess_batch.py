@@ -32,8 +32,8 @@ Batch use (the tertiary worker)::
 
 with ``batch.json`` = ``{"samples": [{"sample", "work_tsv", "raw_tsv",
 "post_dir", "seq_type"}, ...]}``.  An entry with ``"rescue_of": SID`` holds the
-Research-only ClinVar rescue rows of that case: annotated in the same steps,
-saved as ``{SID}.clinvar_rescue.annotated.tsv`` and merged into the case's
+Research-only flank rescue rows of that case: annotated in the same steps,
+saved as ``{SID}.flank_rescue.annotated.tsv`` and merged into the case's
 review TSV (it gets no overlay, review or index of its own).
 
 Markers on stdout drive the worker's progress/log summary:
@@ -451,20 +451,20 @@ def run_tails(args: argparse.Namespace, samples: list[dict], prefetch: Path | No
 
 
 def save_rescue_annotations(samples: list[dict]) -> None:
-    """Publish annotated ClinVar-rescue rows beside their case (08) and drop
+    """Publish annotated flank-rescue rows beside their case (08) and drop
     the per-entry side files the annotators wrote under the entry name."""
     import shutil
     for s in samples:
         parent = s.get("rescue_of")
         if not parent:
             continue
-        target = s["post"] / f"{parent}.clinvar_rescue.annotated.tsv"
+        target = s["post"] / f"{parent}.flank_rescue.annotated.tsv"
         tmp = target.with_name("." + target.name + ".tmp")
         shutil.copyfile(s["work"], tmp)
         os.replace(tmp, target)
         for name in ("clinvar_comparison.json", "litvar2_annotation.json"):
             (s["post"] / f"{s['sample']}.{name}").unlink(missing_ok=True)
-        emit(f"[clinvar-rescue] {parent}: annotated rescue rows → {target}")
+        emit(f"[flank-rescue] {parent}: annotated rescue rows → {target}")
 
 
 def main(argv=None) -> int:

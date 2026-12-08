@@ -133,17 +133,17 @@ def main() -> int:
 
 
 def _rebuild_rescue_sites(vcf: Path) -> None:
-    """Research-only ClinVar rescue site list follows the weekly ClinVar.
+    """Research-only flank rescue site list follows the weekly ClinVar.
     Best-effort: the tertiary worker rebuilds it anyway when it is stale."""
     try:
-        from app.services import clinvar_rescue
-        bed = clinvar_rescue.target_bed()
+        from app.services import flank_rescue
+        bed = flank_rescue.target_bed()
         if not bed.is_file():
-            print(f"ClinVar rescue site list skipped (target BED not found: {bed})")
+            print(f"flank rescue site list skipped (target BED not found: {bed})")
             return
-        clinvar_rescue.ensure_sites(clinvar=vcf, bed=bed)
+        flank_rescue.ensure_sites(clinvar=vcf, bed=bed)
     except Exception as exc:  # noqa: BLE001
-        print(f"WARNING: ClinVar rescue site list not rebuilt: {exc}", file=sys.stderr)
+        print(f"WARNING: flank rescue site list not rebuilt: {exc}", file=sys.stderr)
 
 
 def _rebuild_clinvar_names() -> None:

@@ -1,4 +1,4 @@
-"""Research-only ClinVar rescue of target-edge P/LP sites (in-house WES)."""
+"""Research-only flank rescue of target-edge P/LP sites (in-house WES)."""
 from __future__ import annotations
 
 import csv
@@ -13,7 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 
-from app.services import clinvar_rescue, snv_review  # noqa: E402
+from app.services import flank_rescue, snv_review  # noqa: E402
 
 CLINVAR = """##fileformat=VCFv4.1
 ##fileDate=2026-12-01
@@ -42,11 +42,11 @@ def _inputs(tmp_path):
 def test_site_list_keeps_plp_just_outside_target(tmp_path):
     clinvar, bed = _inputs(tmp_path)
     out = tmp_path / "sites"
-    manifest = clinvar_rescue.build_sites(clinvar=clinvar, bed=bed, out_dir=out)
+    manifest = flank_rescue.build_sites(clinvar=clinvar, bed=bed, out_dir=out)
     assert manifest["clinvar_release"] == "2026-12-01"
     # 2171700 in target; 2172000 is 163 bp out; benign / conflicting / MT / <DEL> dropped
     assert manifest["counts"] == {"plp": 4, "in_target": 1, "outside_pad": 1, "kept": 2}
-    sites = clinvar_rescue.load_sites(out)
+    sites = flank_rescue.load_sites(out)
     assert set(sites) == {("chr11", 2171856, "C", "T"), ("chr11", 2199950, "G", "GA")}
     assert sites[("chr11", 2171856, "C", "T")]["DISTANCE"] == "19"   # TH c.-70G>A
     assert sites[("chr11", 2171856, "C", "T")]["GENE"] == "TH"
@@ -57,14 +57,14 @@ def test_site_list_keeps_plp_just_outside_target(tmp_path):
 def test_ensure_sites_rebuilds_only_when_clinvar_changes(tmp_path):
     clinvar, bed = _inputs(tmp_path)
     out = tmp_path / "sites"
-    clinvar_rescue.ensure_sites(out, clinvar=clinvar, bed=bed, log=lambda _m: None)
+    flank_rescue.ensure_sites(out, clinvar=clinvar, bed=bed, log=lambda _m: None)
     built = (out / "manifest.json").read_text()
-    clinvar_rescue.ensure_sites(out, clinvar=clinvar, bed=bed, log=lambda _m: None)
+    flank_rescue.ensure_sites(out, clinvar=clinvar, bed=bed, log=lambda _m: None)
     assert (out / "manifest.json").read_text() == built
     with gzip.open(clinvar, "wt") as handle:
         handle.write(CLINVAR.replace("2026-12-01", "2026-12-08"))
-    assert not clinvar_rescue.sites_current(out, clinvar=clinvar, bed=bed)
-    assert clinvar_rescue.ensure_sites(out, clinvar=clinvar, bed=bed, log=lambda _m: None)["clinvar_release"] == "2026-12-08"
+    assert not flank_rescue.sites_current(out, clinvar=clinvar, bed=bed)
+    assert flank_rescue.ensure_sites(out, clinvar=clinvar, bed=bed, log=lambda _m: None)["clinvar_release"] == "2026-12-08"
 
 
 def _vcf(path, records):
@@ -85,7 +85,7 @@ def test_filter_keeps_called_clinvar_alleles_only(tmp_path):
         ["chr11", "2199950", ".", "G", "GA", "50", "PASS", ".", "GT:DP:AD", "./.:.:.", "0/0:30:30,0"],   # not carried
     ])
     dst = tmp_path / "out.vcf"
-    kept = clinvar_rescue.filter_to_sites(src, dst, sites)
+    kept = flank_rescue.filter_to_sites(src, dst, sites)
     assert [k["id"] for k in kept] == ["chr11-2171856-C-T"]
     assert kept[0]["callers"]["DV"] == {"GT": "0/1", "DP": "25", "AD": "15,10"}
     body = [line for line in dst.read_text().splitlines() if not line.startswith("#")]
@@ -96,9 +96,9 @@ def test_secondary_sex_follows_the_secondary_samplesheet(tmp_path):
     batch = tmp_path / "WES_23WE_re"
     (batch / "23WE0094R").mkdir(parents=True)
     (batch / "samplesheet.csv").write_text("sample,fastq_1,fastq_2,sex\n23WE0094R,a,b,unknown\n23WE0001,a,b,male\n")
-    assert clinvar_rescue.secondary_sex(batch / "23WE0094R", "23WE0094R") == "F"
-    assert clinvar_rescue.secondary_sex(batch / "23WE0001", "23WE0001") == "M"
-    assert clinvar_rescue.secondary_sex(tmp_path / "nowhere" / "x", "x") == "F"
+    assert flank_rescue.secondary_sex(batch / "23WE0094R", "23WE0094R") == "F"
+    assert flank_rescue.secondary_sex(batch / "23WE0001", "23WE0001") == "M"
+    assert flank_rescue.secondary_sex(tmp_path / "nowhere" / "x", "x") == "F"
 
 
 def test_call_sample_runs_secondary_callers_and_keeps_matches(tmp_path, monkeypatch):
@@ -109,15 +109,15 @@ def test_call_sample_runs_secondary_callers_and_keeps_matches(tmp_path, monkeypa
                  ref_dir / "sex_ploidy_GRCh38.txt", tmp_path / "haploid_het.awk",
                  tmp_path / "gatk.sif", tmp_path / "dv.sif", tmp_path / "bcftools.sif"):
         path.write_text("x")
-    monkeypatch.setenv("NGS_UI_CLINVAR_RESCUE_FASTA", str(fasta))
-    monkeypatch.setenv("NGS_UI_CLINVAR_RESCUE_PLOIDY", str(ref_dir / "sex_ploidy_GRCh38.txt"))
-    monkeypatch.setenv("NGS_UI_CLINVAR_RESCUE_HAPLOID_AWK", str(tmp_path / "haploid_het.awk"))
+    monkeypatch.setenv("NGS_UI_FLANK_RESCUE_FASTA", str(fasta))
+    monkeypatch.setenv("NGS_UI_FLANK_RESCUE_PLOIDY", str(ref_dir / "sex_ploidy_GRCh38.txt"))
+    monkeypatch.setenv("NGS_UI_FLANK_RESCUE_HAPLOID_AWK", str(tmp_path / "haploid_het.awk"))
     monkeypatch.setenv("NGS_UI_GATK_SIF", str(tmp_path / "gatk.sif"))
     monkeypatch.setenv("NGS_UI_DEEPVARIANT_SIF", str(tmp_path / "dv.sif"))
     monkeypatch.setenv("NGS_UI_BCFTOOLS_SIF", str(tmp_path / "bcftools.sif"))
     clinvar, bed = _inputs(tmp_path)
     sites_dir = tmp_path / "sites"
-    clinvar_rescue.build_sites(clinvar=clinvar, bed=bed, out_dir=sites_dir)
+    flank_rescue.build_sites(clinvar=clinvar, bed=bed, out_dir=sites_dir)
     input_dir = tmp_path / "WES_23WE_re" / "23WE0094R"
     (input_dir / "02_alignment").mkdir(parents=True)
     for name in ("23WE0094R.aligned.sorted.bam", "23WE0094R.aligned.sorted.bam.bai", "23WE0094R.recal.txt"):
@@ -131,19 +131,19 @@ def test_call_sample_runs_secondary_callers_and_keeps_matches(tmp_path, monkeypa
         if "ensemble.sh" in text:
             work = Path(command[-1].split("cd ", 1)[1].split(" &&")[0])
             script = (work / "ensemble.sh").read_text()
-            assert "23WE0094R-clinvar-rescue_DV" in script and "23WE0094R-clinvar-rescue_HC F" in script
+            assert "23WE0094R-flank-rescue_DV" in script and "23WE0094R-flank-rescue_HC F" in script
             _vcf(work / "ensemble.norm.vcf.gz", [
                 ["chr11", "2171856", ".", "C", "T", "50", "PASS", ".", "GT:DP:AD", "0/1:25:15,10", "0/1:24:14,10"]])
         elif text.startswith("apptainer exec") and "bcftools view" in text:
             out = Path(command[-1].split(" -o ", 1)[1].split(" ")[0])
             out.write_text("vcf")
 
-    out_dir = tmp_path / "job" / "23WE0094R-clinvar-rescue"
-    summary = clinvar_rescue.call_sample(source_sample_id="23WE0094R", input_dir=input_dir, out_dir=out_dir,
+    out_dir = tmp_path / "job" / "23WE0094R-flank-rescue"
+    summary = flank_rescue.call_sample(source_sample_id="23WE0094R", input_dir=input_dir, out_dir=out_dir,
                                          sites_directory=sites_dir, runner=runner, log=lambda _m: None)
     assert summary["called"] == 1 and summary["sex"] == "F"
     assert summary["variants"][0]["id"] == "chr11-2171856-C-T"
-    assert (out_dir / "04_snv_indel" / "23WE0094R-clinvar-rescue.ensemble.fixed.vcf.gz").is_file()
+    assert (out_dir / "04_snv_indel" / "23WE0094R-flank-rescue.ensemble.fixed.vcf.gz").is_file()
     joined = [" ".join(c) for c in commands]
     assert any("ApplyBQSR" in c and "--bqsr-recal-file" in c for c in joined)
     hc = next(c for c in joined if "HaplotypeCaller" in c)
@@ -155,11 +155,11 @@ def test_call_sample_runs_secondary_callers_and_keeps_matches(tmp_path, monkeypa
 
 
 def test_call_sample_reports_missing_resources(tmp_path, monkeypatch):
-    monkeypatch.setenv("NGS_UI_CLINVAR_RESCUE_FASTA", str(tmp_path / "none.fasta"))
+    monkeypatch.setenv("NGS_UI_FLANK_RESCUE_FASTA", str(tmp_path / "none.fasta"))
     clinvar, bed = _inputs(tmp_path)
-    clinvar_rescue.build_sites(clinvar=clinvar, bed=bed, out_dir=tmp_path / "sites")
+    flank_rescue.build_sites(clinvar=clinvar, bed=bed, out_dir=tmp_path / "sites")
     with pytest.raises(FileNotFoundError, match="BAM"):
-        clinvar_rescue.call_sample(source_sample_id="S", input_dir=tmp_path / "S", out_dir=tmp_path / "o",
+        flank_rescue.call_sample(source_sample_id="S", input_dir=tmp_path / "S", out_dir=tmp_path / "o",
                                    sites_directory=tmp_path / "sites", runner=lambda c: None, log=lambda _m: None)
 
 
@@ -195,18 +195,18 @@ def test_review_appends_retained_rescue_rows(tmp_path, monkeypatch):
     raw, post, options = _review(tmp_path, monkeypatch)
     review = snv_review.ensure_review_tsv(raw, **options)
     assert [r["POS"] for r in _rows(review)] == ["2168614"]
-    rescue = post / "S-nckuh.clinvar_rescue.annotated.tsv"
+    rescue = post / "S-nckuh.flank_rescue.annotated.tsv"
     rescue.write_text(RESCUE)
     review = snv_review.ensure_review_tsv(raw, **options)   # new file → rebuild
     rows = _rows(review)
     assert [r["POS"] for r in rows] == ["2168614", "2171856"]   # DP 12 dropped, raw duplicate wins
     assert rows[1]["GENEBE_ACMG_CLASS"] == "Pathogenic"
     manifest = json.loads((post / "S-nckuh.snv_indel.review.tsv.source.json").read_text())
-    assert manifest["clinvar_rescue"]["size"] == rescue.stat().st_size
+    assert manifest["flank_rescue"]["size"] == rescue.stat().st_size
     rescue.unlink()
     review = snv_review.ensure_review_tsv(raw, **options)   # removed → rebuild without it
     assert [r["POS"] for r in _rows(review)] == ["2168614"]
-    assert "clinvar_rescue" not in json.loads((post / "S-nckuh.snv_indel.review.tsv.source.json").read_text())
+    assert "flank_rescue" not in json.loads((post / "S-nckuh.snv_indel.review.tsv.source.json").read_text())
 
 
 def test_review_without_rescue_keeps_existing_manifest_valid(tmp_path, monkeypatch):
@@ -224,16 +224,16 @@ def test_postprocess_batch_saves_rescue_annotations(tmp_path):
     spec.loader.exec_module(module)
     post = tmp_path / "08"
     post.mkdir()
-    work = post / ".clinvar_rescue.J.working.tsv"
+    work = post / ".flank_rescue.J.working.tsv"
     work.write_text(RESCUE)
     for name in ("clinvar_comparison.json", "litvar2_annotation.json"):
-        (post / f"S-nckuh.clinvar_rescue.{name}").write_text("{}")
+        (post / f"S-nckuh.flank_rescue.{name}").write_text("{}")
     module.save_rescue_annotations([
         {"sample": "S-nckuh", "work": post / "x", "post": post, "rescue_of": ""},
-        {"sample": "S-nckuh.clinvar_rescue", "work": work, "post": post, "rescue_of": "S-nckuh"},
+        {"sample": "S-nckuh.flank_rescue", "work": work, "post": post, "rescue_of": "S-nckuh"},
     ])
-    assert (post / "S-nckuh.clinvar_rescue.annotated.tsv").read_text() == RESCUE
-    assert not list(post.glob("S-nckuh.clinvar_rescue.*.json"))
+    assert (post / "S-nckuh.flank_rescue.annotated.tsv").read_text() == RESCUE
+    assert not list(post.glob("S-nckuh.flank_rescue.*.json"))
 
 
 def test_manifest_entry_keeps_rescue_of(tmp_path):
@@ -247,7 +247,7 @@ def test_manifest_entry_keeps_rescue_of(tmp_path):
     manifest = tmp_path / "m.json"
     manifest.write_text(json.dumps({"samples": [
         {"sample": "S", "work_tsv": str(post / "w1"), "raw_tsv": str(post / "r1"), "post_dir": str(post), "seq_type": "WES"},
-        {"sample": "S.clinvar_rescue", "work_tsv": str(post / "w2"), "raw_tsv": str(post / "r2"),
+        {"sample": "S.flank_rescue", "work_tsv": str(post / "w2"), "raw_tsv": str(post / "r2"),
          "post_dir": str(post), "seq_type": "WES", "rescue_of": "S"},
     ]}))
     samples = module.load_samples(module.parse_args(["--manifest", str(manifest)]))
@@ -256,19 +256,54 @@ def test_manifest_entry_keeps_rescue_of(tmp_path):
 
 def test_mark_variants_and_review_path(tmp_path, monkeypatch):
     review = tmp_path / "S-nckuh.snv_indel.review.tsv"
-    assert clinvar_rescue.review_rescue_path(review) == tmp_path / "S-nckuh.clinvar_rescue.annotated.tsv"
-    assert clinvar_rescue.review_rescue_path(tmp_path / "other.tsv") is None
-    path = tmp_path / "S-nckuh.clinvar_rescue.annotated.tsv"
+    assert flank_rescue.review_rescue_path(review) == tmp_path / "S-nckuh.flank_rescue.annotated.tsv"
+    assert flank_rescue.review_rescue_path(tmp_path / "other.tsv") is None
+    path = tmp_path / "S-nckuh.flank_rescue.annotated.tsv"
     path.write_text(RESCUE)
-    monkeypatch.setattr(clinvar_rescue, "sample_rows", lambda _sid: clinvar_rescue.read_rows(path))
+    monkeypatch.setattr(flank_rescue, "sample_rows", lambda _sid: flank_rescue.read_rows(path))
     variants = {"chr11-2171856-C-T": {}, "chr11-1-A-G": {}}
-    clinvar_rescue.mark_variants(variants, "S-nckuh")
-    assert variants == {"chr11-2171856-C-T": {"clinvar_rescue": True}, "chr11-1-A-G": {}}
+    flank_rescue.mark_variants(variants, "S-nckuh")
+    assert variants == {"chr11-2171856-C-T": {"flank_rescue": True}, "chr11-1-A-G": {}}
+
+
+def test_legacy_clinvar_rescue_files_still_read(tmp_path):
+    # v10.110-v10.117 called this "ClinVar rescue" and wrote {SID}.clinvar_rescue.*
+    legacy = tmp_path / "S-nckuh.clinvar_rescue.annotated.tsv"
+    legacy.write_text(RESCUE)
+    review = tmp_path / "S-nckuh.snv_indel.review.tsv"
+    assert flank_rescue.review_rescue_path(review) == legacy
+    new = tmp_path / "S-nckuh.flank_rescue.annotated.tsv"
+    new.write_text(RESCUE)
+    assert flank_rescue.review_rescue_path(review) == new   # new name wins once re-run
+    assert {"clinvar_rescue.acmg.tsv", "clinvar_rescue.annotated.tsv",
+            "clinvar_rescue.json"} <= flank_rescue.MANAGED_NAMES   # removed by a re-run
+
+
+def test_legacy_review_manifest_key_is_not_a_change(tmp_path, monkeypatch):
+    raw, post, options = _review(tmp_path, monkeypatch)
+    (post / "S-nckuh.clinvar_rescue.annotated.tsv").write_text(RESCUE)
+    review = snv_review.ensure_review_tsv(raw, **options)
+    manifest_path = post / "S-nckuh.snv_indel.review.tsv.source.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["clinvar_rescue"] = manifest.pop("flank_rescue")   # as written before v10.118
+    manifest_path.write_text(json.dumps(manifest))
+    before = review.stat().st_mtime_ns
+    monkeypatch.setattr(snv_review, "_load_bed", lambda *_a: (_ for _ in ()).throw(AssertionError("rebuilt")))
+    snv_review.ensure_review_tsv(raw, **options)
+    assert review.stat().st_mtime_ns == before
+
+
+def test_legacy_environment_variables(monkeypatch, tmp_path):
+    monkeypatch.delenv("NGS_UI_FLANK_RESCUE_DIR", raising=False)
+    monkeypatch.setenv("NGS_UI_CLINVAR_RESCUE_DIR", str(tmp_path / "old"))
+    assert flank_rescue.sites_dir() == tmp_path / "old"
+    monkeypatch.setenv("NGS_UI_FLANK_RESCUE_DIR", str(tmp_path / "new"))
+    assert flank_rescue.sites_dir() == tmp_path / "new"
 
 
 def test_worker_publishes_rescue_files():
     from app.workers import dragen_run
-    assert clinvar_rescue.MANAGED_NAMES <= dragen_run.MANAGED_POSTPROCESSING_NAMES
+    assert flank_rescue.MANAGED_NAMES <= dragen_run.MANAGED_POSTPROCESSING_NAMES
 
 
 def test_worker_rescue_runs_annotation_and_stages_08_files(tmp_path, monkeypatch):
@@ -284,8 +319,8 @@ def test_worker_rescue_runs_annotation_and_stages_08_files(tmp_path, monkeypatch
     monkeypatch.setattr(dragen_run.dragen_jobs, "load_state", lambda job_id: state)
     monkeypatch.setattr(dragen_run, "_acquire_nextflow_cache_lock", lambda mode: None)
     monkeypatch.setattr(dragen_run, "_release_nextflow_cache_lock", lambda lock: None)
-    monkeypatch.setattr(clinvar_rescue, "ensure_sites", lambda **k: {"clinvar_release": "2026-12-01", "pad": 100})
-    monkeypatch.setattr(clinvar_rescue, "load_sites", lambda *a: {("chr11", 2171856, "C", "T"): {}})
+    monkeypatch.setattr(flank_rescue, "ensure_sites", lambda **k: {"clinvar_release": "2026-12-01", "pad": 100})
+    monkeypatch.setattr(flank_rescue, "load_sites", lambda *a: {("chr11", 2171856, "C", "T"): {}})
     staging = tmp_path / "staging"
 
     def fake_call(*, source_sample_id, input_dir, out_dir, sites, log):
@@ -293,18 +328,18 @@ def test_worker_rescue_runs_annotation_and_stages_08_files(tmp_path, monkeypatch
         return {"source_sample_id": source_sample_id, "called": int(called), "sites_tested": 1,
                 "variants": [{"id": "chr11-2171856-C-T"}] if called else [], "seconds": {"total": 1}, "vcf": "x"}
 
-    monkeypatch.setattr(clinvar_rescue, "call_sample", fake_call)
+    monkeypatch.setattr(flank_rescue, "call_sample", fake_call)
     runs = []
 
     def fake_run(cmd, *, label, cwd=None, **kw):
         assert kw.get("quiet") and kw.get("raw_log") == jobs / "J" / "postprocessing.log"
         runs.append(cmd)
-        sheet = next(Path(p) for p in " ".join(cmd).split() if p.endswith("clinvar_rescue_samplesheet.csv"))
+        sheet = next(Path(p) for p in " ".join(cmd).split() if p.endswith("flank_rescue_samplesheet.csv"))
         rows = list(csv.DictReader(sheet.open()))
-        assert [r["sample_id"] for r in rows] == ["A-clinvar-rescue"]
-        out = staging / "A-clinvar-rescue" / "03_acmg"
+        assert [r["sample_id"] for r in rows] == ["A-flank-rescue"]
+        out = staging / "A-flank-rescue" / "03_acmg"
         out.mkdir(parents=True)
-        (out / "A-clinvar-rescue.snv_indel.acmg.tsv").write_text(RESCUE)
+        (out / "A-flank-rescue.snv_indel.acmg.tsv").write_text(RESCUE)
 
     monkeypatch.setattr(dragen_run, "_run", fake_run)
     samples = [
@@ -315,23 +350,23 @@ def test_worker_rescue_runs_annotation_and_stages_08_files(tmp_path, monkeypatch
         {"sample_id": "C-nckuh", "source_sample_id": "C", "seq_type": "WGS",
          "vcf_path": str(tmp_path / "b" / "C" / "04_snv_indel" / "C.ensemble.fixed.vcf.gz")},
     ]
-    result = dragen_run._run_clinvar_rescue(
+    result = dragen_run._run_flank_rescue(
         "J", samples=samples, mode="inhouse", staging_root=staging,
         nf_config=tmp_path / "nf.config", nf_work=tmp_path / "work", nf_launch=tmp_path / "launch")
     assert list(result) == ["A-nckuh"] and len(runs) == 1
     assert "--run_pgx false" in " ".join(runs[0]) and "--academic_dbnsfp true" in " ".join(runs[0])
     post_a = staging / "A" / "08_postprocessing"
-    assert (post_a / "A-nckuh.clinvar_rescue.acmg.tsv").read_text() == RESCUE
-    record = json.loads((post_a / "A-nckuh.clinvar_rescue.json").read_text())
+    assert (post_a / "A-nckuh.flank_rescue.acmg.tsv").read_text() == RESCUE
+    record = json.loads((post_a / "A-nckuh.flank_rescue.json").read_text())
     assert record["status"] == "annotated" and record["called"] == 1
-    assert json.loads((staging / "B" / "08_postprocessing" / "B-nckuh.clinvar_rescue.json").read_text())["status"] == "no_variant"
+    assert json.loads((staging / "B" / "08_postprocessing" / "B-nckuh.flank_rescue.json").read_text())["status"] == "no_variant"
     assert not (staging / "C").exists()                      # WGS: not eligible
-    assert not (staging / "A-clinvar-rescue").exists()       # pseudo output removed
-    assert set(state["clinvar_rescue"]) == {"A-nckuh", "B-nckuh"}
+    assert not (staging / "A-flank-rescue").exists()       # pseudo output removed
+    assert set(state["flank_rescue"]) == {"A-nckuh", "B-nckuh"}
     # Compact job log: start / info / result per case, like other post-processing steps.
     a_lines = [line for line in logged if "sample=A-nckuh" in line]
     assert [line.split("status=")[1].split()[0] for line in a_lines] == ["start", "info", "annotated"]
-    assert all(line.startswith("[postprocessing] ") and "step=clinvar-rescue" in line for line in logged)
+    assert all(line.startswith("[postprocessing] ") and "step=flank-rescue" in line for line in logged)
 
 
 def test_quiet_run_writes_tool_output_only_to_raw_log(tmp_path, monkeypatch):
@@ -358,10 +393,10 @@ def test_worker_rescue_failure_is_only_a_warning(tmp_path, monkeypatch):
     def broken(**_k):
         raise FileNotFoundError("target BED not found")
 
-    monkeypatch.setattr(clinvar_rescue, "ensure_sites", broken)
+    monkeypatch.setattr(flank_rescue, "ensure_sites", broken)
     sample = {"sample_id": "A-nckuh", "source_sample_id": "A", "seq_type": "WES", "vcf_path": "/x/A/04_snv_indel/v.gz"}
-    assert dragen_run._run_clinvar_rescue("J", samples=[sample], mode="inhouse", staging_root=tmp_path,
+    assert dragen_run._run_flank_rescue("J", samples=[sample], mode="inhouse", staging_root=tmp_path,
                                           nf_config=tmp_path, nf_work=tmp_path, nf_launch=tmp_path) == {}
     assert any("位點清單" in w for w in state["annotation_warnings"])
-    assert dragen_run._run_clinvar_rescue("J", samples=[sample], mode="dragen", staging_root=tmp_path,
+    assert dragen_run._run_flank_rescue("J", samples=[sample], mode="dragen", staging_root=tmp_path,
                                           nf_config=tmp_path, nf_work=tmp_path, nf_launch=tmp_path) == {}
