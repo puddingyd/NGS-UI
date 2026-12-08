@@ -183,7 +183,10 @@ body.sidebar-collapsed .container { margin-left: auto; }
 /* Admin-only controls: hidden unless the signed-in account is an admin (body.is-admin). */
 body:not(.is-admin) .admin-only { display: none !important; }
 /* .btn sets display:inline-flex, which would otherwise override the hidden attribute. */
-#btn-host-settings[hidden] { display: none; }
+#btn-host-settings[hidden],
+#btn-delete-version[hidden],
+#btn-new-case-emr-link[hidden],
+#btn-new-case-emr[hidden] { display: none; }
 .muted { color: var(--muted); font-size: 12px; }
 .error { color: var(--danger); font-size: 13px; margin: 8px 0; }
 
