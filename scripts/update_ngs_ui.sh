@@ -45,21 +45,21 @@ main() {
   ssh -t -i "$key" -o IdentitiesOnly=yes -o ConnectTimeout=10 "$dgx" \
     "echo \"DGX 程式版本：\$(git -C '$repo' log -1 --format='%h %s')\"; sudo systemctl restart $services && systemctl is-active $services"
 
-  echo "== 等待服務回應"
-  local host ok
+  echo "== 等待服務回應（啟動需要幾秒到幾十秒）"
+  local host ok n
   for host in dgm dgx; do
     ok=0
-    for _ in $(seq 1 30); do
+    for n in $(seq 1 30); do
       if [ "$host" = dgm ]; then
-        curl -fsS -o /dev/null "http://127.0.0.1:$port/api/healthz" && ok=1
+        curl -fs -o /dev/null "http://127.0.0.1:$port/api/healthz" && ok=1
       else
         ssh -i "$key" -o IdentitiesOnly=yes -o ConnectTimeout=10 "$dgx" \
-          "curl -fsS -o /dev/null http://127.0.0.1:$port/api/healthz" && ok=1
+          "curl -fs -o /dev/null http://127.0.0.1:$port/api/healthz" && ok=1
       fi
       [ "$ok" = 1 ] && break
       sleep 2
     done
-    if [ "$ok" = 1 ]; then echo "$host：服務正常"; else echo "$host：60 秒內沒有回應，請檢查 journalctl -u ngs-ui"; fi
+    if [ "$ok" = 1 ]; then echo "$host：服務正常（約 $(( (n - 1) * 2 )) 秒）"; else echo "$host：60 秒內沒有回應，請檢查 journalctl -u ngs-ui"; fi
   done
 }
 main "$@"
