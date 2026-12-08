@@ -41,6 +41,8 @@ const server=http.createServer((req,res)=>{
   });
 });
 const shown=(page,sel)=>page.$eval(sel,e=>getComputedStyle(e).display!=='none'&&!e.hidden);
+// Actually on screen: .btn's display:inline-flex can override the hidden attribute.
+const rendered=(page,sel)=>page.$eval(sel,e=>e.getClientRects().length>0);
 (async()=>{
   await new Promise(r=>server.listen(0,r));
   const base=`http://127.0.0.1:${server.address().port}/`;
@@ -53,7 +55,7 @@ const shown=(page,sel)=>page.$eval(sel,e=>getComputedStyle(e).display!=='none'&&
     await page.goto(base);
     await page.waitForFunction(()=>document.getElementById('topbar-user')?.textContent==='alice');
     assert.equal(await page.evaluate(()=>document.body.classList.contains('is-admin')),false);
-    assert.equal(await shown(page,'#btn-host-settings'),false);
+    assert.equal(await rendered(page,'#btn-host-settings'),false);
     for(const sel of ['#pipeline-clean-nf-work','#dragen-litvar2-update-btn','#secondary-show-clean-command','.category-manage-btn'])
       assert.equal(await shown(page,sel),false,sel);
     assert.equal(await page.evaluate(()=>window.NgsUser.canManageJob('bob')),false);
@@ -64,7 +66,7 @@ const shown=(page,sel)=>page.$eval(sel,e=>getComputedStyle(e).display!=='none'&&
     me={id:1,username:'boss',name:'管理者',role:'admin'};
     await page.reload();
     await page.waitForFunction(()=>document.body.classList.contains('is-admin'));
-    assert.equal(await shown(page,'#btn-host-settings'),true);
+    assert.equal(await rendered(page,'#btn-host-settings'),true);
     assert.equal(await shown(page,'.category-manage-btn'),true);
     await page.click('#btn-host-settings');
     await page.waitForSelector('#host-settings-body .host-settings-table');
