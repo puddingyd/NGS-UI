@@ -70,7 +70,20 @@
       <input id="login-password" type="password" placeholder="密碼" autocomplete="current-password" required />
       <div id="login-error" class="error hidden"></div>
       <div class="modal-actions">
+        <button type="button" id="btn-show-register" class="btn">註冊</button>
         <button type="submit" class="btn btn-primary">登入</button>
+      </div>
+    </form>
+    <form id="register-form" class="modal-card hidden">
+      <h2>註冊帳號</h2>
+      <input id="register-username" type="text" placeholder="帳號（英文字母、數字或 . _ -，3–32 字）" autocomplete="username" required />
+      <input id="register-name" type="text" placeholder="姓名" autocomplete="name" maxlength="50" required />
+      <input id="register-password" type="password" placeholder="密碼（至少 8 個字元）" autocomplete="new-password" required />
+      <input id="register-confirm" type="password" placeholder="確認密碼" autocomplete="new-password" required />
+      <div id="register-error" class="error hidden"></div>
+      <div class="modal-actions">
+        <button type="button" id="btn-back-login" class="btn">返回登入</button>
+        <button type="submit" class="btn btn-primary">註冊並登入</button>
       </div>
     </form>
   </div>

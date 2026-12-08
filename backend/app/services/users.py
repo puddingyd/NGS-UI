@@ -1,8 +1,9 @@
 """SQLite-backed user store with bcrypt hashing.
 
-Single-table schema: id / username / password_hash / created_at.
-DB lives at `data/users.db`. Bootstrap accounts are created via
-`python -m app.cli create-user`.
+Single-table schema: id / username / password_hash / created_at /
+display_name (added in v10.116 for self-registration; older DBs get the
+column on first connect). DB lives at `data/users.db`. Accounts are
+created via `python -m app create-user` or the login page's 註冊 form.
 """
 from __future__ import annotations
 
@@ -46,21 +47,31 @@ def _conn() -> sqlite3.Connection:
             created_at    TEXT NOT NULL
         )
     """)
+    cols = {r[1] for r in c.execute("PRAGMA table_info(users)")}
+    if "display_name" not in cols:
+        c.execute("ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
+        c.commit()
     return c
 
 
-def create_user(username: str, password: str) -> dict:
+_USER_COLS = "id, username, display_name, created_at"
+
+
+def create_user(username: str, password: str, display_name: str = "") -> dict:
+    """Insert a user. Raises ValueError on bad input and
+    sqlite3.IntegrityError when the username is taken."""
     if not username or not password:
         raise ValueError("username + password required")
     h = _hash(password)
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     with _conn() as c:
         c.execute(
-            "INSERT INTO users(username, password_hash, created_at) VALUES (?,?,?)",
-            (username, h, now),
+            "INSERT INTO users(username, password_hash, created_at, display_name) "
+            "VALUES (?,?,?,?)",
+            (username, h, now, (display_name or "").strip()),
         )
         row = c.execute(
-            "SELECT id, username, created_at FROM users WHERE username=?",
+            f"SELECT {_USER_COLS} FROM users WHERE username=?",
             (username,),
         ).fetchone()
     return dict(row)
@@ -69,18 +80,20 @@ def create_user(username: str, password: str) -> dict:
 def verify_user(username: str, password: str) -> dict | None:
     with _conn() as c:
         row = c.execute(
-            "SELECT id, username, password_hash, created_at FROM users WHERE username=?",
+            f"SELECT {_USER_COLS}, password_hash FROM users WHERE username=?",
             (username,),
         ).fetchone()
     if not row or not _verify(password, row["password_hash"]):
         return None
-    return {"id": row["id"], "username": row["username"], "created_at": row["created_at"]}
+    out = dict(row)
+    out.pop("password_hash", None)
+    return out
 
 
 def get_by_id(user_id: int) -> dict | None:
     with _conn() as c:
         row = c.execute(
-            "SELECT id, username, created_at FROM users WHERE id=?",
+            f"SELECT {_USER_COLS} FROM users WHERE id=?",
             (user_id,),
         ).fetchone()
     return dict(row) if row else None
@@ -89,7 +102,7 @@ def get_by_id(user_id: int) -> dict | None:
 def list_users() -> list[dict]:
     with _conn() as c:
         rows = c.execute(
-            "SELECT id, username, created_at FROM users ORDER BY id"
+            f"SELECT {_USER_COLS} FROM users ORDER BY id"
         ).fetchall()
     return [dict(r) for r in rows]
 

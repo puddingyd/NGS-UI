@@ -3251,11 +3251,30 @@ function showLoginModal(msg) {
   const err = document.getElementById("login-error");
   if (msg) { err.textContent = msg; err.classList.remove("hidden"); }
   else     { err.classList.add("hidden"); }
+  _showLoginForm("login");
   m.classList.remove("hidden");
   document.getElementById("login-username").focus();
 }
 function hideLoginModal() {
   document.getElementById("login-modal")?.classList.add("hidden");
+  _showLoginForm("login");
+}
+// Toggle the login modal between the sign-in form and the
+// self-registration form (accounts are usable immediately).
+function _showLoginForm(which) {
+  const login = document.getElementById("login-form");
+  const reg = document.getElementById("register-form");
+  if (!login || !reg) return;
+  const isReg = which === "register";
+  login.classList.toggle("hidden", isReg);
+  reg.classList.toggle("hidden", !isReg);
+  if (isReg) {
+    document.getElementById("register-error")?.classList.add("hidden");
+    const u = document.getElementById("login-username")?.value.trim() || "";
+    const ru = document.getElementById("register-username");
+    if (ru && !ru.value && u) ru.value = u;
+    (ru && !ru.value ? ru : document.getElementById("register-name"))?.focus();
+  }
 }
 
 // ---------- Gene search modal -------------------------------------
@@ -4454,6 +4473,46 @@ async function handleLogin(ev) {
     await bootAfterAuth();
   } catch (e) {
     showLoginModal(e.message);
+  }
+}
+
+async function handleRegister(ev) {
+  ev?.preventDefault();
+  const err = document.getElementById("register-error");
+  const show = msg => { err.textContent = msg; err.classList.remove("hidden"); };
+  const username = document.getElementById("register-username").value.trim();
+  const name = document.getElementById("register-name").value.trim();
+  const password = document.getElementById("register-password").value;
+  const confirm = document.getElementById("register-confirm").value;
+  if (!/^[A-Za-z0-9._-]{3,32}$/.test(username)) { show("帳號需為 3–32 個英文字母、數字或 . _ -"); return; }
+  if (!name) { show("請輸入姓名"); return; }
+  if (password.length < 8) { show("密碼至少 8 個字元"); return; }
+  if (password !== confirm) { show("兩次輸入的密碼不一致"); return; }
+  const btn = ev?.submitter || document.querySelector("#register-form button[type=submit]");
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch(`${API_BASE}/auth/register`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, name, password }),
+    });
+    if (!r.ok) {
+      let detail = "";
+      try { detail = (await r.json())?.detail || ""; } catch (_) { /* ignore */ }
+      throw new Error(typeof detail === "string" && detail ? detail : `註冊失敗 (${r.status})`);
+    }
+    const me = await r.json();
+    document.getElementById("register-form")?.reset();
+    const lp = document.getElementById("login-password");
+    if (lp) lp.value = "";
+    hideLoginModal();
+    setLoggedInUser(me.username);
+    await bootAfterAuth();
+  } catch (e) {
+    show(e.message);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -12172,6 +12231,12 @@ async function bootAfterAuth() {
 
   // Wire login form + logout button.
   document.getElementById("login-form")?.addEventListener("submit", handleLogin);
+  document.getElementById("register-form")?.addEventListener("submit", handleRegister);
+  document.getElementById("btn-show-register")?.addEventListener("click", () => _showLoginForm("register"));
+  document.getElementById("btn-back-login")?.addEventListener("click", () => {
+    _showLoginForm("login");
+    document.getElementById("login-username")?.focus();
+  });
   document.getElementById("btn-logout")?.addEventListener("click", (ev) => {
     if (ev.currentTarget.dataset.loggedIn === "1") handleLogout();
     else showLoginModal();

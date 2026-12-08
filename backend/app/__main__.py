@@ -15,13 +15,14 @@ def _create_user(argv: list[str]) -> int:
         username = argv[0]
     else:
         username = input("username: ").strip()
+    name = input("name (optional): ").strip()
     password = getpass.getpass("password: ")
     confirm  = getpass.getpass("confirm:  ")
     if password != confirm:
         print("ERROR: passwords don't match", file=sys.stderr)
         return 2
     try:
-        u = users.create_user(username, password)
+        u = users.create_user(username, password, display_name=name)
     except ValueError as e:
         print(f"ERROR: {e}", file=sys.stderr); return 2
     except Exception as e:
@@ -36,7 +37,7 @@ def _list_users() -> int:
         print("(no users yet — run create-user)")
         return 0
     for r in rows:
-        print(f"  id={r['id']:<3}  {r['username']:<20}  created {r['created_at']}")
+        print(f"  id={r['id']:<3}  {r['username']:<20}  {r.get('display_name') or '':<12}  created {r['created_at']}")
     return 0
 
 
