@@ -17,8 +17,24 @@
     <button id="btn-sidebar-toggle" class="btn-icon" type="button" aria-label="切換選單" aria-expanded="true">
       <span class="hamburger"></span>
     </button>
-    <h1>成大醫院基因醫學部 NGS 分析平台
-      <span id="topbar-job-status" class="muted topbar-job-status" hidden></span>
+    <h1><span class="topbar-title">成大醫院基因醫學部 NGS 分析平台</span>
+      <!-- Running analyses, one row each: 二級 above, 三級 below. Click → its modal. -->
+      <span id="topbar-jobs" class="topbar-jobs" hidden>
+        <div id="topbar-secondary-status" class="topbar-job-row" role="button" tabindex="0" title="開啟二級分析" hidden>
+          <span class="topbar-job-kind">二級</span>
+          <span class="topbar-job-text"></span>
+          <span class="topbar-job-track"><span class="topbar-job-fill"></span></span>
+          <span class="topbar-job-pct"></span>
+          <span class="topbar-job-eta"></span>
+        </div>
+        <div id="topbar-job-status" class="topbar-job-row" role="button" tabindex="0" title="開啟三級分析" hidden>
+          <span class="topbar-job-kind">三級</span>
+          <span class="topbar-job-text"></span>
+          <span class="topbar-job-track"><span class="topbar-job-fill"></span></span>
+          <span class="topbar-job-pct"></span>
+          <span class="topbar-job-eta"></span>
+        </div>
+      </span>
     </h1>
     <div class="topbar-actions">
       <span id="topbar-user" class="muted" hidden></span>
@@ -1028,6 +1044,13 @@
           <button id="secondary-launch-close" class="btn btn-ghost dragen-toolbar-btn" type="button" hidden
                   title="這批已結束：關閉 tmux 視窗（不必再開終端機輸入 exit）">完成 (結束 tmux)</button>
           <button id="secondary-launch-refresh" class="btn btn-ghost dragen-toolbar-btn" type="button">重新整理</button>
+        </div>
+        <div id="secondary-launch-progress" class="secondary-launch-progress" hidden>
+          <div class="dragen-progress-row">
+            <div class="dragen-progress-track"><div id="secondary-launch-progress-bar" class="dragen-progress-bar"></div></div>
+            <span id="secondary-launch-progress-text" class="dragen-progress-text">0%</span>
+          </div>
+          <div id="secondary-launch-progress-step" class="muted secondary-launch-progress-step"></div>
         </div>
         <pre id="secondary-launch-log" class="dragen-job-log secondary-command"></pre>
       </div>

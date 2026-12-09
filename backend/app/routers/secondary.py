@@ -127,6 +127,12 @@ def get_launches():
     return {"items": secondary_analysis.recent_launches()}
 
 
+@router.get("/launches/active")
+def get_active_launches():
+    """Running batches (and finished ones whose tmux is still open) for the topbar."""
+    return {"items": secondary_analysis.active_launches()}
+
+
 @router.post("/launches/{batch_name}/close")
 def post_close_launch(batch_name: str, user=Depends(current_user)):
     """End the tmux session of a finished batch (「完成 (結束 tmux)」)."""

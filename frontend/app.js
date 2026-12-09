@@ -13877,6 +13877,8 @@ const _SECONDARY_STATE = {
   selected: { wes: "", wgs: "" },
   mode: "",                  // "" | wes | wgs
   batch: [],                 // FASTQ rows to write into samplesheet.csv
+  topbarBatch: null,         // batch shown on the topbar 二級 row
+  topbarBusy: false,
 };
 
 function _secondaryCurrentList(mode = _SECONDARY_STATE.mode) {
@@ -14267,6 +14269,10 @@ async function _secondaryRefreshLaunchLog() {
   // After 「完成 (結束 tmux)」 the batch is over and nothing secondary is
   // running: drop the black screen box (Resume still shows for a failure).
   const hideScreen = !!info.finished && closed;
+  _secondaryRenderProgress(info, hideScreen);
+  if (_SECONDARY_STATE.topbarBatch === batch || (!_SECONDARY_STATE.topbarBatch && !closed)) {
+    _secondaryTopbarRow(closed ? null : info);
+  }
   if (logEl) logEl.hidden = hideScreen;
   if (logEl && !hideScreen) {
     const atBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 4;
@@ -14279,6 +14285,61 @@ async function _secondaryRefreshLaunchLog() {
     if (atBottom) logEl.scrollTop = logEl.scrollHeight;
   }
   if (!_SECONDARY_STATE.launchRunning) _secondaryStopLaunchPoll();
+}
+
+// The 二級 topbar row (above 三級): a running batch, or one finished whose
+// tmux is still open (until 「完成 (結束 tmux)」, at most a day).
+function _secondaryTopbarRow(info) {
+  if (!info) { _SECONDARY_STATE.topbarBatch = null; _topbarJobRow("topbar-secondary-status", null); return; }
+  const p = info.progress || {};
+  // Nextflow is most of the run: only the other phases are named here.
+  const phase = info.finished === "done" ? "完成"
+    : info.finished === "failed" ? ""
+    : p.phase && p.phase !== "nextflow" ? (p.phase === "starting" ? "準備中" : p.phase_label) : "";
+  _SECONDARY_STATE.topbarBatch = info.batch_name;
+  _topbarJobRow("topbar-secondary-status", {
+    text: phase ? `${info.batch_name} · ${phase}` : info.batch_name,
+    pct: info.finished === "done" ? 100 : p.pct,
+    status: info.finished || "",
+    eta: info.finished ? null : p.eta_seconds,
+  });
+}
+
+async function _secondaryRefreshTopbar() {
+  if (_SECONDARY_STATE.topbarBusy) return;
+  _SECONDARY_STATE.topbarBusy = true;
+  try {
+    const data = await apiFetch("/secondary/launches/active");
+    _secondaryTopbarRow((data?.items || [])[0] || null);
+  } catch (_e) { /* not signed in, or no history */ }
+  finally { _SECONDARY_STATE.topbarBusy = false; }
+}
+
+function _secondaryRenderProgress(info, hidden) {
+  const box = document.getElementById("secondary-launch-progress");
+  if (!box) return;
+  const p = info?.progress;
+  box.hidden = hidden || !p;
+  if (box.hidden) return;
+  const bar = document.getElementById("secondary-launch-progress-bar");
+  const text = document.getElementById("secondary-launch-progress-text");
+  const step = document.getElementById("secondary-launch-progress-step");
+  const known = p.pct !== null && p.pct !== undefined;
+  const pct = info.finished === "done" ? 100 : known ? Math.round(Number(p.pct)) : 0;
+  if (bar) {
+    bar.style.width = `${pct}%`;
+    bar.classList.toggle("failed", info.finished === "failed");
+  }
+  if (text) text.textContent = known || info.finished === "done" ? `${pct}%` : "—";
+  if (step) {
+    const parts = [p.phase_label || ""];
+    if (p.current?.length && !info.finished) parts.push(p.current.join("、"));
+    if (p.total_tasks) parts.push(`已完成 ${p.done_tasks}/${p.total_tasks} 個 task（預估）`);
+    const eta = info.finished ? "" : _fmtEtaSeconds(p.eta_seconds);
+    if (eta) parts.push(`預估剩餘 ${eta}`);
+    if (!known && !info.finished) parts.push("還沒有同類型（" + (info.seq_type || "?") + "）已完成的批次可參考，暫時無法估計百分比");
+    step.textContent = parts.filter(Boolean).join(" · ");
+  }
 }
 
 // 「完成 (結束 tmux)」: close the pane of a finished batch (here, or on DGX over SSH).
@@ -15028,21 +15089,21 @@ function _dragenSetJob(state) {
     ? 100
     : Math.max(rawPct, _DRAGEN_STATE.lastProgressPct || 0);
   _DRAGEN_STATE.lastProgressPct = pct;
-  // Topbar status
-  const top = document.getElementById("topbar-job-status");
-  if (top) {
-    if (!state || state.state === "done" || state.state === "failed" || state.state === "cancelled") {
-      top.hidden = true;
-      top.textContent = "";
-    } else {
-      top.hidden = false;
-      const mode = state.mode === "inhouse" ? "in-house" : "dragen";
-      const label = state.sample_count && state.sample_count > 1
-        ? `${state.sample_count} samples`
-        : state.sample_id;
-      const where = state.host ? ` @${state.host}` : "";
-      top.textContent = `· 三級分析 [${mode}${where}]: ${label} (${pct}%)`;
-    }
+  // Topbar status (the 三級 row, below 二級)
+  if (!state || state.state === "done" || state.state === "failed" || state.state === "cancelled") {
+    _topbarJobRow("topbar-job-status", null);
+  } else {
+    const mode = state.mode === "inhouse" ? "in-house" : "dragen";
+    const label = state.sample_count && state.sample_count > 1
+      ? `${state.sample_count} samples`
+      : state.sample_id;
+    const where = state.host ? `@${state.host}` : "";
+    const running = state.state === "queued" || state.state === "running";
+    _topbarJobRow("topbar-job-status", {
+      text: `${mode}${where} · ${label}`,
+      pct,
+      eta: running ? state.progress_eta_seconds : null,
+    });
   }
   // Modal panel
   const panel = document.getElementById("dragen-job-panel");
@@ -15144,6 +15205,53 @@ function _dragenSyncOutputFrame() {
   }
   const frame = document.getElementById("dragen-job-output");
   if (frame) frame.hidden = !open;
+}
+
+// One topbar row: {text, pct (null = unknown), status: "failed"|"done"}; null hides it.
+function _topbarJobRow(id, row) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.hidden = !row;
+  if (row) {
+    const known = Number.isFinite(Number(row.pct)) && row.pct !== null;
+    const pct = known ? Math.max(0, Math.min(100, Math.round(Number(row.pct)))) : 0;
+    el.classList.toggle("failed", row.status === "failed");
+    el.classList.toggle("unknown", !known && !row.status);
+    const kind = el.querySelector(".topbar-job-kind")?.textContent || "";
+    const text = el.querySelector(".topbar-job-text");
+    if (text) text.textContent = row.text || "";
+    const fill = el.querySelector(".topbar-job-fill");
+    if (fill) fill.style.width = `${known ? pct : 0}%`;
+    const pctEl = el.querySelector(".topbar-job-pct");
+    if (pctEl) pctEl.textContent = row.status === "failed" ? "失敗" : known ? `${pct}%` : "…";
+    const etaEl = el.querySelector(".topbar-job-eta");
+    if (etaEl) etaEl.textContent = _fmtEtaShort(row.eta);
+    const etaLong = _fmtEtaSeconds(row.eta);
+    el.title = `${kind}：${row.text || ""}${known ? `（${pct}%）` : ""}`
+      + `${etaLong ? `，預估剩餘 ${etaLong}` : ""} — 點一下開啟`;
+  }
+  const box = document.getElementById("topbar-jobs");
+  if (box) box.hidden = !box.querySelector(".topbar-job-row:not([hidden])");
+}
+
+// Compact remaining time for the topbar: 剩 25m / 剩 1h20m.
+function _fmtEtaShort(value) {
+  const seconds = Number(value);
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  const minutes = Math.max(1, Math.round(seconds / 60));
+  if (minutes < 60) return `剩 ${minutes}m`;
+  const rest = minutes % 60;
+  return `剩 ${Math.floor(minutes / 60)}h${rest ? `${String(rest).padStart(2, "0")}m` : ""}`;
+}
+
+function _fmtEtaSeconds(value) {
+  const seconds = Number(value);
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  const minutes = Math.max(1, Math.round(seconds / 60));
+  if (minutes < 60) return `約 ${minutes} 分`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `約 ${hours} 小時 ${rest} 分` : `約 ${hours} 小時`;
 }
 
 function _dragenFmtEta(state) {
@@ -15284,6 +15392,7 @@ function _dragenStartPolling(jobId) {
 async function _dragenRecoverActiveJob() {
   // On page load — if a job is still running in the backend, surface
   // it in the topbar (so the user sees their previous run continuing).
+  _secondaryRefreshTopbar();
   try {
     const jobs = await apiFetch("/dragen/jobs") || [];
     const active = jobs.find(j => j.running || j.state === "queued" || j.state === "running" || j.prs_active);
@@ -15454,9 +15563,19 @@ function setupDragenButton() {
   document.getElementById("dragen-add-batch-btn")?.addEventListener("click", _dragenAddCurrentToBatch);
   document.getElementById("dragen-job-log-toggle")?.addEventListener("click", _toggleDragenLog);
   document.getElementById("dragen-job-cancel-btn")?.addEventListener("click", _dragenCancelCurrentJob);
-  document.getElementById("topbar-job-status")?.addEventListener("click", () => {
-    showModal("dragen-modal");
-  });
+  const openTertiary = () => showModal("dragen-modal");
+  const openSecondary = () => {
+    const batch = _SECONDARY_STATE.topbarBatch;
+    if (batch) _SECONDARY_STATE.launchedBatch = batch;
+    document.getElementById("btn-secondary-launch")?.click();
+  };
+  for (const [id, open] of [["topbar-job-status", openTertiary], ["topbar-secondary-status", openSecondary]]) {
+    const el = document.getElementById(id);
+    el?.addEventListener("click", open);
+    el?.addEventListener("keydown", ev => {
+      if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); }
+    });
+  }
   _dragenStartRecoveryPolling();
 }
 

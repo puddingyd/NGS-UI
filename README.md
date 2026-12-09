@@ -7,6 +7,7 @@ v10.98：datalake 預設改用 `/datalake_Intermediate`、`/datalake_Raw/datalak
 v10.97：平台參考資料庫與工具改放各主機本機 `/home/pipeline/reference/hg38/ngs_ui/`（`NGS_UI_BIOTOOLS_DIR`，`scripts/ngs_ui_reference.py` check／relocate／sync）；UI 新增的 custom panel 改存 `NGS_UI_HOME/custom_panels/`（`scripts/move_user_custom_panels.py` 搬移既有的）；CNV rescue 改用 AnnotSV 容器。
 
 v10.90：個案清單與分類清單改為只 stat 各案登錄檔、有變動才重讀（`tertiary_output/_sample_list.json`），NFS v4.2 下主畫面不再每次開約 4,500 個小檔。
+v10.123：二級分析視窗與主畫面上方黑色那條顯示二級進度（上下兩行：二級在上、三級在下，各有進度條、百分比、剩餘時間，點擊開啟對應視窗）。`services/secondary_progress.py` 讀 pipeline 原本就寫的 `{output}/{batch}/pipeline_info/execution_trace_*.txt`，依過去已完成批次學到的每個 process 的 task 數與時間（WES／WGS 分開，`data/jobs/secondary/_timing_profile.json`）估計；新增 `GET /api/secondary/launches/active`。
 v10.122：所有分析及表徵頁 modal／drawer 使用共用的 `frontend/modal_backdrop.js` 判斷真正的外圍點擊。從視窗內拖曳選取文字到遮罩不再關閉；按下、放開同一遮罩且非拖曳才關閉，關閉按鈕、Esc 與不可外點關閉的特殊視窗規則不變。
 
 v10.121：Exomiser／LIRICAL 背景完成後只透過 `GET /api/samples/{id}/tool-scores?version=...` 更新卡片分數與工具 Top 20，不重載個案，不關閉候選診斷／基因搜尋 modal，不覆蓋判讀或取消自動儲存；輪詢及 worker 綁定送出的個案與分析版本。不需重跑既有分析。
