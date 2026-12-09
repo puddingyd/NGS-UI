@@ -701,7 +701,9 @@ async function copyGeneList() {
   }
 }
 
-document.getElementById("gene-list-backdrop")?.addEventListener("click", closeGeneListDrawer);
+document.getElementById("gene-list-backdrop")?.addEventListener("click", (event) => {
+  if (window.NgsModalBackdrop?.isClick(event, event.currentTarget)) closeGeneListDrawer();
+});
 document.getElementById("gene-list-close")?.addEventListener("click", closeGeneListDrawer);
 document.getElementById("btn-open-gene-search")?.addEventListener("click", openGeneMembershipSearch);
 document.getElementById("gene-membership-search-btn")?.addEventListener("click", searchGeneMemberships);
@@ -1036,7 +1038,7 @@ document.querySelectorAll("[data-gc-close]").forEach((button) => {
   button.addEventListener("click", closeGcRecordModal);
 });
 document.getElementById("gc-record-modal")?.addEventListener("click", (event) => {
-  if (event.target.id === "gc-record-modal") closeGcRecordModal();
+  if (window.NgsModalBackdrop?.isClick(event, event.currentTarget)) closeGcRecordModal();
 });
 
 // ============================================================

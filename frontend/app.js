@@ -4648,7 +4648,7 @@ function _pickHealthReportSections(prsReadiness = {}) {
     document.body.appendChild(wrap);
     const finish = (val) => { document.body.removeChild(wrap); resolve(val); };
     wrap.addEventListener("click", (ev) => {
-      if (ev.target === wrap) finish(null);
+      if (window.NgsModalBackdrop?.isClick(ev, wrap)) { finish(null); return; }
       const act = ev.target?.dataset?.act;
       if (act === "cancel") finish(null);
       if (act === "ok") {
@@ -4969,7 +4969,7 @@ function _pickGeneListMode(opts = {}) {
     document.body.appendChild(wrap);
     const finish = (val) => { document.body.removeChild(wrap); resolve(val); };
     wrap.addEventListener("click", (ev) => {
-      if (ev.target === wrap) finish(null);
+      if (window.NgsModalBackdrop?.isClick(ev, wrap)) { finish(null); return; }
       const act = ev.target?.dataset?.act;
       if (act === "cancel") finish(null);
       if (act === "ok") {
@@ -12580,10 +12580,11 @@ document.addEventListener("click", ev => {
     hideModal(closer.dataset.close);
     return;
   }
-  // Click on the dim backdrop closes the modal too. The form card
-  // is the only direct child; everything else (the dim) is the modal
-  // itself. Route through hideModal() so per-modal teardown runs.
-  if (t.matches?.(".modal")) {
+  // Only a genuine press/release on the same backdrop is a dismiss.
+  // Text selections dragged outside the card can also generate a click
+  // targeting the modal. Keep its content and reviewer state intact.
+  // One-shot modals without an id handle their own backdrop dismissal.
+  if (t.id && t.matches?.(".modal") && window.NgsModalBackdrop?.isClick(ev, t)) {
     if (t.id === "sample-loading-modal" || t.id === "report-conflict-modal") return;
     hideModal(t.id);
   }

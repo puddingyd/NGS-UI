@@ -40,7 +40,7 @@ function buildModal() {
                      text: "帳號管理", onclick: () => showTab("accounts") })),
     el("div", { id: "host-settings-body", "data-panel": "hosts" }),
     el("div", { id: "account-admin-body", "data-panel": "accounts", hidden: true })));
-  modal.addEventListener("click", (ev) => { if (ev.target === modal) close(); });
+  modal.addEventListener("click", (ev) => { if (window.NgsModalBackdrop?.isClick(ev, modal)) close(); });
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && modal && !modal.classList.contains("hidden")) close();
   });

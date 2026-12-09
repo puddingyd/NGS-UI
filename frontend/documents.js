@@ -907,10 +907,10 @@
       setPreviewZoom(previewZoom === 1 ? 2 : 1);
     });
     document.getElementById("patient-documents-modal")?.addEventListener("click", event => {
-      if (event.target.id === "patient-documents-modal") close();
+      if (window.NgsModalBackdrop?.isClick(event, event.currentTarget)) close();
     });
     document.getElementById("patient-document-preview")?.addEventListener("click", event => {
-      if (event.target.id === "patient-document-preview") closePreview();
+      if (window.NgsModalBackdrop?.isClick(event, event.currentTarget)) closePreview();
     });
     document.addEventListener("keydown", event => {
       const previewIsOpen = !document.getElementById("patient-document-preview")?.hidden;

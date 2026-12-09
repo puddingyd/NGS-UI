@@ -50,7 +50,7 @@
       </div>`;
     document.body.appendChild(modal);
     modal.addEventListener("click", (event) => {
-      if (event.target === modal || event.target.closest(".ppred-close")) close();
+      if (window.NgsModalBackdrop?.isClick(event, modal) || event.target.closest(".ppred-close")) close();
       const row = event.target.closest(".ppred-disease-row");
       if (row && !event.target.closest("a")) {
         const detail = modal.querySelector(`.ppred-explain[data-for="${row.dataset.id}"]`);

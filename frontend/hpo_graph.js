@@ -294,7 +294,7 @@
       <div class="hpog-body"></div></div>`;
     document.body.appendChild(modal);
     modal.addEventListener("click", (ev) => {
-      if (ev.target === modal || ev.target.closest(".hpog-close")) close();
+      if (window.NgsModalBackdrop?.isClick(ev, modal) || ev.target.closest(".hpog-close")) close();
     });
     modal.querySelector(".hpog-others input").addEventListener("change", (ev) => {
       if (current) load(ev.target.checked);
