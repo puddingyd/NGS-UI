@@ -334,3 +334,28 @@ def test_report_save_preserves_newer_manual_snapshot_and_audits_status(
     assert synced["statuses"] == {"chr1-100-A-G": "1"}
     assert synced["audit"]["chr1-100-A-G"]["reviewer_user_id"] == 9
     assert synced["audit"]["chr1-100-A-G"]["reviewer_username"] == "reviewer"
+
+
+def test_pm3_is_reusable_also_for_revisions_saved_before(tmp_path):
+    """v10.121: PM3 (in trans) is variant-level; stored reusable columns from the
+    old rule are ignored and recomputed from the full criteria."""
+    import sqlite3
+    db = tmp_path / "manual.sqlite"
+    assert manual_acmg.catalog()["criteria"][
+        [c["code"] for c in manual_acmg.catalog()["criteria"]].index("PM3")]["scope"] == "global"
+    manual_acmg.save_assertion(
+        "hg38", "chr1-100-A-G",
+        {"PS3": {"enabled": True, "strength": "supporting"},
+         "PM3": {"enabled": True, "strength": "supporting"},
+         "PS2": {"enabled": True, "strength": "strong"}},
+        reviewer_user_id=1, reviewer_username="cym", source_sample_id="CASE-A", path=db,
+    )
+    with sqlite3.connect(db) as conn:   # what an older version stored (PM3 excluded)
+        conn.execute("UPDATE manual_revisions SET reusable_criteria_json=?, reusable_criteria_text=?, "
+                     "reusable_acmg_score=?, reusable_acmg_classification=?",
+                     ('{"PS3": {"enabled": true, "strength": "supporting"}}', "PS3", 1,
+                      "Uncertain significance"))
+    current = manual_acmg.current_assertion("hg38", "chr1-100-A-G", path=db)
+    assert set(current["reusable_criteria"]) == {"PS3", "PM3"}
+    assert current["reusable_score"] == 2
+    assert "PS2" not in current["reusable_criteria"]

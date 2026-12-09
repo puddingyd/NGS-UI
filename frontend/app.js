@@ -6180,6 +6180,53 @@ function formatAcmgDateTime(value) {
   return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
 }
 
+// What the Manual card shows.  With this case's own judgement ("sample") it
+// is that judgement, applied in full.  Otherwise ("global") it is the part of
+// the latest judgement from another case that carries over: case/family
+// criteria (PS2, PP1, PP4, …) are left out, the same as the classification the
+// card and report use, and the other case's full call is shown below it.
+function acmgManualSource(snapshot, current) {
+  const audit = item => ({
+    reviewer_username: item?.reviewer_username || "",
+    source_sample_id: item?.source_sample_id || "",
+    created_at: item?.created_at || "",
+  });
+  if (snapshot && (snapshot.classification || snapshot.criteria || snapshot.criteria_text)) {
+    const newer = current && current.revision_id && current.revision_id !== snapshot.revision_id
+      && String(current.created_at || "") > String(snapshot.created_at || "")
+      ? current : null;
+    return {
+      scope: "sample",
+      classification: snapshot.classification || "",
+      score: snapshot.score,
+      vus_subclass: snapshot.vus_subclass,
+      criteria: snapshot.criteria,
+      criteria_text: snapshot.criteria_text || "",
+      apply_criteria: snapshot.criteria,
+      ...audit(snapshot),
+      newer,
+    };
+  }
+  if (!current) return {};
+  const reusable = current.reusable_criteria || {};
+  const hasReusable = Object.values(reusable).some(ev => ev?.enabled);
+  const full = current.criteria || {};
+  const excluded = Object.keys(full).filter(code => full[code]?.enabled && !reusable[code]);
+  return {
+    scope: "global",
+    classification: hasReusable ? current.reusable_classification || "" : "",
+    score: hasReusable ? current.reusable_score : "",
+    vus_subclass: current.reusable_vus_subclass,
+    criteria: reusable,
+    criteria_text: hasReusable ? current.reusable_criteria_text || "" : "",
+    apply_criteria: reusable,
+    ...audit(current),
+    full: excluded.length ? current : null,
+    excluded,
+    has_reusable: hasReusable,
+  };
+}
+
 function renderAcmgSourceSummaries() {
   const host = document.getElementById("acmg-source-summaries");
   if (!host || !_acmgEditor) return;
@@ -6195,22 +6242,35 @@ function renderAcmgSourceSummaries() {
     const parsed = sourceCriteria(source, _acmgCatalog);
     const canApply = Object.keys(parsed.criteria).length > 0
       || (key !== "erepo" && !!source.classification);
-    const audit = key === "manual" && source.classification
-      ? [
-          source.reviewer_username ? `reviewer: ${source.reviewer_username}` : "",
-          source.source_sample_id ? `case: ${source.source_sample_id}` : "",
-          source.created_at ? formatAcmgDateTime(source.created_at) : "",
-        ].filter(Boolean).join(" · ")
+    const manualWho = item => [
+      item.reviewer_username ? `reviewer: ${item.reviewer_username}` : "",
+      item.source_sample_id ? `case: ${item.source_sample_id}` : "",
+      item.created_at ? formatAcmgDateTime(item.created_at) : "",
+    ].filter(Boolean).join(" · ");
+    const audit = key === "manual" && source.scope
+      ? `${source.scope === "sample" ? "本個案的判讀" : "沿用其他個案的判讀"} · ${manualWho(source)}`
       : "";
-    const applyNote = key === "manual" && source.classification
-      ? "Apply 不會帶入 case/family-specific criteria"
+    const applyNote = key === "manual" && source.scope === "global"
+      ? (source.has_reusable
+          ? "個案／家族資料（PS2、PM6、PP1、PP4、BS4、BP2、BP5）不帶入其他個案"
+          : "原個案只有個案／家族資料的 criteria，沒有可沿用的部分")
       : key === "inhouse" && source.origin === "pipeline"
         ? "本個案尚未以平台規則重新計算，暫時顯示 pipeline 分類"
       : key === "erepo"
         ? "ClinGen VCEP experts 評估；括號分數由 criteria 推導。僅供對照，Apply 後仍須儲存才成為 manual 判讀"
         : "";
-    const reusableLine = key === "manual" && source.classification
-      ? `Global reusable: ${acmgDisplayClassification(source.reusable_classification, source.reusable_score, source.reusable_vus_subclass) || "—"} (${source.reusable_score ?? "—"}) · ${formatAcmgCriteriaSummary({ criteria_text: source.reusable_criteria_text, criteria: source.reusable_criteria }, _acmgCatalog)}`
+    const fullCall = item => `${acmgDisplayClassification(item.classification, item.score, item.vus_subclass) || "—"} (${item.score ?? "—"}) · ${formatAcmgCriteriaSummary({ criteria_text: item.criteria_text, criteria: item.criteria }, _acmgCatalog)}`;
+    const reusableLine = key !== "manual" ? ""
+      : source.scope === "global" && source.full
+        ? `原個案完整判讀：${fullCall(source.full)}（不帶入 ${source.excluded.join("、")}）`
+      : source.scope === "sample" && source.newer
+        ? `其他個案之後的判讀（${manualWho(source.newer)}）可沿用部分：${fullCall({
+            classification: source.newer.reusable_classification,
+            score: source.newer.reusable_score,
+            vus_subclass: source.newer.reusable_vus_subclass,
+            criteria: source.newer.reusable_criteria,
+            criteria_text: source.newer.reusable_criteria_text,
+          })}`
       : "";
     const displayClass = acmgDisplayClassification(
       source.classification, source.score, source.vus_subclass,
@@ -6440,7 +6500,10 @@ async function openAcmgModal(id, trigger = null) {
       `/samples/${encodeURIComponent(sampleId)}/variants/${encodeURIComponent(id)}/acmg`,
     ) || {};
     const sources = {
-      manual: detail.manual_current || variant.manual_acmg_current || {},
+      manual: acmgManualSource(
+        detail.sample_snapshot || variant.sample_acmg_snapshot || null,
+        detail.manual_current || variant.manual_acmg_current || null,
+      ),
       ...(variant.clingen_vcep_class || variant.clingen_vcep_criteria || variant.clingen_vcep_panel
         ? { erepo: {
             classification: variant.clingen_vcep_class || "",

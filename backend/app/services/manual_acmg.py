@@ -79,8 +79,12 @@ _CRITERION_EVIDENCE_GROUP = {
     for group_order, group in enumerate(EVIDENCE_GROUPS)
     for criterion_order, code in enumerate(group["criteria"])
 }
+# Evidence about this patient or family that does not carry over to another
+# case.  PM3 (in trans) is variant-level since v10.121: ClinGen SVI counts
+# probands across cases and the rule engine takes PM3 from ClinVar reports,
+# so a reviewer's PM3 is reused like PS4.
 CASE_SCOPED_CRITERIA = frozenset({
-    "PS2", "PM3", "PM6", "PP1", "PP4", "BS4", "BP2", "BP5",
+    "PS2", "PM6", "PP1", "PP4", "BS4", "BP2", "BP5",
 })
 
 _DESCRIPTIONS = {
@@ -472,17 +476,10 @@ def _row_to_assertion(row: sqlite3.Row | None) -> dict[str, Any] | None:
     if row is None:
         return None
     full_criteria = json.loads(row["criteria_json"])
-    reusable_json = row["reusable_criteria_json"]
-    if reusable_json:
-        reusable = json.loads(reusable_json)
-        reusable_result = {
-            "criteria": reusable,
-            "criteria_text": row["reusable_criteria_text"] or "",
-            "score": row["reusable_acmg_score"],
-            "classification": row["reusable_acmg_classification"] or "",
-        }
-    else:
-        reusable_result = calculate(reusable_criteria(full_criteria))
+    # Always derived from the full criteria with the current CASE_SCOPED_CRITERIA,
+    # so a change of that set also applies to earlier revisions (the stored
+    # reusable_* columns are only a record of what was reusable at save time).
+    reusable_result = calculate(reusable_criteria(full_criteria))
     score = row["acmg_score"]
     reusable_score = reusable_result["score"]
     return {

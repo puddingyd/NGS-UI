@@ -2682,6 +2682,8 @@ $p_g=1-(1-p_{\min})^k$ 在實作上數值退化（基因 top-10 只剩 11%）；
 
 **規則 v1.19（2026-12-08，使用者決定）：** PS4 也用於 X 性聯隱性（OMIM XL／XLR）基因（`ps4.moi`，原名 `dominant_moi`，加入 XL、XLR）。男性半合子沒有第二個等位基因，PM3（與致病變異 in trans）無法使用，受影響病人數就是適用的證據；條件同顯性（PM2 成立，院內 1／2／4 位、ClinVar 提交者 1–2／3–5／≥6）。體染色體隱性照舊以 PM3 評估。TAFAZZIN c.553A>G：ClinVar 1 個提交者（引用 3 篇文獻）→ PS4_Supporting（Franklin 給 PM3_Strong，相當於 PS4_Strong 的點數，平台較保守）。`validate_engine.py --rule-variants ps4_xlr_off` 可與舊規則比較。規則檔變更使舊結果過期，部署後 `build_engine_results.py --all --force`。
 
+**判讀者 PM3 可沿用（2026-12-09，v10.121，使用者決定）：** 判讀者手動 ACMG 的 PM3 改為可沿用到同一變異的其他個案（與 PS4 相同；原本與 PS2、PP1、PP4 等同列為個案／家族資料，只留在該個案）。理由是 ClinGen SVI 的 PM3 本來就跨個案累計 proband，規則引擎的 PM3 也取自 ClinVar 其他病人的報告。只影響畫面、報告採用的分類；排序點數自 v10.55 起不隨判讀者改變。
+
 **上線後依使用者決定調整的參數（2026-11-24，彙整）：**
 
 | 項目 | 原設計 | 現行 | 出處 |
