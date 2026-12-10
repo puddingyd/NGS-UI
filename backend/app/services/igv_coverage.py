@@ -9,8 +9,11 @@ Everything is found next to the sample's BAM; nothing new is computed in
 the pipeline:
 
 * DRAGEN ``<run>/bam/<ID>.bam`` →
-  ``<run>/other/<ID>/germline_seq/<ID>.{tn,seg,hard-filtered.baf}.bw``
-  (bigWig: igv.js reads these directly with HTTP range requests).
+  ``<run>/other/<ID>/germline_seq/<ID>.{tn,hard-filtered.baf}.bw``
+  (bigWig: igv.js reads these directly with HTTP range requests; tn is
+  log2) and ``<ID>.seg.called`` (segments; ``Segment_Mean`` is a linear
+  ratio, 1 = normal, so it is converted to log2 here — ``seg.bw`` holds
+  the same linear values and would sit 1 unit too high on a log2 axis).
 * NCKUH ``<batch>/<ID>/02_alignment/*.bam`` → ``<batch>/<ID>/05_cnv_sv/``
   ``<ID>.denoisedCR.tsv`` (GATK, WES), ``<ID>.aligned.sorted.cnr`` /
   ``.cns`` (CNVkit, WGS) and ``03_alignment_qc/<ID>.regions.bed.gz``
@@ -20,7 +23,8 @@ the pipeline:
 
 All values except mosdepth depth are log2 copy ratios with 0 = normal.
 GATK's denoised copy ratio is linear and its scale depends on the panel,
-so it is divided by the sample's autosomal median before taking log2.
+so it is divided by the sample's autosomal median before taking log2;
+DRAGEN Segment_Mean is already relative to normal (1) and only log2'd.
 """
 from __future__ import annotations
 
@@ -37,7 +41,7 @@ from pathlib import Path
 # "depth" = raw mean depth (optional, off by default).
 KINDS = {
     "dragen_tn":   ("signal",  "DRAGEN tangent-normalized coverage (log2)"),
-    "dragen_seg":  ("segment", "DRAGEN segments (log2)"),
+    "dragen_seg":  ("segment", "DRAGEN segments (log2)"),  # from .seg.called
     "dragen_baf":  ("baf",     "DRAGEN B-allele frequency"),
     "gatk_cr":     ("signal",  "GATK denoised copy ratio (log2, 相對個案中位數)"),
     "cnvkit_cnr":  ("signal",  "CNVkit bins (log2)"),
@@ -48,6 +52,7 @@ KINDS = {
 # Text formats handled by chromosome_data(); identified by file name so
 # the API never trusts a client-supplied format.
 _TEXT_SUFFIXES = (
+    (".seg.called", "dragen_seg"),
     (".denoisedCR.tsv", "gatk_cr"),
     (".cnr", "cnvkit_cnr"),
     (".cns", "cnvkit_cns"),
@@ -95,11 +100,15 @@ def _dragen_tracks(bam: Path) -> list[dict]:
     sid = bam.name[:-len(".bam")] if bam.name.endswith(".bam") else bam.stem
     folder = bam.parent.parent / "other" / sid / "germline_seq"
     out = []
-    for kind, suffix in (("dragen_tn", ".tn.bw"), ("dragen_seg", ".seg.bw"),
-                         ("dragen_baf", ".hard-filtered.baf.bw")):
-        p = folder / f"{sid}{suffix}"
-        if p.is_file():
-            out.append(_entry(kind, p, fmt="bigwig"))
+    p = folder / f"{sid}.tn.bw"
+    if p.is_file():
+        out.append(_entry("dragen_tn", p, fmt="bigwig"))
+    p = folder / f"{sid}.seg.called"
+    if p.is_file():
+        out.append(_entry("dragen_seg", p, fmt="data"))
+    p = folder / f"{sid}.hard-filtered.baf.bw"
+    if p.is_file():
+        out.append(_entry("dragen_baf", p, fmt="bigwig"))
     return out
 
 
@@ -162,6 +171,7 @@ def _parse(path: Path, kind: str) -> dict:
     """Return {chrom_key: (chrom_name, starts, ends, values)} sorted by start."""
     rows: dict[str, tuple[str, array, array, array]] = {}
     value_col = None
+    chrom_col, start_col, end_col = 0, 1, 2
     with _open_text(path) as fh:
         for line in fh:
             if not line.strip() or line.startswith("@") or line.startswith("#"):
@@ -169,8 +179,18 @@ def _parse(path: Path, kind: str) -> dict:
             parts = line.rstrip("\n").split("\t")
             if kind != "mosdepth" and value_col is None:
                 header = [h.strip() for h in parts]
-                want = "LINEAR_COPY_RATIO" if kind == "gatk_cr" else "log2"
-                alt = "LOG2_COPY_RATIO" if kind == "gatk_cr" else None
+                if kind == "dragen_seg":
+                    want, alt = "Segment_Mean", None
+                    try:
+                        chrom_col = header.index("Chromosome")
+                        start_col = header.index("Start")
+                        end_col = header.index("End")
+                    except ValueError:
+                        raise ValueError(f"{path.name}: 找不到 Chromosome／Start／End 欄")
+                elif kind == "gatk_cr":
+                    want, alt = "LINEAR_COPY_RATIO", "LOG2_COPY_RATIO"
+                else:
+                    want, alt = "log2", None
                 if want in header:
                     value_col = header.index(want)
                     continue
@@ -183,8 +203,8 @@ def _parse(path: Path, kind: str) -> dict:
                 continue
             col = len(parts) - 1 if kind == "mosdepth" else value_col
             try:
-                start = int(parts[1])
-                end = int(parts[2])
+                start = int(parts[start_col])
+                end = int(parts[end_col])
                 value = float(parts[col])
             except (ValueError, IndexError):
                 continue
@@ -193,9 +213,12 @@ def _parse(path: Path, kind: str) -> dict:
             # GATK intervals are 1-based closed; BED-like files 0-based.
             if kind in ("gatk_cr", "gatk_log2"):
                 start -= 1
-            key = _chrom_key(parts[0])
+            if kind == "dragen_seg":
+                # Linear ratio (1 = normal) → log2; 0 or ~0 copies floor.
+                value = max(LOG2_FLOOR, math.log2(value)) if value > 0 else LOG2_FLOOR
+            key = _chrom_key(parts[chrom_col])
             if key not in rows:
-                rows[key] = (parts[0], array("q"), array("q"), array("d"))
+                rows[key] = (parts[chrom_col], array("q"), array("q"), array("d"))
             _, s, e, v = rows[key]
             s.append(start)
             e.append(end)

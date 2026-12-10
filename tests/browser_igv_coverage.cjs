@@ -118,7 +118,7 @@ async function load(page){
     // WGS DRAGEN: own BAM only, coverage for primary + sibling (sibling has none).
     covTracks={'S1.bam':[
       {kind:'dragen_tn',role:'signal',label:'tn',format:'bigwig',path:`${dir}/S1.tn.bw`},
-      {kind:'dragen_seg',role:'segment',label:'seg',format:'bigwig',path:`${dir}/S1.seg.bw`},
+      {kind:'dragen_seg',role:'segment',label:'seg',format:'data',path:`${dir}/S1.seg.called`},
       {kind:'dragen_baf',role:'baf',label:'BAF',format:'bigwig',path:`${dir}/S1.baf.bw`}]};
     await open(page,'WGS',cnv);
     await page.waitForFunction(()=>document.querySelectorAll('#igv-cov-list li').length===1);

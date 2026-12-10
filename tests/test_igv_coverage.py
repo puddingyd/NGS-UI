@@ -24,6 +24,13 @@ def _dragen(root):
     gs.mkdir(parents=True)
     for name in ("tn.bw", "seg.bw", "hard-filtered.baf.bw"):
         (gs / f"26T01814.{name}").write_bytes(b"bw")
+    (gs / "26T01814.seg.called").write_text(
+        "Sample\tChromosome\tStart\tEnd\tNum_Targets\tSegment_Mean\tSegment_Call\n"
+        "26T01814\tchr15\t20212550\t20421468\t76\t3.9473434923420787\t+\n"
+        "26T01814\tchr15\t22707200\t23124083\t278\t0.52090794758619718\t-\n"
+        "26T01814\tchr15\t26504180\t26507360\t3\t1.0127910907983632e-09\t-\n"
+        "26T01814\tchr15\t28724310\t30078569\t1092\t0.99461525581878119\t0\n"
+    )
     return bam
 
 
@@ -54,8 +61,22 @@ def test_dragen_bigwigs_found_next_to_bam(tmp_path):
     bam = _dragen(tmp_path)
     tracks = igv_coverage.tracks_for_bam(bam)
     assert [t["kind"] for t in tracks] == ["dragen_tn", "dragen_seg", "dragen_baf"]
-    assert all(t["format"] == "bigwig" for t in tracks)
+    assert [t["format"] for t in tracks] == ["bigwig", "data", "bigwig"]
     assert tracks[0]["path"].endswith("other/26T01814/germline_seq/26T01814.tn.bw")
+    # Segments come from seg.called (linear Segment_Mean), not seg.bw.
+    assert tracks[1]["path"].endswith("26T01814.seg.called")
+
+
+def test_dragen_segments_converted_to_log2(tmp_path):
+    bam = _dragen(tmp_path)
+    seg = bam.parent.parent / "other" / "26T01814" / "germline_seq" / "26T01814.seg.called"
+    data = igv_coverage.chromosome_data(seg, "chr15")
+    assert data["starts"] == [20212550, 22707200, 26504180, 28724310]
+    v = data["values"]
+    assert math.isclose(v[0], math.log2(3.9473434923420787), abs_tol=1e-4)
+    assert math.isclose(v[1], -0.9409, abs_tol=1e-3)   # 0.52 → about −1 (one copy)
+    assert v[2] == igv_coverage.LOG2_FLOOR             # ~0 copies floored
+    assert math.isclose(v[3], 0.0, abs_tol=0.01)       # 1 → 0 (normal)
 
 
 def test_nckuh_wes_tracks_and_gatk_log2_against_autosomal_median(tmp_path):

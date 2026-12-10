@@ -62,10 +62,10 @@ test('DRAGEN bigWigs become one merged log2 track plus BAF', () => {
     sample_id: '26T01814',
     tracks: [
       { kind: 'dragen_tn', role: 'signal', label: 'tn', format: 'bigwig', path: '/r/x.tn.bw' },
-      { kind: 'dragen_seg', role: 'segment', label: 'seg', format: 'bigwig', path: '/r/x.seg.bw' },
+      { kind: 'dragen_seg', role: 'segment', label: 'seg', format: 'data', path: '/r/x.seg.called' },
       { kind: 'dragen_baf', role: 'baf', label: 'baf', format: 'bigwig', path: '/r/x.baf.bw' },
     ],
-  }, () => [], false);
+  }, () => [{ chr: 'chr1', start: 0, end: 10, value: -1 }], false);
   assert.equal(tracks.length, 2);
   const merged = tracks[0];
   assert.equal(merged.type, 'merged');
@@ -74,6 +74,8 @@ test('DRAGEN bigWigs become one merged log2 track plus BAF', () => {
   assert.equal(merged.tracks.map(t => t.graphType).join(','), 'points,line');
   assert.equal(merged.tracks[0].format, 'bigwig');
   assert.equal(merged.tracks[0].url, '/api/igv/file?path=%2Fr%2Fx.tn.bw');
+  assert.equal(merged.tracks[1].url, undefined);
+  assert.equal(merged.tracks[1].features.length, 1);
   assert.equal(tracks[1].min, 0);
   assert.equal(tracks[1].max, 1);
 });

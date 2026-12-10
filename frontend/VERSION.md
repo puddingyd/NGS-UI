@@ -6,6 +6,10 @@
 
 ## 版本紀錄
 
+### v10.125 — 2026-12-10
+
+- 修正：DRAGEN 個案 IGV 的橘色分段線原本整條偏高約 1（正常區落在 +1、單份缺失落在 +0.5），因為分段檔用的是線性比值（正常 1），灰點卻是 log2（正常 0）。現在分段改讀 DRAGEN 的 `seg.called` 並換算成 log2，橘線會穿過灰點：正常在 0、單份缺失在 −1、重複在 +0.58 以上。
+
 ### v10.124 — 2026-12-10
 
 - 修正：WGS 的大 CNV 按 IGV 不再載入很久、讓 Chrome 出現 out of memory。CNV/SV 開 IGV 時整段先顯示 pipeline 已產生的 coverage 曲線（DRAGEN：tn、分段、BAF；NCKUH WGS：CNVkit；NCKUH WES：GATK 校正後的 copy ratio，可另勾選 mosdepth 原始深度），曲線為 log2、0 為正常。
