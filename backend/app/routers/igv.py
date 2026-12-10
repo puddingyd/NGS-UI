@@ -22,7 +22,7 @@ from fastapi.responses import StreamingResponse
 
 from .. import default_paths
 from ..auth import current_user
-from ..services import host_paths, sample_layout
+from ..services import host_paths, igv_coverage, sample_layout
 
 router = APIRouter(
     prefix="/api/igv",
@@ -56,7 +56,8 @@ def _ref_dir() -> Path:
 
 _SID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _ALLOWED_SUFFIXES = (".bam", ".bai", ".cram", ".crai",
-                     ".fa", ".fai", ".fasta", ".dict", ".gzi", ".2bit")
+                     ".fa", ".fai", ".fasta", ".dict", ".gzi", ".2bit",
+                     ".bw", ".bigwig")
 _CHUNK = 1024 * 1024
 _SIBLING_LIMIT = 2
 _LEGACY_ALIAS_SUFFIXES = ("-dragen", "-nckuh", "-inhouse", "-WES", "-WGS")
@@ -445,6 +446,49 @@ def list_bam_folders(q: str = Query("", max_length=128), limit: int = Query(1000
             if len(out) >= limit:
                 return {"folders": out, "truncated": True}
     return {"folders": out, "truncated": False}
+
+
+_CHROM_RE = re.compile(r"^[A-Za-z0-9_.]{1,64}$")
+_COVERAGE_BAMS_MAX = 8
+
+
+@router.get("/cnv-tracks")
+def list_cnv_tracks(bam: list[str] = Query(...)):
+    """Copy-number coverage files next to each BAM (CNV/SV IGV view).
+
+    The IGV modal shows these for the whole event and only loads reads
+    when the reviewer zooms in (see services/igv_coverage.py)."""
+    if len(bam) > _COVERAGE_BAMS_MAX:
+        raise HTTPException(400, "too many BAMs")
+    out = []
+    for raw in bam:
+        p = Path(raw)
+        if p.suffix.lower() != ".bam" or not _path_ok(p) or not p.is_file():
+            out.append({"bam": raw, "tracks": []})
+            continue
+        tracks = [t for t in igv_coverage.tracks_for_bam(p) if _path_ok(Path(t["path"]))]
+        out.append({"bam": raw, "tracks": tracks})
+    return {"samples": out}
+
+
+@router.get("/cnv-data")
+def cnv_data(path: str = Query(...), chr: str = Query(...),
+             start: int | None = Query(None, ge=0), end: int | None = Query(None, ge=0)):
+    """One chromosome (or range) of a text coverage file (GATK denoised
+    copy ratio, CNVkit .cnr/.cns, mosdepth regions)."""
+    p = Path(path)
+    if not igv_coverage.text_kind(p):
+        raise HTTPException(400, "unsupported file type")
+    if not _CHROM_RE.match(chr or ""):
+        raise HTTPException(400, "invalid chromosome")
+    if not p.is_file():
+        raise HTTPException(404, "not found")
+    if not _path_ok(p):
+        raise HTTPException(403, "forbidden path")
+    try:
+        return igv_coverage.chromosome_data(p, chr, start, end)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(422, f"無法讀取 {p.name}：{exc}")
 
 
 # Common file names we've seen for the hg38 reference. First match wins.

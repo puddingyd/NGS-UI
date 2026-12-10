@@ -3808,6 +3808,22 @@ a.disease-needs-description-star:hover { background: #fff8c5; text-decoration: u
   border-radius: 6px;
   font-size: 12px;
 }
+.igv-cov-section { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
+.igv-cov-section[hidden], .igv-bp-buttons[hidden], #igv-cov-add-btn[hidden], #igv-cov-depth-label[hidden] { display: none; }
+#igv-cov-list { list-style: none; margin: 0 0 6px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+#igv-cov-list li {
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 8px;
+  background: #fff; border: 1px solid var(--border); border-radius: 4px;
+  font-size: 12px;
+}
+#igv-cov-list .igv-bam-label { font-weight: 500; }
+#igv-cov-list .igv-bam-path { color: var(--muted); font-size: 11px; flex: 1; }
+#igv-cov-list .igv-cov-remove { border: 0; background: transparent; cursor: pointer; color: var(--muted); font-size: 14px; padding: 0 4px; }
+#igv-cov-list .igv-cov-remove:hover { color: var(--danger); }
+.igv-cov-foot { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+.igv-cov-foot label { display: inline-flex; gap: 4px; align-items: center; }
+.igv-bp-buttons { display: inline-flex; gap: 6px; }
 .igv-load-row { display: flex; gap: 10px; align-items: center; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
 #igv-load-status { font-size: 12px; }
 

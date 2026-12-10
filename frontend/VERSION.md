@@ -6,6 +6,13 @@
 
 ## 版本紀錄
 
+### v10.124 — 2026-12-10
+
+- 修正：WGS 的大 CNV 按 IGV 不再載入很久、讓 Chrome 出現 out of memory。CNV/SV 開 IGV 時整段先顯示 pipeline 已產生的 coverage 曲線（DRAGEN：tn、分段、BAF；NCKUH WGS：CNVkit；NCKUH WES：GATK 校正後的 copy ratio，可另勾選 mosdepth 原始深度），曲線為 log2、0 為正常。
+- WGS 的 reads 只在放大到 200 kb 以內時才載入；視窗多了「左斷點／右斷點／整段」按鈕，可直接跳到斷點附近看 reads。WES 照舊直接載入 reads。
+- 同 batch 其他樣本預設只加 coverage 曲線比較，不再預設載入它們的 BAM；需要看 reads 時再從下拉選單加入。另修正加入或移除 BAM 後，舊的 IGV 畫面沒有釋放記憶體。
+- 不需重跑分析；舊批次沒有這些 coverage 檔時，只顯示 reads。
+
 ### v10.123 — 2026-12-09
 
 - 新增：二級分析視窗的「執行狀態」多一條進度條，顯示目前階段（準備中、Nextflow、QC 報表）、執行中的步驟、已完成 task 數與預估剩餘時間。按 Resume 重跑時，已完成的步驟直接算進度。
