@@ -19,12 +19,12 @@ import sys
 RAW = "/home/datalake_Raw"
 OUTPUT = "/home/datalake_Intermediate/pipeline/nextflow_output"
 DEFAULTS = {
-    "NGS_UI_SECONDARY_WES_FASTQ_ROOTS": f"{RAW}/NextSeq2000:{RAW}/Other/Reanalysis:/datalake_Raw/Other/Reanalysis",
+    "NGS_UI_SECONDARY_WES_FASTQ_ROOTS": f"{RAW}/NextSeq2000:{RAW}/Other/Reanalysis:/datalake_Raw/Other/Reanalysis:/home/datalake_Intermediate/Other/Reanalysis",
     "NGS_UI_SECONDARY_WGS_FASTQ_ROOTS": f"{RAW}/Novaseq",
     "NGS_UI_INHOUSE_VCF_ROOTS": OUTPUT,
     "NGS_UI_SECONDARY_OUTPUT_ROOT": OUTPUT,
     "NGS_UI_INHOUSE_BAM_ROOT": OUTPUT,
-    "NGS_UI_DRAGEN_VCF_ROOTS": f"{RAW}/Novaseq:/home/datalake_Intermediate/n102968",
+    "NGS_UI_DRAGEN_VCF_ROOTS": f"{RAW}/Novaseq",
     "NGS_UI_DRAGEN_BAM_ROOT": f"{RAW}/Novaseq:/home/datalake_Intermediate/n102968",
     "NGS_UI_TERTIARY_ROOT": "/home/datalake_Intermediate/pipeline/tertiary_output",
 }

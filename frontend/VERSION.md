@@ -6,6 +6,12 @@
 
 ## 版本紀錄
 
+### v10.127 — 2026-12-10
+
+- 二級 WES FASTQ 清單新增 `/datalake_Intermediate/Other/Reanalysis`，其餘 WES／WGS 路徑不變。
+- 三級 DRAGEN VCF 清單不再搜尋 `/datalake_Intermediate/n102968`，保留 NovaSeq 與 In-house Nextflow 來源。已登錄個案、IGV BAM 讀取與分析結果不受影響。
+- 更新後重新整理 FASTQ／VCF 清單即可，不需重跑分析。
+
 ### v10.126 — 2026-12-10
 
 - 調整：CNV/SV 按 IGV 時，事件前後各多看 50%（原本 20%），比較容易拿事件外的正常區域對照，判斷灰點是否真的變低。WES 的 CNV 也改為整段先看 coverage 曲線，放大到 5 Mb 以內才載入 reads。
