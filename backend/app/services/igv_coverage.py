@@ -9,9 +9,8 @@ Everything is found next to the sample's BAM; nothing new is computed in
 the pipeline:
 
 * DRAGEN ``<run>/bam/<ID>.bam`` →
-  ``<run>/other/<ID>/germline_seq/<ID>.{tn,hard-filtered.baf}.bw``
-  (bigWig: igv.js reads these directly with HTTP range requests; tn is
-  log2) and ``<ID>.seg.called`` (segments; ``Segment_Mean`` is a linear
+  ``<run>/other/<ID>/germline_seq/<ID>.tn.bw`` (bigWig: igv.js reads it
+  directly with HTTP range requests; log2) and ``<ID>.seg.called`` (segments; ``Segment_Mean`` is a linear
   ratio, 1 = normal, so it is converted to log2 here — ``seg.bw`` holds
   the same linear values and would sit 1 unit too high on a log2 axis).
 * NCKUH ``<batch>/<ID>/02_alignment/*.bam`` → ``<batch>/<ID>/05_cnv_sv/``
@@ -21,7 +20,11 @@ the pipeline:
   :func:`chromosome_data` parses a file once (cached by size and mtime)
   and returns one chromosome at a time.
 
-All values except mosdepth depth are log2 copy ratios with 0 = normal.
+B-allele frequency comes from the sample's small-variant VCF for both
+pipelines (DRAGEN ``<run>/vcf.gz/<ID>.hard-filtered.vcf.gz``, NCKUH
+``04_snv_indel/<ID>.ensemble.fixed.vcf.gz``), see :func:`baf_data`.
+
+All values except mosdepth depth and BAF are log2 copy ratios with 0 = normal.
 GATK's denoised copy ratio is linear and its scale depends on the panel,
 so it is divided by the sample's autosomal median before taking log2;
 DRAGEN Segment_Mean is already relative to normal (1) and only log2'd.
@@ -31,6 +34,9 @@ from __future__ import annotations
 import bisect
 import gzip
 import math
+import os
+import shutil
+import subprocess
 import threading
 from array import array
 from collections import OrderedDict
@@ -42,7 +48,7 @@ from pathlib import Path
 KINDS = {
     "dragen_tn":   ("signal",  "DRAGEN tangent-normalized coverage (log2)"),
     "dragen_seg":  ("segment", "DRAGEN segments (log2)"),  # from .seg.called
-    "dragen_baf":  ("baf",     "DRAGEN B-allele frequency"),
+    "vcf_baf":     ("baf",     "B-allele frequency (SNV VCF)"),
     "gatk_cr":     ("signal",  "GATK denoised copy ratio (log2, 相對個案中位數)"),
     "cnvkit_cnr":  ("signal",  "CNVkit bins (log2)"),
     "cnvkit_cns":  ("segment", "CNVkit segments (log2)"),
@@ -106,10 +112,21 @@ def _dragen_tracks(bam: Path) -> list[dict]:
     p = folder / f"{sid}.seg.called"
     if p.is_file():
         out.append(_entry("dragen_seg", p, fmt="data"))
-    p = folder / f"{sid}.hard-filtered.baf.bw"
-    if p.is_file():
-        out.append(_entry("dragen_baf", p, fmt="bigwig"))
+    # BAF from the small-variant VCF (same calculation as NCKUH), not
+    # DRAGEN's baf.bw: its zoomed-out means blur a deletion's 0/1 bands.
+    p = _indexed_vcf(bam.parent.parent / "vcf.gz" / f"{sid}.hard-filtered.vcf.gz")
+    if p:
+        out.append(_entry("vcf_baf", p, fmt="baf"))
     return out
+
+
+def _indexed_vcf(path: Path) -> Path | None:
+    if not path.is_file():
+        return None
+    for suffix in (".tbi", ".csi"):
+        if Path(str(path) + suffix).is_file():
+            return path
+    return None
 
 
 def _nckuh_tracks(bam: Path) -> list[dict]:
@@ -137,6 +154,11 @@ def _nckuh_tracks(bam: Path) -> list[dict]:
             small = False
         if small:
             out.append(_entry("mosdepth", p, fmt="data"))
+    snv = sample_dir / "04_snv_indel"
+    p = _first_file(snv, [f"{sid}.ensemble.fixed.vcf.gz"], "*.ensemble.fixed.vcf.gz")
+    p = _indexed_vcf(p) if p else None
+    if p:
+        out.append(_entry("vcf_baf", p, fmt="baf"))
     return out
 
 
@@ -314,3 +336,141 @@ def chromosome_data(path: Path, chrom: str, start: int | None = None,
 def clear_cache() -> None:
     with _cache_lock:
         _cache.clear()
+        _baf_cache.clear()
+
+
+# ── B-allele frequency from the small-variant VCF ─────────────────────
+#
+# BAF = ALT reads / (REF + ALT reads) at biallelic PASS SNVs. The VCF only
+# holds variant sites (het and hom-alt), so:
+#   * folded BAF = 0.5 + |BAF − 0.5|: het ≈ 0.5, hom-alt ≈ 1. A deletion
+#     (one copy left) or LOH has no het sites, so only the top band stays.
+#   * het fraction = share of sites with 0.2 ≤ BAF ≤ 0.8 over consecutive
+#     runs of sites: ≈0.5–0.7 normally, ≈0 across a deletion or LOH (and
+#     on a male chrX). Averaging does not blur it when zoomed out.
+
+BAF_MIN_DEPTH = 10
+HET_LOW, HET_HIGH = 0.2, 0.8
+_BAF_CACHE_SIZE = 4
+_baf_cache: "OrderedDict[tuple, dict]" = OrderedDict()
+
+
+def baf_kind(path: Path) -> bool:
+    return path.name.endswith((".hard-filtered.vcf.gz", ".ensemble.fixed.vcf.gz"))
+
+
+def _bcftools(vcf: Path) -> list[str]:
+    binary = os.environ.get("BCFTOOLS_BIN", "bcftools")
+    if shutil.which(binary):
+        return [binary]
+    from .. import default_paths
+    sif_raw = os.environ.get("NGS_UI_BCFTOOLS_SIF") or os.environ.get("BCFTOOLS_SIF", "")
+    sif = Path(sif_raw) if sif_raw else default_paths.container("bcftools_1.23.1.sif")
+    if sif.is_file() and shutil.which("apptainer"):
+        return ["apptainer", "exec", "--bind", str(vcf.resolve().parent), str(sif), "bcftools"]
+    raise ValueError("找不到 bcftools")
+
+
+def _query_vcf(vcf: Path, chrom: str) -> list[str]:
+    """Lines ``POS<TAB>AD[<TAB>AD…]`` for biallelic PASS SNVs on ``chrom``."""
+    base = _bcftools(vcf)
+    names = [chrom]
+    key = _chrom_key(chrom)
+    names += [f"chr{key}", key] if key != "M" else ["chrM", "MT"]
+    last_err = ""
+    ran = False
+    for name in dict.fromkeys(names):
+        try:
+            proc = subprocess.run(
+                base + ["query", "-r", name,
+                        "-i", 'TYPE="snp" && N_ALT=1 && (FILTER="PASS" || FILTER=".")',
+                        "-f", "%POS[\\t%AD]\\n", str(vcf)],
+                capture_output=True, text=True, timeout=120, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ValueError(f"bcftools 執行失敗：{exc}") from exc
+        if proc.returncode == 0:
+            ran = True
+            if proc.stdout.strip():
+                return proc.stdout.splitlines()
+            continue
+        lines = (proc.stderr or "").strip().splitlines()
+        last_err = lines[-1] if lines else f"exit {proc.returncode}"
+    if ran:
+        return []
+    raise ValueError(f"bcftools query 失敗：{last_err}")
+
+
+def _site_baf(fields: list[str]) -> float | None:
+    """Best sample column (largest REF+ALT depth) → BAF, or None."""
+    best = None
+    for ad in fields:
+        parts = ad.split(",")
+        if len(parts) < 2:
+            continue
+        try:
+            ref, alt = int(parts[0]), int(parts[1])
+        except ValueError:
+            continue
+        depth = ref + alt
+        if best is None or depth > best[0]:
+            best = (depth, alt)
+    if best is None or best[0] < BAF_MIN_DEPTH:
+        return None
+    return best[1] / best[0]
+
+
+def baf_data(vcf: Path, chrom: str) -> dict:
+    """Folded BAF points and het-fraction runs for one chromosome."""
+    if not baf_kind(vcf):
+        raise ValueError("不支援的檔案")
+    st = vcf.stat()
+    key = (str(vcf), st.st_size, st.st_mtime_ns, _chrom_key(chrom))
+    with _cache_lock:
+        hit = _baf_cache.get(key)
+        if hit is not None:
+            _baf_cache.move_to_end(key)
+            return hit
+    pos: list[int] = []
+    baf: list[float] = []
+    for line in _query_vcf(vcf, chrom):
+        fields = line.split("\t")
+        try:
+            p = int(fields[0])
+        except (ValueError, IndexError):
+            continue
+        b = _site_baf(fields[1:])
+        if b is not None:
+            pos.append(p)
+            baf.append(b)
+    order = sorted(range(len(pos)), key=pos.__getitem__)
+    pos = [pos[i] for i in order]
+    baf = [baf[i] for i in order]
+    # Points: thin evenly rather than average (averaging would mix bands).
+    step = max(1, math.ceil(len(pos) / MAX_FEATURES))
+    p_starts = [pos[i] - 1 for i in range(0, len(pos), step)]
+    p_vals = [round(0.5 + abs(baf[i] - 0.5), 3) for i in range(0, len(pos), step)]
+    # Het fraction over runs of consecutive sites; denser data (WGS) gets
+    # longer runs so the curve stays smooth.
+    span_mb = (pos[-1] - pos[0]) / 1e6 if len(pos) > 1 else 0
+    run = 50 if span_mb and len(pos) / span_mb >= 100 else 10
+    h_starts, h_ends, h_vals = [], [], []
+    for i in range(0, len(pos), run):
+        chunk = baf[i:i + run]
+        if len(chunk) < max(3, run // 2):
+            continue
+        het = sum(1 for b in chunk if HET_LOW <= b <= HET_HIGH)
+        h_starts.append(pos[i] - 1)
+        h_ends.append(pos[min(i + run, len(pos)) - 1])
+        h_vals.append(round(het / len(chunk), 3))
+    data = {
+        "kind": "vcf_baf", "chr": chrom, "sites": len(pos),
+        "points": {"starts": p_starts, "values": p_vals},
+        "het": {"starts": h_starts, "ends": h_ends, "values": h_vals, "run": run},
+    }
+    with _cache_lock:
+        _baf_cache[key] = data
+        _baf_cache.move_to_end(key)
+        while len(_baf_cache) > _BAF_CACHE_SIZE:
+            _baf_cache.popitem(last=False)
+    return data

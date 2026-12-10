@@ -22,7 +22,7 @@ from fastapi.responses import StreamingResponse
 
 from .. import default_paths
 from ..auth import current_user
-from ..services import host_paths, igv_coverage, sample_layout
+from ..services import host_paths, igv_coverage, igv_siblings, sample_layout
 
 router = APIRouter(
     prefix="/api/igv",
@@ -60,6 +60,7 @@ _ALLOWED_SUFFIXES = (".bam", ".bai", ".cram", ".crai",
                      ".bw", ".bigwig")
 _CHUNK = 1024 * 1024
 _SIBLING_LIMIT = 2
+_CHROM_RE = re.compile(r"^[A-Za-z0-9_.]{1,64}$")
 _LEGACY_ALIAS_SUFFIXES = ("-dragen", "-nckuh", "-inhouse", "-WES", "-WGS")
 
 
@@ -298,39 +299,33 @@ def _resolve_primary_bam(sid: str) -> tuple[dict | None, str, str]:
 
 
 @router.get("/bams")
-def list_bams(sample_id: str = Query(...)):
-    """Find the BAM for `sample_id` plus up to 2 sibling BAMs from the
-    same batch (for trio / comparison viewing). The frontend can add /
-    remove / swap these in the IGV modal."""
+def list_bams(sample_id: str = Query(...), chrom: str = Query("", max_length=64)):
+    """Find the BAM for `sample_id` plus 2 sibling BAMs from the same
+    batch (for comparison viewing): the samples whose number is closest to
+    the case, same sex first for chrX/chrY (`chrom`). `batch_samples` is
+    the whole batch in that order for the "add another BAM" picker."""
     sid = _validate_sid(sample_id)
+    if chrom and not _CHROM_RE.match(chrom):
+        raise HTTPException(400, "invalid chromosome")
     primary, resolved_sid, resolution = _resolve_primary_bam(sid)
-    siblings: list[dict] = []
+    ranked: list[dict] = []
+    primary_sex = ""
     if primary:
-        if primary.get("source") == "dragen":
+        source = primary.get("source") or ""
+        if source == "dragen":
             run_dir = Path(primary["path"]).parents[1]
-            bam_dir = run_dir / "bam"
-            for sp in sorted(bam_dir.glob("*.bam")) if bam_dir.is_dir() else []:
-                if sp.name.endswith(".repeats.bam"):
-                    continue
-                sib_sid = _sample_id_from_dragen_bam(sp)
-                if sib_sid == resolved_sid:
-                    continue
-                siblings.append(_bam_entry(sib_sid, run_dir, sp, source="dragen"))
-                if len(siblings) >= _SIBLING_LIMIT:
-                    break
+            candidates = [s for s in _dragen_batch_entries(run_dir) if s["sample_id"] != resolved_sid]
         else:
             batch = Path(primary["path"]).parents[2]
-            for sib in sorted(batch.iterdir()):
-                if not sib.is_dir() or sib.name == resolved_sid:
-                    continue
-                sp = _inhouse_bam_for(sib.name, batch)
-                if sp:
-                    siblings.append(_bam_entry(sib.name, batch, sp, source="inhouse"))
-                if len(siblings) >= _SIBLING_LIMIT:
-                    break
+            candidates = [s for s in _inhouse_batch_entries(batch) if s["sample_id"] != resolved_sid]
+        ranked = igv_siblings.rank(resolved_sid, candidates, chrom=chrom, source=source)
+        if igv_siblings.is_sex_chrom(chrom):
+            primary_sex = igv_siblings.sample_sex(resolved_sid, source)
     return {
         "primary": primary,
-        "siblings": siblings,
+        "primary_sex": primary_sex,
+        "siblings": ranked[:_SIBLING_LIMIT],
+        "batch_samples": ranked,
         "requested_sample_id": sid,
         "resolved_sample_id": resolved_sid,
         "resolution": resolution,
@@ -338,6 +333,27 @@ def list_bams(sample_id: str = Query(...)):
         "dragen_roots": [str(r) for r in _DRAGEN_BAM_ROOTS],
         "inhouse_roots": [str(r) for r in _INHOUSE_BAM_ROOTS],
     }
+
+
+def _inhouse_batch_entries(batch: Path) -> list[dict]:
+    out = []
+    for d in sorted(batch.iterdir()) if batch.is_dir() else []:
+        if not d.is_dir():
+            continue
+        p = _inhouse_bam_for(d.name, batch)
+        if p:
+            out.append(_bam_entry(d.name, batch, p, source="inhouse"))
+    return out
+
+
+def _dragen_batch_entries(run_dir: Path) -> list[dict]:
+    bam_dir = run_dir / "bam"
+    out = []
+    for p in sorted(bam_dir.glob("*.bam")) if bam_dir.is_dir() else []:
+        if p.name.endswith(".repeats.bam"):
+            continue
+        out.append(_bam_entry(_sample_id_from_dragen_bam(p), run_dir, p, source="dragen"))
+    return out
 
 
 @router.get("/batch-samples")
@@ -349,25 +365,9 @@ def list_batch_samples(batch: str = Query(...)):
         raise HTTPException(400, "invalid batch name")
     out: list[dict] = []
     for root in _INHOUSE_BAM_ROOTS:
-        bd = root / batch
-        if not bd.is_dir():
-            continue
-        for d in sorted(bd.iterdir()):
-            if not d.is_dir():
-                continue
-            p = _inhouse_bam_for(d.name, bd)
-            if p:
-                out.append(_bam_entry(d.name, bd, p, source="inhouse"))
+        out.extend(_inhouse_batch_entries(root / batch))
     for root in _DRAGEN_BAM_ROOTS:
-        run_dir = root / batch
-        bam_dir = run_dir / "bam"
-        if not bam_dir.is_dir():
-            continue
-        for p in sorted(bam_dir.glob("*.bam")):
-            if p.name.endswith(".repeats.bam"):
-                continue
-            sid = _sample_id_from_dragen_bam(p)
-            out.append(_bam_entry(sid, run_dir, p, source="dragen"))
+        out.extend(_dragen_batch_entries(root / batch))
     return {"batch": batch, "samples": out}
 
 
@@ -448,7 +448,6 @@ def list_bam_folders(q: str = Query("", max_length=128), limit: int = Query(1000
     return {"folders": out, "truncated": False}
 
 
-_CHROM_RE = re.compile(r"^[A-Za-z0-9_.]{1,64}$")
 _COVERAGE_BAMS_MAX = 8
 
 
@@ -487,6 +486,25 @@ def cnv_data(path: str = Query(...), chr: str = Query(...),
         raise HTTPException(403, "forbidden path")
     try:
         return igv_coverage.chromosome_data(p, chr, start, end)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(422, f"無法讀取 {p.name}：{exc}")
+
+
+@router.get("/baf-data")
+def baf_data(path: str = Query(...), chr: str = Query(...)):
+    """Folded B-allele frequency and het fraction for one chromosome,
+    computed from the sample's small-variant VCF."""
+    p = Path(path)
+    if not igv_coverage.baf_kind(p):
+        raise HTTPException(400, "unsupported file type")
+    if not _CHROM_RE.match(chr or ""):
+        raise HTTPException(400, "invalid chromosome")
+    if not p.is_file():
+        raise HTTPException(404, "not found")
+    if not _path_ok(p):
+        raise HTTPException(403, "forbidden path")
+    try:
+        return igv_coverage.baf_data(p, chr)
     except (OSError, ValueError) as exc:
         raise HTTPException(422, f"無法讀取 {p.name}：{exc}")
 

@@ -1257,6 +1257,8 @@ const IGV_ALIGNMENT_VISIBILITY_WINDOW = 5000000;
 // and reads only load once the view is zoomed in to this width.
 const IGV_CNV_WGS_ALIGNMENT_WINDOW = 200000;
 const IGV_BREAKPOINT_FLANK = 2500;
+const IGV_CNV_FLANK_FRACTION = 0.5;
+const IGV_SRY_FLANK_FRACTION = 0.2;
 let _igvLoaded = null;       // Promise → resolves when window.igv exists
 let _igvBrowser = null;       // current igv.js Browser instance
 const _igvBams = [];          // [{label, path, sample_id, batch}]
@@ -1295,8 +1297,9 @@ function _bamIndexUrl(bam) {
 }
 
 // Pick a locus string ("chr1:12345-12545") with padding from a variant
-// payload. SNV/Indel gets ~100bp context; CNV/SV gets 20% flanks so the
-// reviewer can compare coverage around both breakpoints.
+// payload. SNV/Indel gets ~100bp context; CNV/SV gets 50% flanks on each
+// side so the coverage inside the event can be compared with enough
+// normal sequence around it (SRY keeps 20%).
 function _igvLocusFor(v, opts = {}) {
   if (v.specialized?.evidence?.length) {
     const positions = v.specialized.evidence.flatMap(r => {
@@ -1325,13 +1328,10 @@ function _igvLocusFor(v, opts = {}) {
   const end = isCnvSv ? Number(v.END) : start + Math.max(1, (v.REF || "A").length);
   if (!Number.isFinite(start)) return chrom;
   if (!Number.isFinite(end)) return chrom;
-  let pad = isCnvSv ? Math.max(1, Math.ceil((end - start) * 0.2)) : 100;
-  // WES: keep <=5 Mb CNV/SV events inside the alignment track's load
-  // window so read coverage appears without zooming in. WGS shows the
-  // coverage tracks instead and keeps the full 20% flanks.
-  if (isCnvSv && !opts.wgs && end - start <= IGV_ALIGNMENT_VISIBILITY_WINDOW) {
-    pad = Math.min(pad, Math.max(0, Math.floor((IGV_ALIGNMENT_VISIBILITY_WINDOW - (end - start)) / 2)));
-  }
+  // The coverage tracks show the whole view, so the flanks are no longer
+  // trimmed to keep reads loaded (reads appear once zoomed in).
+  const flank = v.igv_mode === "sry" ? IGV_SRY_FLANK_FRACTION : IGV_CNV_FLANK_FRACTION;
+  const pad = isCnvSv ? Math.max(1, Math.ceil((end - start) * flank)) : 100;
   return `${chrom}:${Math.max(1, start - pad)}-${end + pad}`;
 }
 
@@ -1402,7 +1402,22 @@ function _igvCoverageTrackConfigs(sample, dataFor, showDepth) {
     });
   }
   const baf = byRole("baf");
-  if (baf) {
+  if (baf && baf.format === "baf") {
+    // From the SNV VCF: folded BAF (het ≈ 0.5, hom ≈ 1; a deletion or LOH
+    // leaves only the top band) and the share of het sites per run of
+    // sites (≈0 across a deletion / LOH, and on a male chrX).
+    const d = dataFor(baf) || {};
+    out.push({
+      type: "wig", name: `${label} · BAF（對折）`, graphType: "points", pointSize: 2,
+      height: 50, min: 0.5, max: 1, autoscale: false, color: "rgb(37, 99, 235)",
+      features: d.points || [],
+    });
+    out.push({
+      type: "wig", name: `${label} · 異合子比例`, graphType: "bar",
+      height: 40, min: 0, max: 1, autoscale: false, color: "rgb(13, 148, 136)",
+      features: d.het || [],
+    });
+  } else if (baf) {
     out.push({
       type: "wig", name: `${label} · ${baf.label}`, graphType: "points", pointSize: 2,
       height: 50, min: 0, max: 1, autoscale: false, color: "rgb(37, 99, 235)",
@@ -1623,7 +1638,9 @@ async function openIgvModal(variant) {
   // Look up the primary BAM + sibling list for this sample.
   let bamIndex;
   try {
-    bamIndex = await apiFetch(`/igv/bams?sample_id=${encodeURIComponent(sid)}`);
+    const chromParam = _normalizeChrom(variant?.CHROM || "");
+    bamIndex = await apiFetch(`/igv/bams?sample_id=${encodeURIComponent(sid)}`
+      + (chromParam ? `&chrom=${encodeURIComponent(chromParam)}` : ""));
     if (variant?.somatic && variant.somatic_bam) {
       const somaticInfo = await somaticApi(sid);
       const selectedBam = somaticInfo.bams.find(b => b.path === variant.somatic_bam);
@@ -1635,7 +1652,9 @@ async function openIgvModal(variant) {
     _renderIgvBamList();
     return;
   }
-  if (bamIndex?.primary) _igvBams.push(bamIndex.primary);
+  if (bamIndex?.primary) {
+    _igvBams.push(bamIndex.primary_sex ? { ...bamIndex.primary, sex: bamIndex.primary_sex } : bamIndex.primary);
+  }
   // SRY and CNV/SV: only the sample's own BAM is loaded by default; CNV/SV
   // compares siblings through their (light) coverage tracks instead.
   if (_igvIsSry || cnvView) {
@@ -1644,7 +1663,12 @@ async function openIgvModal(variant) {
     for (const sib of (bamIndex?.siblings || [])) _igvBams.push(sib);
   }
   const batch = bamIndex?.primary?.batch;
-  if (batch) {
+  if (Array.isArray(bamIndex?.batch_samples)) {
+    // Already the whole batch, closest numbers first (same sex first on chrX/Y).
+    const resolvedSid = bamIndex?.resolved_sample_id || sid;
+    const candidates = [..._igvSiblings, ...bamIndex.batch_samples].filter(s => s.sample_id !== resolvedSid);
+    _igvSiblings = Array.from(new Map(candidates.map(s => [s.path, s])).values());
+  } else if (batch) {
     try {
       const more = await apiFetch(`/igv/batch-samples?batch=${encodeURIComponent(batch)}`);
       const resolvedSid = bamIndex?.resolved_sample_id || sid;
@@ -1657,7 +1681,7 @@ async function openIgvModal(variant) {
   }
   _renderIgvBamList();
   if (cnvView) {
-    const covBams = [bamIndex?.primary, ...(bamIndex?.siblings || [])].filter(Boolean);
+    const covBams = [_igvBams[0], ...(bamIndex?.siblings || [])].filter(Boolean);
     await _igvAddCoverage(covBams, openSeq);
     if (openSeq !== _igvOpenSeq) return;
     _renderIgvCoverage({ cnvView, wgs });
@@ -1703,15 +1727,15 @@ async function _initIgvBrowser() {
   const build = state.data?.genome_build === "hg19" ? "hg19" : "hg38";
   // A shared y-axis (autoscaleGroup) makes igv.js load every read in view
   // even past the visibility window (Browser.updateViews → getInViewFeatures),
-  // which is what exhausted memory on large WGS CNVs. WGS compares samples
-  // with the coverage tracks instead; WES keeps the shared scale.
-  const coverageAutoscaleGroup = _igvRoiFor(_igvVariant) && !(cnvView && wgs)
+  // which is what exhausted memory on large CNVs. CNV/SV views compare
+  // samples with the coverage tracks instead (only SRY keeps it).
+  const coverageAutoscaleGroup = _igvRoiFor(_igvVariant) && !cnvView
     ? "ngs-ui-cnv-sv-coverage"
     : undefined;
   const variantSource = String(_igvVariant?.source || "").toLowerCase();
-  // WGS CNV/SV reads only appear zoomed in (one BAM by default): give them room.
+  // CNV/SV reads only appear zoomed in (one BAM by default): give them room.
   const alignmentTrackHeight = variantSource === "cnv" || variantSource === "sv"
-    ? (cnvView && wgs ? 150 : 50)
+    ? (cnvView ? 150 : 50)
     : 300;
   const tracks = _igvBams.map(b => ({
     name: b.label,
@@ -1774,13 +1798,33 @@ function _igvCovData(path, chr) {
   return _igvCovDataCache.get(key);
 }
 
+function _igvBafData(path, chr) {
+  const key = `baf|${path}|${chr}`;
+  if (!_igvCovDataCache.has(key)) {
+    const p = apiFetch(`/igv/baf-data?path=${encodeURIComponent(path)}&chr=${encodeURIComponent(chr)}`)
+      .then(res => ({
+        points: (res?.points?.starts || []).map((s, i) => ({ chr, start: s, end: s + 1, value: res.points.values[i] })),
+        het: (res?.het?.starts || []).map((s, i) => ({ chr, start: s, end: res.het.ends[i], value: res.het.values[i] })),
+      }))
+      .catch((e) => {
+        _igvCovDataCache.delete(key);
+        const status = document.getElementById("igv-load-status");
+        if (status) status.textContent = `BAF 讀取失敗：${e.message || e}`;
+        return { points: [], het: [] };
+      });
+    _igvCovDataCache.set(key, p);
+  }
+  return _igvCovDataCache.get(key);
+}
+
 async function _igvCoverageTracksForView() {
   const chr = _normalizeChrom(_igvVariant?.CHROM || "");
   if (!chr || !_igvCoverage.length) return [];
   const textTracks = _igvCoverage.flatMap(s => s.tracks || [])
     .filter(t => t.format !== "bigwig" && (t.role !== "depth" || _igvShowDepth));
   const loaded = new Map();
-  await Promise.all(textTracks.map(async t => loaded.set(t.path, await _igvCovData(t.path, chr))));
+  await Promise.all(textTracks.map(async t => loaded.set(t.path,
+    await (t.format === "baf" ? _igvBafData(t.path, chr) : _igvCovData(t.path, chr)))));
   return _igvCoverage.flatMap(s => _igvCoverageTrackConfigs(s, t => loaded.get(t.path), _igvShowDepth));
 }
 
@@ -1801,14 +1845,14 @@ async function _igvAddCoverage(bams, openSeq = _igvOpenSeq) {
   for (const b of want) {
     const hit = (res?.samples || []).find(s => s.bam === b.path);
     if (!hit?.tracks?.length || _igvCoverage.some(c => c.bam_path === b.path)) continue;
-    _igvCoverage.push({ sample_id: b.sample_id, label: b.sample_id || b.label, bam_path: b.path, tracks: hit.tracks });
+    _igvCoverage.push({ sample_id: b.sample_id, label: b.sample_id || b.label, sex: b.sex || "", bam_path: b.path, tracks: hit.tracks });
     added = true;
   }
   return added;
 }
 
 const IGV_COV_KIND_SHORT = {
-  dragen_tn: "DRAGEN tn", dragen_seg: "DRAGEN seg", dragen_baf: "BAF",
+  dragen_tn: "DRAGEN tn", dragen_seg: "DRAGEN seg", dragen_baf: "BAF", vcf_baf: "BAF（SNV VCF）",
   gatk_cr: "GATK copy ratio", cnvkit_cnr: "CNVkit bins", cnvkit_cns: "CNVkit seg", mosdepth: "mosdepth depth",
 };
 
@@ -1821,7 +1865,7 @@ function _renderIgvCoverage({ cnvView, wgs, loading = false } = {}) {
   const ul = document.getElementById("igv-cov-list");
   ul.innerHTML = _igvCoverage.map((c, i) => `
     <li>
-      <span class="igv-bam-label">${escapeHtml(c.label)}</span>
+      <span class="igv-bam-label">${escapeHtml(c.label + _igvSexTag(c))}</span>
       <span class="igv-bam-path">${escapeHtml((c.tracks || []).map(t => IGV_COV_KIND_SHORT[t.kind] || t.kind).join(" · "))}</span>
       <button type="button" class="igv-cov-remove" data-idx="${i}" title="移除">×</button>
     </li>`).join("");
@@ -1831,7 +1875,7 @@ function _renderIgvCoverage({ cnvView, wgs, loading = false } = {}) {
   document.getElementById("igv-cov-depth").checked = _igvShowDepth;
   const reads = wgs
     ? `reads 只在放大到 ${IGV_CNV_WGS_ALIGNMENT_WINDOW / 1000} kb 以內時載入，可按「左斷點／右斷點」直接看斷點附近。`
-    : "WES 的 reads 照舊載入。";
+    : `reads 只在放大到 ${IGV_ALIGNMENT_VISIBILITY_WINDOW / 1000000} Mb 以內時載入。`;
   document.getElementById("igv-cov-hint").textContent = loading
     ? "查詢 coverage 檔中…"
     : (_igvCoverage.length
@@ -1847,13 +1891,18 @@ function _igvUpdateBreakpointButtons() {
   for (const btn of row.querySelectorAll("button")) btn.disabled = !_igvBrowser;
 }
 
+// "· 男" / "· 女" after a sample label (set for chrX/chrY events only).
+function _igvSexTag(s) {
+  return s?.sex === "XY" ? " · 男" : s?.sex === "XX" ? " · 女" : "";
+}
+
 function _renderIgvBamList() {
   const ul = document.getElementById("igv-bam-list");
   ul.innerHTML = "";
   _igvBams.forEach((b, i) => {
     const li = document.createElement("li");
     li.innerHTML = `
-      <span class="igv-bam-label">${escapeHtml(b.label)}</span>
+      <span class="igv-bam-label">${escapeHtml(b.label + _igvSexTag(b))}</span>
       <span class="igv-bam-path">${escapeHtml(b.path)}</span>
       <button type="button" class="igv-bam-remove" data-idx="${i}" title="移除">×</button>
     `;
@@ -1865,7 +1914,7 @@ function _renderIgvBamList() {
   const opts = ["<option value=\"\">— 加入同 batch 的 sample —</option>"];
   for (const s of _igvSiblings) {
     if (loaded.has(s.path)) continue;
-    opts.push(`<option value="${escapeAttr(s.path)}">${escapeHtml(s.label)}</option>`);
+    opts.push(`<option value="${escapeAttr(s.path)}">${escapeHtml(s.label + _igvSexTag(s))}</option>`);
   }
   sel.innerHTML = opts.join("");
 }

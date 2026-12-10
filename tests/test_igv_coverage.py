@@ -24,6 +24,9 @@ def _dragen(root):
     gs.mkdir(parents=True)
     for name in ("tn.bw", "seg.bw", "hard-filtered.baf.bw"):
         (gs / f"26T01814.{name}").write_bytes(b"bw")
+    (run / "vcf.gz").mkdir()
+    for name in ("26T01814.hard-filtered.vcf.gz", "26T01814.hard-filtered.vcf.gz.tbi"):
+        (run / "vcf.gz" / name).write_bytes(b"vcf")
     (gs / "26T01814.seg.called").write_text(
         "Sample\tChromosome\tStart\tEnd\tNum_Targets\tSegment_Mean\tSegment_Call\n"
         "26T01814\tchr15\t20212550\t20421468\t76\t3.9473434923420787\t+\n"
@@ -60,8 +63,10 @@ def _nckuh(root, sid="26WE0048"):
 def test_dragen_bigwigs_found_next_to_bam(tmp_path):
     bam = _dragen(tmp_path)
     tracks = igv_coverage.tracks_for_bam(bam)
-    assert [t["kind"] for t in tracks] == ["dragen_tn", "dragen_seg", "dragen_baf"]
-    assert [t["format"] for t in tracks] == ["bigwig", "data", "bigwig"]
+    assert [t["kind"] for t in tracks] == ["dragen_tn", "dragen_seg", "vcf_baf"]
+    assert [t["format"] for t in tracks] == ["bigwig", "data", "baf"]
+    # BAF from the SNV VCF (not baf.bw, whose zoomed-out means blur the bands).
+    assert tracks[2]["path"].endswith("vcf.gz/26T01814.hard-filtered.vcf.gz")
     assert tracks[0]["path"].endswith("other/26T01814/germline_seq/26T01814.tn.bw")
     # Segments come from seg.called (linear Segment_Mean), not seg.bw.
     assert tracks[1]["path"].endswith("26T01814.seg.called")
@@ -157,3 +162,68 @@ def test_router_limits_paths_and_kinds(tmp_path, monkeypatch):
         igv.cnv_data(path=str(cr), chr="chr1;rm", start=None, end=None)
     assert e.value.status_code == 400
     assert ".bw" in igv._ALLOWED_SUFFIXES
+
+
+def test_baf_folded_and_het_fraction_from_vcf(tmp_path, monkeypatch):
+    vcf = tmp_path / "S.ensemble.fixed.vcf.gz"
+    vcf.write_bytes(b"vcf")
+    # pos, DV AD, HC AD: the deeper sample column wins; DP < 10 dropped.
+    lines = []
+    for i in range(40):  # normal: alternating het / hom-alt
+        ad = "15,15" if i % 2 == 0 else "0,30"
+        lines.append(f"{1_000_000 + i * 100_000}\t.\t{ad}")
+    for i in range(40):  # deletion: only hom-like (all ALT or all REF-ish)
+        lines.append(f"{10_000_000 + i * 100_000}\t3,27\t.")
+    lines.append("20000000\t2,3\t.")  # too shallow
+    calls = []
+
+    def fake_query(path, chrom):
+        calls.append(chrom)
+        return lines
+    monkeypatch.setattr(igv_coverage, "_query_vcf", fake_query)
+    data = igv_coverage.baf_data(vcf, "chr15")
+    assert data["sites"] == 80
+    pts = data["points"]["values"]
+    assert pts[0] == 0.5 and pts[1] == 1.0 and pts[40] == 0.9
+    assert data["points"]["starts"][0] == 999_999
+    het = data["het"]
+    assert het["run"] == 10
+    assert het["values"][:4] == [0.5, 0.5, 0.5, 0.5]
+    assert het["values"][4:] == [0.0, 0.0, 0.0, 0.0]
+    assert het["starts"][4] == 9_999_999 and het["ends"][4] == 10_900_000
+    # Dense data (WGS: hundreds of sites per Mb) uses runs of 50 sites.
+    monkeypatch.setattr(igv_coverage, "_query_vcf", lambda p, c: [f"{1000 + i}\t10,10" for i in range(200)])
+    assert igv_coverage.baf_data(vcf, "chr2")["het"]["run"] == 50
+    igv_coverage.baf_data(vcf, "15")  # same chromosome key → cached
+    assert calls == ["chr15"]
+
+
+def test_nckuh_baf_vcf_needs_index(tmp_path):
+    bam = _nckuh(tmp_path)
+    snv = bam.parent.parent / "04_snv_indel"
+    snv.mkdir()
+    vcf = snv / "26WE0048.ensemble.fixed.vcf.gz"
+    vcf.write_bytes(b"vcf")
+    assert "vcf_baf" not in [t["kind"] for t in igv_coverage.tracks_for_bam(bam)]
+    (snv / "26WE0048.ensemble.fixed.vcf.gz.tbi").write_bytes(b"tbi")
+    tracks = igv_coverage.tracks_for_bam(bam)
+    assert [t["kind"] for t in tracks] == ["gatk_cr", "mosdepth", "vcf_baf"]
+
+
+def test_baf_router_checks_path_and_name(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    bam = _nckuh(root)
+    monkeypatch.setattr(igv, "_ALL_BAM_ROOTS", (root.resolve(),))
+    monkeypatch.setattr(igv_coverage, "_query_vcf", lambda p, c: ["100\t5,5"])
+    cr = bam.parent.parent / "05_cnv_sv" / "26WE0048.denoisedCR.tsv"
+    with pytest.raises(HTTPException) as e:
+        igv.baf_data(path=str(cr), chr="chr1")
+    assert e.value.status_code == 400
+    vcf = bam.parent.parent / "26WE0048.ensemble.fixed.vcf.gz"
+    vcf.write_bytes(b"vcf")
+    assert igv.baf_data(path=str(vcf), chr="chr1")["points"]["values"] == [0.5]
+    outside = tmp_path / "o.ensemble.fixed.vcf.gz"
+    outside.write_bytes(b"vcf")
+    with pytest.raises(HTTPException) as e:
+        igv.baf_data(path=str(outside), chr="chr1")
+    assert e.value.status_code == 403

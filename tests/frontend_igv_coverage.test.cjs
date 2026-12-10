@@ -23,6 +23,7 @@ function context() {
   });
   const code = [
     'IGV_ALIGNMENT_VISIBILITY_WINDOW', 'IGV_CNV_WGS_ALIGNMENT_WINDOW', 'IGV_BREAKPOINT_FLANK',
+    'IGV_CNV_FLANK_FRACTION', 'IGV_SRY_FLANK_FRACTION',
   ].map(constLine).join('\n') + '\n' + [
     '_bamUrl', '_igvLocusFor', '_igvIsCnvSvView', '_igvAlignmentWindow',
     '_igvBreakpointLoci', '_igvCoverageTrackConfigs',
@@ -33,11 +34,14 @@ function context() {
 
 const cnv = { source: 'cnv', CHROM: '1', POS: 1000001, END: 4000000, sv_type: 'DEL' };
 
-test('WES keeps the 5 Mb clamp; WGS CNV keeps full 20% flanks', () => {
+test('CNV/SV gets 50% flanks on each side (WES and WGS); SRY keeps 20%', () => {
   const c = context();
   const big = { ...cnv, END: 5500000 };  // 4.5 Mb event
-  assert.equal(c._igvLocusFor(big), 'chr1:750001-5750000');
-  assert.equal(c._igvLocusFor(big, { wgs: true }), 'chr1:100001-6400000');
+  assert.equal(c._igvLocusFor(big), 'chr1:1-7750000');
+  assert.equal(c._igvLocusFor(big, { wgs: true }), 'chr1:1-7750000');
+  assert.equal(c._igvLocusFor({ ...cnv, POS: 10000001, END: 10001000 }), 'chr1:9999501-10001500');
+  const sry = { source: 'gene', igv_mode: 'sry', CHROM: 'chrY', POS: 2786855, END: 2787682 };
+  assert.equal(c._igvLocusFor(sry), 'chrY:2786689-2787848');
   // SNV unchanged
   assert.equal(c._igvLocusFor({ CHROM: '1', POS: 500, REF: 'A', ALT: 'G' }, { wgs: true }), 'chr1:400-601');
 });
@@ -98,4 +102,25 @@ test('NCKUH text tracks use inline features; mosdepth only when asked', () => {
   const on = c._igvCoverageTrackConfigs(sample, () => feats, true);
   assert.equal(on.length, 2);
   assert.equal(on[1].graphType, 'bar');
+});
+
+test('VCF BAF becomes folded BAF points plus het-fraction bars', () => {
+  const c = context();
+  const data = {
+    points: [{ chr: 'chr15', start: 99, end: 100, value: 0.55 }],
+    het: [{ chr: 'chr15', start: 99, end: 5000, value: 0.6 }],
+  };
+  const tracks = c._igvCoverageTrackConfigs({
+    sample_id: 'S1',
+    tracks: [{ kind: 'vcf_baf', role: 'baf', label: 'BAF', format: 'baf', path: '/r/S1.hard-filtered.vcf.gz' }],
+  }, () => data, false);
+  assert.equal(tracks.length, 2);
+  assert.equal(tracks[0].name, 'S1 · BAF（對折）');
+  assert.equal(tracks[0].min, 0.5);
+  assert.equal(tracks[0].max, 1);
+  assert.equal(tracks[0].features, data.points);
+  assert.equal(tracks[0].url, undefined);
+  assert.equal(tracks[1].name, 'S1 · 異合子比例');
+  assert.equal(tracks[1].graphType, 'bar');
+  assert.equal(tracks[1].features, data.het);
 });

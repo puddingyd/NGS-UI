@@ -1,10 +1,12 @@
-// IGV CNV/SV coverage view (v10.124): synthetic data only.
+// IGV CNV/SV coverage view (v10.124, v10.126): synthetic data only.
 // Needs Playwright (NODE_PATH), python3 with pysam + pyBigWig, and a local
 // igv.js build because the CDN is not reachable from test hosts:
 //   npm pack igv@2 && tar xzf igv-*.tgz   →  IGV_JS=package/dist/igv.min.js
 // Checks that a large WGS CNV opens with coverage tracks only (no BAM read
 // requests), that the breakpoint button loads reads, that WES still loads
-// reads directly, and that NCKUH text coverage is drawn from /cnv-data.
+// reads for small events, that a large WES CNV loads no reads either, that
+// NCKUH text coverage is drawn from /cnv-data, that the SNV-VCF BAF gives
+// two tracks, and that comparison samples keep the ranked order with sex.
 const {chromium}=require('playwright');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),http=require('node:http'),
   assert=require('node:assert/strict'),{execFileSync}=require('node:child_process');
@@ -45,13 +47,25 @@ execFileSync('python3',['-c',gen,dir]);
 const igvSource=fs.readFileSync(igvJs);
 let requests=[];let ranges=[];
 let covTracks={};
-let cnvDataCalls=[];
+let cnvDataCalls=[];let bafCalls=[];let bamsQuery='';
 const server=http.createServer((req,res)=>{
   const u=new URL(req.url,'http://localhost');const p=u.pathname;
   const json=(v)=>{res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(v));};
   if(p==='/api/auth/me')return json({id:1,username:'boss',name:'B',role:'admin'});
-  if(p==='/api/igv/bams')return json({primary:{label:'S1 (run)',sample_id:'S1',batch:'run',path:`${dir}/S1.bam`,index_path:`${dir}/S1.bam.bai`,source:'dragen'},
-    siblings:[{label:'S2 (run)',sample_id:'S2',batch:'run',path:`${dir}/S2.bam`,index_path:`${dir}/S2.bam.bai`,source:'dragen'}],resolved_sample_id:'S1',roots:[]});
+  if(p==='/api/igv/bams'){
+    bamsQuery=u.search;
+    const s2={label:'S2 (run)',sample_id:'S2',batch:'run',path:`${dir}/S2.bam`,index_path:`${dir}/S2.bam.bai`,source:'dragen',sex:'XY'};
+    const s3={label:'S3 (run)',sample_id:'S3',batch:'run',path:`${dir}/S3.bam`,index_path:`${dir}/S3.bam.bai`,source:'dragen',sex:'XX'};
+    return json({primary:{label:'S1 (run)',sample_id:'S1',batch:'run',path:`${dir}/S1.bam`,index_path:`${dir}/S1.bam.bai`,source:'dragen'},
+      primary_sex:'XY',siblings:[s2],batch_samples:[s2,s3],resolved_sample_id:'S1',roots:[]});
+  }
+  if(p==='/api/igv/baf-data'){
+    bafCalls.push(u.searchParams.get('path'));
+    const starts=[],values=[],hs=[],he=[],hv=[];
+    for(let s=0;s<6_000_000;s+=2000){starts.push(s);values.push(s>=1_000_000&&s<4_000_000?1:((s/2000)%2?0.52:1));}
+    for(let s=0;s<6_000_000;s+=100000){hs.push(s);he.push(s+100000);hv.push(s>=1_000_000&&s<4_000_000?0:0.5);}
+    return json({kind:'vcf_baf',chr:'chr1',sites:starts.length,points:{starts,values},het:{starts:hs,ends:he,values:hv,run:50}});
+  }
   if(p==='/api/igv/batch-samples')return json({samples:[]});
   if(p==='/api/igv/genome')return json({ok:true,config:{id:'hg38',name:'test',
     fastaURL:`/api/igv/file?path=${encodeURIComponent(dir+'/ref.fa')}`,indexURL:`/api/igv/file?path=${encodeURIComponent(dir+'/ref.fa.fai')}`}});
@@ -92,7 +106,7 @@ window.igvTest={setData(d){state.data=d;},open:openIgvModal,browser:()=>_igvBrow
 const bamBytes=()=>ranges.filter(r=>r[0].endsWith('.bam')).reduce((n,[,r])=>{
   const m=/bytes=(\d+)-(\d+)/.exec(r);return n+(m?Math.max(0,+m[2]-Math.max(+m[1],65536)+1):0);},0);
 async function open(page,test,variant){
-  requests=[];ranges=[];cnvDataCalls=[];
+  requests=[];ranges=[];cnvDataCalls=[];bafCalls=[];
   await page.evaluate(([test,variant])=>{
     igvTest.setData({sample_id:'S1',genome_build:'hg38',meta:{Test:test,LIS_ID:'S1'}});
     igvTest.open(variant);
@@ -119,19 +133,24 @@ async function load(page){
     covTracks={'S1.bam':[
       {kind:'dragen_tn',role:'signal',label:'tn',format:'bigwig',path:`${dir}/S1.tn.bw`},
       {kind:'dragen_seg',role:'segment',label:'seg',format:'data',path:`${dir}/S1.seg.called`},
-      {kind:'dragen_baf',role:'baf',label:'BAF',format:'bigwig',path:`${dir}/S1.baf.bw`}]};
+      {kind:'vcf_baf',role:'baf',label:'BAF',format:'baf',path:`${dir}/S1.hard-filtered.vcf.gz`}]};
     await open(page,'WGS',cnv);
     await page.waitForFunction(()=>document.querySelectorAll('#igv-cov-list li').length===1);
     assert.equal(await page.$$eval('#igv-bam-list li',l=>l.length),1,'only the sample BAM by default');
-    assert.ok(await page.$eval('#igv-bam-add-select',s=>[...s.options].some(o=>/S2/.test(o.textContent))),'sibling offered in dropdown');
+    assert.match(bamsQuery,/chrom=chr1/,'event chromosome sent for sibling ranking');
+    assert.deepEqual(await page.$$eval('#igv-bam-add-select option',o=>o.slice(1).map(x=>x.textContent)),
+      ['S2 (run) · 男','S3 (run) · 女'],'ranked siblings with sex in the dropdown');
+    assert.match(await page.textContent('#igv-bam-list'),/S1 \(run\) · 男/);
     assert.match(await page.textContent('#igv-cov-hint'),/200 kb/);
     await load(page);
-    assert.equal(await page.evaluate(()=>[].concat(igvTest.browser().currentLoci())[0].replace(/,/g,"")),'chr1:400001-4600000');
+    assert.equal(await page.evaluate(()=>[].concat(igvTest.browser().currentLoci())[0].replace(/,/g,"")),'chr1:1-5500000');
     assert.ok(requests.some(f=>f.endsWith('S1.tn.bw')),'bigWig read');
     assert.equal(bamBytes(),0,'no BAM read data at the whole-event view');
     const names=await page.evaluate(()=>igvTest.browser().trackViews.map(v=>v.track.name));
     assert.ok(names.includes('S1 copy ratio (log2)'));
-    assert.ok(names.some(n=>/BAF/.test(n)));
+    assert.ok(names.includes('S1 · BAF（對折）'));
+    assert.ok(names.includes('S1 · 異合子比例'));
+    assert.deepEqual(bafCalls,[`${dir}/S1.hard-filtered.vcf.gz`]);
     if(process.env.SHOTS)await page.screenshot({path:`${process.env.SHOTS}/igv-wgs-cnv.png`});
     await page.click('#igv-bp-buttons button[data-bp="left"]');
     await page.waitForTimeout(2500);
@@ -156,6 +175,15 @@ async function load(page){
     await page.check('#igv-cov-depth');
     await page.waitForTimeout(2000);
     assert.ok(cnvDataCalls.includes(`${dir}/S1.regions.bed.gz`));
+    await page.click('[data-close="igv-modal"]');
+
+    // WES large CNV: coverage only at the whole-event view (no shared
+    // autoscale group pulling every read in).
+    await open(page,'WES',cnv);
+    await load(page);
+    assert.equal(await page.evaluate(()=>[].concat(igvTest.browser().currentLoci())[0].replace(/,/g,"")),'chr1:1-5500000');
+    assert.equal(bamBytes(),0,'no BAM read data for a large WES CNV');
+    assert.match(await page.textContent('#igv-cov-hint'),/5 Mb/);
     await page.click('[data-close="igv-modal"]');
 
     // SNV view unchanged: no coverage section, siblings loaded as BAMs.
