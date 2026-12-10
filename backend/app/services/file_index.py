@@ -115,7 +115,13 @@ def discover(roots, previous):
     all_roots = sorted({p for paths in resolved.values() for p in paths})
     files, seen_dirs, errors, skipped, unknown = {}, set(), [], [], []
     old_roots = set((previous or {}).get("scanned_roots", []))
-    optional = {Path("/datalake_Raw/Other/Reanalysis")}
+    # Reanalysis locations may not have been created yet. As for the
+    # existing alternate raw root, a previously scanned root disappearing
+    # is still an error, not a reason to publish an incomplete index.
+    optional = {
+        Path("/datalake_Raw/Other/Reanalysis").resolve(),
+        config.SECONDARY_REANALYSIS_INTERMEDIATE_ROOT.resolve(),
+    }
 
     def visit(folder):
         try:

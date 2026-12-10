@@ -6,10 +6,16 @@
 
 ## 版本紀錄
 
-### v10.127 — 2026-12-10
+### v10.128 — 2026-12-10
 
 - 加速：WES 二級分析結束後產生 QC 報表（report_summary.csv）變快。原本樣本一個接一個算，每個樣本還要依序讀三次 BAM；現在預設同時算 4 個樣本，同一樣本的三次讀取也同時進行。QC 數值與判定完全不變。
 - 需要把新版 `scripts/secondary_qc_report.py` 覆蓋到 DGX2 的 `pipeline_code/scripts/`；UI 產生的指令不用改。
+
+### v10.127 — 2026-12-10
+
+- 二級 WES FASTQ 清單新增 `/datalake_Intermediate/Other/Reanalysis`，其餘 WES／WGS 路徑不變。
+- 三級 DRAGEN VCF 清單不再搜尋 `/datalake_Intermediate/n102968`，保留 NovaSeq 與 In-house Nextflow 來源。已登錄個案、IGV BAM 讀取與分析結果不受影響。
+- 更新後重新整理 FASTQ／VCF 清單即可，不需重跑分析。
 
 ### v10.126 — 2026-12-10
 

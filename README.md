@@ -2,6 +2,8 @@
 
 `scripts/acmg_engine/show_clinvar_record.py VARIATION_ID`：唯讀查某個 ClinVar 紀錄的每筆提交是否被算進 PS4（受影響個案）與原因。
 
+v10.127：二級 WES FASTQ 搜尋新增 `/datalake_Intermediate/Other/Reanalysis`（Reanalysis 配對）；三級 DRAGEN VCF 搜尋移除 `/datalake_Intermediate/n102968`，只留 NovaSeq；其他根、既有個案與 IGV BAM 讀取不變。更新後重新整理檔案索引（主機環境變數 override 須同步調整）。
+
 v10.98：datalake 預設改用 `/datalake_Intermediate`、`/datalake_Raw/datalake_Raw`（本機沒掛時退回 `/home/datalake_*`；已存紀錄的舊路徑讀取時自動換成本機有掛的那個，`services/host_paths.py`）；三級容器自動 bind 這兩個路徑。
 
 v10.97：平台參考資料庫與工具改放各主機本機 `/home/pipeline/reference/hg38/ngs_ui/`（`NGS_UI_BIOTOOLS_DIR`，`scripts/ngs_ui_reference.py` check／relocate／sync）；UI 新增的 custom panel 改存 `NGS_UI_HOME/custom_panels/`（`scripts/move_user_custom_panels.py` 搬移既有的）；CNV rescue 改用 AnnotSV 容器。
