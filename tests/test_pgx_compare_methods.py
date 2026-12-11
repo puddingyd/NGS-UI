@@ -63,3 +63,27 @@ def test_dragen_and_pharmcat_parsing(tmp_path):
     assert m.same(canon, "CYP2C9", ["*2/*1"], d["labels"]) is True
     assert m.same(canon, "CYP2C9", ["Reference/Reference"], ["*1/*1"]) is True
     assert m.same(canon, "CYP2C9", [], ["*1/*1"]) is None
+
+
+def test_trim_drops_gvcf_header_and_info_so_pharmcat_accepts_it(tmp_path):
+    src = tmp_path / "g.vcf"
+    src.write_text("##fileformat=VCFv4.2\n##GVCFBlock0-1=minGQ=0(inclusive),maxGQ=1(exclusive)\n"
+                   "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS\n"
+                   "chr10\t300\t.\tA\t<NON_REF>\t.\tPASS\tEND=300;DP=2\tGT:DP:GQ\t0/0:2:0\n")
+    m.transform_vcf(src, tmp_path / "b.vcf", mode="ref", rule="filter", trim=True)
+    text = (tmp_path / "b.vcf").read_text()
+    assert "GVCFBlock" not in text and records(tmp_path / "b.vcf")[0][7] == "."
+    # PharmCAT 3.2.0 _check_for_gvcf: header GVCFBlock, or ALT <NON_REF>/<*>/. with END block > 1
+    assert "END=" not in text
+
+
+def test_vaf_and_mnp_records(tmp_path):
+    assert m._vaf("30,6") == "0.17" and m._vaf(".") == "." and m._vaf("0,0") == "."
+    src = tmp_path / "hc.vcf"
+    src.write_text(HEAD +
+        "chr10\t94781858\t.\tCG\tTA\t50\t.\t.\tGT:AD\t0/1:20,18\n"
+        "chr10\t94781900\t.\tC\tT\t50\t.\t.\tGT:AD\t0/1:20,18\n"
+        "chr10\t94781950\t.\tCA\tC\t50\t.\t.\tGT:AD\t0/1:20,18\n")
+    assert m.mnp_records(src) == ["chr10:94781858 CG>TA GT=0/1 AD=20,18"]
+    changed = m.transform_vcf(src, tmp_path / "a.vcf", mode="ref", rule="quality", min_gq=20, min_dp=10)
+    assert changed[0]["vaf"] == "0.47"

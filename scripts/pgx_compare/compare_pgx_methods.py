@@ -5,6 +5,9 @@
   A0     GATK HaplotypeCaller on the BAM exactly like PGX_GVCF, no filter
          (should reproduce orig; checks that the re-run matches the pipeline)
   A      the same calls with a genotype-quality filter (--min-gq / --min-dp)
+  *.m0   A0 / A again with --max-mnp-distance 0 (GATK default). PGX_GVCF uses 1,
+         which MERGES adjacent SNPs into one MNP record; PharmCAT positions are
+         single SNPs, so the merged record does not match them
   B      DRAGEN's own hard-filtered gVCF at the PharmCAT positions; calls whose
          FILTER is not PASS are handled like the DRAGEN star allele caller
   C      DRAGEN targeted.json
@@ -69,6 +72,16 @@ def _replace_gt(gt, value):
     return re.sub(r"[^/|]+", value, gt)
 
 
+def _vaf(ad):
+    """Alt read fraction from FORMAT/AD (all ALT alleles together)."""
+    try:
+        depths = [int(x) for x in str(ad).split(",")]
+    except ValueError:
+        return "."
+    total = sum(depths)
+    return f"{sum(depths[1:]) / total:.2f}" if total and len(depths) > 1 else "."
+
+
 def transform_vcf(src, dst, *, mode, rule, min_gq=0, min_dp=0, trim=False):
     """Rewrite one-sample VCF genotypes for PharmCAT.
 
@@ -85,7 +98,10 @@ def transform_vcf(src, dst, *, mode, rule, min_gq=0, min_dp=0, trim=False):
     with _open(src) as fin, open(dst, "w") as fout:
         for line in fin:
             if line.startswith("#"):
-                fout.write(line)
+                # PharmCAT's preprocessor refuses files whose header has gVCF
+                # block definitions, even after the blocks were expanded.
+                if not (trim and line.startswith("##GVCFBlock")):
+                    fout.write(line)
                 continue
             f = line.rstrip("\n").split("\t")
             if len(f) < 10:
@@ -110,6 +126,7 @@ def transform_vcf(src, dst, *, mode, rule, min_gq=0, min_dp=0, trim=False):
                 new = _replace_gt(gt, "0" if mode == "ref" else ".")
                 changed.append({"chrom": f[0], "pos": int(f[1]), "ref": f[3], "alt": f[4],
                                 "gt": gt, "gq": fmt.get("GQ", "."), "dp": fmt.get("DP", "."),
+                                "ad": fmt.get("AD", "."), "vaf": _vaf(fmt.get("AD", ".")),
                                 "filter": f[6], "new_gt": new})
                 gt = new
                 if "GT" in keys:
@@ -126,12 +143,30 @@ def transform_vcf(src, dst, *, mode, rule, min_gq=0, min_dp=0, trim=False):
                     mapping[i] = str(len(kept))
                 gt = re.sub(r"\d+", lambda m: mapping.get(int(m.group()), "."), gt)
                 f[4] = ",".join(kept) or "."
+                f[7] = "."  # drop END= and other gVCF INFO
                 f[8], f[9] = "GT", gt
                 f = f[:10]
             else:
                 f[9] = ":".join(vals[:len(keys)])
             fout.write("\t".join(f) + "\n")
     return changed
+
+
+def mnp_records(vcf):
+    """Records whose REF and ALT are equal-length multi-base substitutions."""
+    out = []
+    with _open(vcf) as fin:
+        for line in fin:
+            if line.startswith("#"):
+                continue
+            f = line.rstrip("\n").split("\t")
+            if len(f) < 10:
+                continue
+            alts = [a for a in f[4].split(",") if not a.startswith("<")]
+            if len(f[3]) > 1 and any(len(a) == len(f[3]) for a in alts):
+                fmt = dict(zip(f[8].split(":"), f[9].split(":")))
+                out.append(f"{f[0]}:{f[1]} {f[3]}>{f[4]} GT={fmt.get('GT', '.')} AD={fmt.get('AD', '.')}")
+    return out
 
 
 def positions_regions(positions_vcf, dst):
@@ -382,19 +417,23 @@ def main(argv=None):
     regions = out / "pharmcat_regions.tsv"
     log(f"PharmCAT 位點 {positions_regions(paths['positions'], regions)} 個")
 
-    # ---- A: GATK HaplotypeCaller like PGX_GVCF
-    hc = out / "A.hc.raw.vcf.gz"
-    if not hc.is_file():
+    # ---- A: GATK HaplotypeCaller like PGX_GVCF (--max-mnp-distance 1), and
+    # the same with 0 (GATK default: adjacent SNPs stay separate records)
+    hcs = {}
+    for suffix, mnp in (("", "1"), (".m0", "0")):
+        hc = out / f"A.hc{suffix}.raw.vcf.gz"
+        hcs[suffix] = hc
+        if hc.is_file():
+            log(f"沿用 {hc}")
+            continue
         (out / "tmp").mkdir(exist_ok=True)
         r.run("gatk_4.6.2.0.sif", [
             "gatk", "--java-options", "-Xmx8g", "HaplotypeCaller",
             "-R", str(paths["fasta"]), "-I", str(paths["bam"]), "-O", str(hc),
             "-L", str(paths["positions"]), "--alleles", str(paths["positions"]),
-            "-ip", "20", "--max-mnp-distance", "1",
+            "-ip", "20", "--max-mnp-distance", mnp,
             "--output-mode", "EMIT_ALL_ACTIVE_SITES", "--sample-name", sid,
-            "--tmp-dir", str(out / "tmp")], label="GATK HaplotypeCaller（同 PGX_GVCF）")
-    else:
-        log(f"沿用 {hc}")
+            "--tmp-dir", str(out / "tmp")], label=f"GATK HaplotypeCaller（--max-mnp-distance {mnp}）")
 
     # ---- B: DRAGEN gVCF at the PharmCAT positions, blocks expanded
     bsub = out / "B.dragen.sites.vcf"
@@ -423,13 +462,18 @@ def main(argv=None):
         r.run("bcftools_1.23.1.sif", ["bcftools", "index", "-t", "-f", str(gz)], label=f"index {gz.name}")
         return gz
 
-    a0 = out / "A0.vcf"
-    transform_vcf(hc, a0, mode="ref", rule="none")
-    variants["A0"] = (bgzip(a0), sid)
+    mnps = {}
+    for suffix, hc in hcs.items():
+        a0 = out / f"A0{suffix}.vcf"
+        transform_vcf(hc, a0, mode="ref", rule="none")
+        variants[f"A0{suffix}"] = (bgzip(a0), sid)
+        mnps[f"A{suffix or '.m1'}"] = mnp_records(hc)
+        for m in modes:
+            a = out / f"A_{m}{suffix}.vcf"
+            changes[f"A_{m}{suffix}"] = transform_vcf(hc, a, mode=m, rule="quality",
+                                                      min_gq=args.min_gq, min_dp=args.min_dp)
+            variants[f"A_{m}{suffix}"] = (bgzip(a), sid)
     for m in modes:
-        a = out / f"A_{m}.vcf"
-        changes[f"A_{m}"] = transform_vcf(hc, a, mode=m, rule="quality", min_gq=args.min_gq, min_dp=args.min_dp)
-        variants[f"A_{m}"] = (bgzip(a), sid)
         b = out / f"B_{m}.vcf"
         changes[f"B_{m}"] = transform_vcf(bsub, b, mode=m, rule="filter", trim=True)
         variants[f"B_{m}"] = (bgzip(b), sample_b)
@@ -464,9 +508,10 @@ def main(argv=None):
 
     print()
     print(f"===== {sid}：各方法結果（比對規則：{rule_name}；≠ 表示與 DRAGEN targeted.json 不同）=====")
-    print(f"A = HaplotypeCaller + GQ>={args.min_gq}、DP>={args.min_dp}；B = DRAGEN gVCF，FILTER 不是 PASS 的非 ref 呼叫"
-          f"；_ref 當 0/0（同 DRAGEN），_nocall 當 ./.")
-    width = 20
+    print(f"A0 = 照 pipeline 重跑 HaplotypeCaller；A = 再加 GQ>={args.min_gq}、DP>={args.min_dp}；"
+          f"B = DRAGEN gVCF，FILTER 不是 PASS 的非 ref 呼叫；_ref 當 0/0（同 DRAGEN），_nocall 當 ./.")
+    print("沒有 .m0 = --max-mnp-distance 1（同 pipeline）；.m0 = --max-mnp-distance 0（相鄰 SNP 不合併）")
+    width = 14
     cut = lambda v: v if len(v) <= width else v[:width - 1] + "…"
     print(f"{'gene':8s} {'來源':12s} " + " ".join(f"{c:{width}s}" for c in cols) + "  ≠DRAGEN")
     for row in rows:
@@ -479,7 +524,12 @@ def main(argv=None):
         print(f"===== {label}：被過濾改寫的呼叫 {len(items)} 個 =====")
         for x in items:
             print(f"  {x['chrom']}:{x['pos']} {x['ref']}>{x['alt']} GT={x['gt']} GQ={x['gq']} DP={x['dp']}"
-                  f" FILTER={x['filter']} -> {x['new_gt']}")
+                  f" AD={x['ad']} VAF={x['vaf']} FILTER={x['filter']} -> {x['new_gt']}")
+    print()
+    for label, items in mnps.items():
+        print(f"===== {label}：HaplotypeCaller 合併成 MNP 的紀錄 {len(items)} 個（PharmCAT 位點是逐一 SNP）=====")
+        for x in items:
+            print(f"  {x}")
     print()
     diff_genes = [row["gene"] for row in rows if any(v == "≠" for k, v in row.items() if k.endswith("=C"))]
     for g in diff_genes:
