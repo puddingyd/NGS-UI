@@ -262,6 +262,10 @@ def run_chunks(samples, variants, args, out, module_text, config, profile, env_s
     wrapper.write_text(rr.wrapper_config(config, out, profile) + ERROR_STRATEGY
                        + resource_config(args.resource))
     codes = {}
+    extra_params = {}
+    if args.skip_optitype:
+        extra_params = skip_optitype_params(module_text)
+        log("不跑 OptiType（--run_pgx_hla false）：HLA-A／HLA-B 這次沒有結果，其他基因照常")
     if args.reuse_optitype:
         reuse_dir = out / "reuse" / "optitype"
         n = stage_optitype(samples, reuse_dir)
@@ -295,7 +299,7 @@ def run_chunks(samples, variants, args, out, module_text, config, profile, env_s
         status, failed = {}, {}
         for v in variants:
             params = {"out_dir": str(out / "results" / v["name"]), "pgx_samplesheet": str(sheet),
-                      "pgx_pipeline_type": "dragen"}
+                      "pgx_pipeline_type": "dragen", **extra_params}
             params_file = cdir / f"params.{v['name']}.json"
             params_file.write_text(json.dumps(params, indent=2) + "\n")
             t0 = time.monotonic()
@@ -436,6 +440,14 @@ def reuse_optitype(text, reuse_dir):
     at = hits[0].end()
     block = block[:at] + snippet + block[at:]
     return text[:start] + block + text[end:]
+
+
+def skip_optitype_params(text):
+    """Nextflow params that turn off PGX_HLA_EXTRACT/PGX_OPTITYPE in the official module
+    (PharmCAT then gets no HLA outside call, as for WES)."""
+    if not re.search(r"\bif\s*\(\s*params\.run_pgx_hla\s*\)", text):
+        raise rr.PatchError("正式 pgx_annotation.nf 沒有 params.run_pgx_hla 開關，無法略過 OptiType")
+    return {"run_pgx_hla": False}
 
 
 def stage_optitype(samples, reuse_dir):
@@ -758,10 +770,14 @@ def main(argv=None):
                     help="覆寫 process 資源，例：PGX_OPTITYPE:cpus=4,memory=16GB,maxForks=6（可重複）")
     ap.add_argument("--reuse-optitype", action="store_true",
                     help="HLA 沿用已發布 07_pgx 的 OptiType 結果（沒有的才跑 OptiType）")
+    ap.add_argument("--skip-optitype", action="store_true",
+                    help="不跑 OptiType（--run_pgx_hla false），HLA-A／HLA-B 沒有結果；其他基因照常")
     ap.add_argument("--keep-work", action="store_true", help="每批完成後保留 Nextflow work")
     ap.add_argument("--dry-run", action="store_true", help="只產生程式，不執行")
     ap.add_argument("--report-only", action="store_true", help="不執行，只用既有結果出報告")
     args = ap.parse_args(argv)
+    if args.skip_optitype and args.reuse_optitype:
+        ap.error("--skip-optitype 與 --reuse-optitype 不能同時使用")
 
     variants = [rr.parse_variant(s) for s in (args.variant or DEFAULT_VARIANTS)]
     names = [v["name"] for v in variants]

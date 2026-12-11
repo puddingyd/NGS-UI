@@ -236,3 +236,27 @@ def test_end_to_end_reuse_optitype(tmp_path, capsys):
     # A sample without a published result still runs OptiType.
     other = out / "results" / "m0" / "26T00002" / "07_pgx" / "26T00002.optitype.tsv"
     assert "*11:01" in other.read_text()
+
+
+def test_skip_optitype_params():
+    assert br.skip_optitype_params("    if (params.run_pgx_hla) {\n") == {"run_pgx_hla": False}
+    with pytest.raises(br.rr.PatchError):
+        br.skip_optitype_params("process PGX_OPTITYPE {\n}\n")
+    with pytest.raises(SystemExit):
+        br.main(["--recall", "x", "--out", "y", "--skip-optitype", "--reuse-optitype"])
+
+
+@pytest.mark.skipif(not os.environ.get("NGS_UI_TEST_NEXTFLOW"), reason="set NGS_UI_TEST_NEXTFLOW")
+def test_end_to_end_skip_optitype(tmp_path, capsys):
+    code, env, ui, recall = _batch_tree(tmp_path)
+    out = tmp_path / "out"
+    rc = br.main(["--recall", str(recall), "--out", str(out), "--code-dir", str(code), "--profile", "dgm",
+                  "--env-script", str(env), "--nextflow", os.environ["NGS_UI_TEST_NEXTFLOW"],
+                  "--tertiary-root", str(tmp_path / "tertiary"), "--variant", "m0:mnp=0", "--skip-optitype"])
+    assert rc == 0, capsys.readouterr().out
+    for sid in (t1.SID, "26T00002"):
+        pdir = out / "results" / "m0" / sid / "07_pgx"
+        assert (pdir / f"{sid}.pharmcat.report.json").is_file()
+        assert not (pdir / f"{sid}.optitype.tsv").exists()
+    params = json.loads((out / "chunks" / "0000" / "params.m0.json").read_text())
+    assert params["run_pgx_hla"] is False
