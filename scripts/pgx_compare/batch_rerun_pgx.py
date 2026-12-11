@@ -173,7 +173,7 @@ def run_nextflow(name, *, code, wrapper, params_file, launch, work, logfile, pro
     logfile.parent.mkdir(parents=True, exist_ok=True)
     counts = Counter()
     failed = {}
-    with open(logfile, "a") as fh:
+    with open(logfile, "a", buffering=1) as fh:  # line-buffered so tail -f shows progress
         fh.write(f"# cd {launch} && bash -lc {shlex.quote(shell)}\n")
         proc = subprocess.Popen(["bash", "-lc", shell], cwd=launch, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, bufsize=1)
