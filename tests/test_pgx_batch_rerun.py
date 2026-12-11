@@ -116,6 +116,12 @@ def test_end_to_end(tmp_path, capsys):
     assert {(c["variant"], c["sample"], c["POS"]) for c in changes} == {
         ("m0_flt", t1.SID, "94942255"), ("m0_gq20", t1.SID, "94942255")}
     assert "相對 prod" in text and "fixed" in text
+    # Per-task timing is traced; cached tasks are not counted again.
+    assert (out / "chunks" / "0000" / "logs" / "prod.trace.1.txt").is_file()
+    times = {r["process"]: r for r in
+             csv.DictReader(open(out / "report" / "process_time.tsv"), delimiter="\t")}
+    assert times["PGX_STELLARPGX"]["tasks"] == "2"
+    assert "各 process 實際執行時間" in text
 
     # Running again does nothing new and only rebuilds the report.
     assert br.main(argv) == 0

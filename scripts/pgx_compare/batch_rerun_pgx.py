@@ -32,6 +32,7 @@ Output (--out):
   report/transitions.tsv                      genes fixed / broken by each variant vs a base
   report/filter_changes.tsv                   calls rewritten by the quality filter
   report/failed_samples.tsv                   samples left out after a failed task
+  report/process_time.tsv                     per-process run time (chunks/<n>/logs/*.trace.*.txt)
   report/summary.json
 The terminal shows only totals.
 
@@ -96,6 +97,10 @@ process {
     tag = { sample_id }
   }
 }
+// Per-task timing for the research record (file set with -with-trace).
+trace.overwrite = true
+trace.raw = true
+trace.fields = 'task_id,hash,process,tag,status,exit,cpus,memory,realtime,duration,%cpu,peak_rss'
 """
 
 
@@ -164,9 +169,12 @@ def write_tsv(path, rows, fields):
 
 
 # ------------------------------------------------------------ running ------
-def run_nextflow(name, *, code, wrapper, params_file, launch, work, logfile, profile, env_script, nextflow):
+def run_nextflow(name, *, code, wrapper, params_file, launch, work, logfile, profile, env_script, nextflow,
+                 trace=None):
     cmd = [nextflow, "-c", str(wrapper), "run", str(code / "pgx_batch.nf"), "-profile", profile,
            "-work-dir", str(work), "-params-file", str(params_file), "-ansi-log", "false", "-resume"]
+    if trace:
+        cmd += ["-with-trace", str(trace)]
     env = (f"if [ -f {shlex.quote(env_script)} ]; then source {shlex.quote(env_script)}; fi; "
            if env_script else "")
     shell = f"umask 0002; {env}exec {shlex.join(cmd)}"
@@ -258,7 +266,8 @@ def run_chunks(samples, variants, args, out, module_text, config, profile, env_s
                 rc, counts, bad = run_nextflow(
                     v["name"], code=codes[v["name"]], wrapper=wrapper, params_file=params_file,
                     launch=cdir / "launch", work=cdir / "work", logfile=logs / f"{v['name']}.log",
-                    profile=profile, env_script=env_script, nextflow=args.nextflow)
+                    profile=profile, env_script=env_script, nextflow=args.nextflow,
+                    trace=logs / f"{v['name']}.trace.{attempt}.txt")
                 total.update(counts)
                 new = {k: f"{v['name']}:{p}" for k, p in bad.items() if k not in failed}
                 failed.update(new)
@@ -297,6 +306,34 @@ def run_chunks(samples, variants, args, out, module_text, config, profile, env_s
 
 
 # ------------------------------------------------------------- report ------
+def process_times(out):
+    """Tasks that actually ran (not cached), from every chunk's trace files."""
+    rows = defaultdict(list)
+    for trace in sorted((Path(out) / "chunks").glob("*/logs/*.trace.*.txt")):
+        with open(trace, newline="") as fh:
+            for r in csv.DictReader(fh, delimiter="\t"):
+                if r.get("status") != "COMPLETED":
+                    continue
+                try:
+                    real = int(r.get("realtime") or 0) / 1000
+                    cpus = int(r.get("cpus") or 1)
+                    rss = int(r.get("peak_rss") or 0)
+                except ValueError:
+                    continue
+                rows[(r.get("process") or "").rsplit(":", 1)[-1]].append((real, cpus, rss))
+    table = []
+    for proc, items in sorted(rows.items()):
+        reals = sorted(x[0] for x in items)
+        table.append({
+            "process": proc, "tasks": len(items),
+            "median_min": round(reals[len(reals) // 2] / 60, 1),
+            "max_min": round(reals[-1] / 60, 1),
+            "cpus": max(x[1] for x in items),
+            "cpu_hours": round(sum(x[0] * x[1] for x in items) / 3600, 1),
+            "max_rss_gb": round(max(x[2] for x in items) / 1e9, 1)})
+    return table
+
+
 def gene_results(pgx_dir, sid):
     rep = Path(pgx_dir) / f"{sid}.pharmcat.report.json"
     if not rep.is_file():
@@ -552,6 +589,9 @@ def build_report(samples, variants, out, base_names, backend=None):
         failed.update(json.loads(f.read_text()).get("failed") or {})
     write_tsv(rep / "failed_samples.tsv", [{"sample": k, "variant_process": v} for k, v in sorted(failed.items())],
               ["sample", "variant_process"])
+    times = process_times(out)
+    write_tsv(rep / "process_time.tsv", times,
+              ["process", "tasks", "median_min", "max_min", "cpus", "cpu_hours", "max_rss_gb"])
     summary = {"rule": rule_name, "samples": len(samples), "results": dict(have),
                "failed_samples": len(failed),
                "variants": {v["name"]: rr.describe(v) for v in variants},
@@ -559,7 +599,8 @@ def build_report(samples, variants, out, base_names, backend=None):
                "mtrn1": dict(mt),
                "filter_changes": dict(Counter(c["variant"] for c in changes)),
                "concordance": {r["column"] + "|" + r["gene"]: r for r in summary_rows},
-               "transitions": trans_rows}
+               "transitions": trans_rows,
+               "process_time": times}
     (rep / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
     print_report(summary, summary_rows, trans_rows, cols_all, base_names, names, rep)
 
@@ -610,6 +651,13 @@ def print_report(summary, summary_rows, trans_rows, cols, base_names, names, rep
         print("被過濾改寫的呼叫數：" + "，".join(f"{k} {v}" for k, v in summary["filter_changes"].items()))
     if summary["mnp_samples"]:
         print("PGX_GVCF 有合併成 MNP 紀錄的個案數：" + "，".join(f"{k} {v}" for k, v in summary["mnp_samples"].items()))
+    if summary.get("process_time"):
+        print()
+        print("===== 各 process 實際執行時間（不含沿用 cache 的 task）=====")
+        print(f"{'process':28s} {'tasks':>6s} {'中位數分':>8s} {'最長分':>8s} {'cpus':>5s} {'CPU 小時':>9s} {'RSS GB':>7s}")
+        for t in summary["process_time"]:
+            print(f"{t['process'][:28]:28s} {t['tasks']:6d} {t['median_min']:8.1f} {t['max_min']:8.1f} "
+                  f"{t['cpus']:5d} {t['cpu_hours']:9.1f} {t['max_rss_gb']:7.1f}")
     print()
     print(f"報告在 {rep}：summary.tsv、transitions.tsv、per_gene.tsv（每例每基因）、filter_changes.tsv")
 
