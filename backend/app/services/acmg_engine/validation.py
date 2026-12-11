@@ -32,7 +32,7 @@ from pathlib import Path
 
 from . import parse as P
 from . import runner
-from .engine import (Context, _clinvar, _primary_row, _ps4, clinvar_adjust, evaluate_variant, frequency_limits,
+from .engine import (Context, _clinvar, _frequency, _primary_row, _ps4, clinvar_adjust, evaluate_variant, frequency_limits,
                      load_rulebook)
 
 ENGINE_CODES = ("PVS1", "PS1", "PM1", "PM2", "PM4", "PM5", "PP2", "PP3", "BA1", "BS1", "BP3", "BP4", "BP7")
@@ -115,6 +115,29 @@ RULE_VARIANTS.update({
     "ps4_cv_off": {"ps4": {"clinvar_strength_by_count": None}},
     # v1.19 added X-linked recessive genes to PS4; this switches them back off
     "ps4_xlr_off": {"ps4": {"moi": ["AD", "XLD"]}},
+})
+
+
+def _recessive_band(flat=None, gene_ratio=None, cap=0.001, **gene) -> dict:
+    cfg = {"enabled": True, "cap": cap}
+    if flat:
+        cfg["max"] = flat
+    if gene_ratio:
+        cfg["gene"] = dict({"enabled": True, "min_stars": 1, "rank": 2, "min_variants": 5,
+                            "ratio": gene_ratio}, **gene)
+    return {"frequency": {"recessive_supporting": cfg}}
+
+
+# Recessive-only genes: PM2_Supporting above the 0.02 % recessive limit (v10.123,
+# origin NPHP3 c.2369T>C at 0.028 %), and gnomAD 2.1.1 exomes used only when
+# gnomAD 4.1 has no value.  Off in the rulebook until these are compared.
+RULE_VARIANTS.update({
+    "pm2_rec_5e-4": _recessive_band(flat=5e-4),
+    "pm2_rec_1e-3": _recessive_band(flat=1e-3),
+    "pm2_rec_gene_x1": _recessive_band(gene_ratio=1.0),
+    "pm2_rec_gene_x0.5": _recessive_band(gene_ratio=0.5),
+    "pm2_rec_gene_x1+5e-4": _recessive_band(flat=5e-4, gene_ratio=1.0),
+    "af_v2_fallback": {"frequency": {"fallback_sources": ["GNOMAD_E_AF_DBNSFP", "GNOMAD_E_EAS_AF_DBNSFP"]}},
 })
 VARIANT_CRITERIA = ("PM1", "PP2", "BS1", "PM2", "PS4")
 
@@ -766,7 +789,9 @@ class _Impact:
 
 
 def _frequency_decision(limits: dict, max_af) -> tuple:
-    return (max_af is not None and max_af > limits["bs1"], (not max_af) or max_af <= limits["pm2"])
+    band = limits.get("pm2_supporting")
+    return (max_af is not None and max_af > limits["bs1"], (not max_af) or max_af <= limits["pm2"],
+            bool(band and max_af and limits["pm2"] < max_af <= band))
 
 
 def _ps4_strength(row, key, ctx, book):
@@ -788,7 +813,11 @@ def _replay_frequency(impact, books, rb, rows, row, key, gene, result, ctx, *, c
             if book["frequency"] != rb["frequency"]:
                 if base is None:
                     base = _frequency_decision(frequency_limits(ctx, rb, gene, key, row=row), max_af)
-                same = _frequency_decision(frequency_limits(ctx, book, gene, key, row=row), max_af) == base
+                book_af = max_af
+                if (book["frequency"].get("fallback_sources") != rb["frequency"].get("fallback_sources")
+                        or book["frequency"]["large_sources"] != rb["frequency"]["large_sources"]):
+                    book_af = _frequency(row, book)["max_af"]      # the variant changes which AF counts
+                same = _frequency_decision(frequency_limits(ctx, book, gene, key, row=row), book_af) == base
             if same and pm2_met and book.get("ps4") != rb.get("ps4"):
                 if ps4_base is None:
                     ps4_base = (_ps4_strength(row, key, ctx, rb),)

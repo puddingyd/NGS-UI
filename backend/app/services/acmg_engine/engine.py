@@ -142,27 +142,61 @@ def _plp_supported(clinvar: dict, expert: str | None) -> bool:
 
 
 # ── frequency ──────────────────────────────────────────────────────────────
+AF_SOURCE_LABEL = {
+    "GNOMAD_E_AF": "gnomAD 4.1 外顯子",
+    "GNOMAD_E_EAS_AF": "gnomAD 4.1 外顯子東亞",
+    "GNOMAD_E_AF_DBNSFP": "gnomAD 2.1.1 外顯子",
+    "GNOMAD_E_EAS_AF_DBNSFP": "gnomAD 2.1.1 外顯子東亞",
+    "GNOMAD_G_AF": "gnomAD 4.1 基因體",
+    "GNOMAD41_JOINT_AF": "gnomAD 4.1 joint",
+    "GNOMAD41_JOINT_EAS_AF": "gnomAD 4.1 joint 東亞",
+    "INHOUSE_AF": "院內",
+}
+
+
 def _frequency(row: dict, rb: dict) -> dict:
+    """Largest population AF of the variant.
+
+    ``frequency.fallback_sources`` (v10.123, unset = all sources count alike)
+    names columns used only when no other large source has a value: gnomAD
+    2.1.1 exomes (dbNSFP) are mostly contained in gnomAD 4.1, with a smaller
+    East Asian sample (about 9,000 people), and taking the maximum of several
+    overlapping small-count estimates lifts rare variants above the PM2 limit."""
     cfg = rb["frequency"]
+    fallback = set(cfg.get("fallback_sources") or ())
     gnomad = {}
     for col in cfg["large_sources"]:
         vals = P.numbers(row.get(col))
         if vals:
             gnomad[col] = max(vals)
+    if fallback and any(col not in fallback for col in gnomad):
+        gnomad = {col: v for col, v in gnomad.items() if col not in fallback}
     inhouse_af = P.first_number(row.get("INHOUSE_AF"))
     inhouse_ac = P.first_number(row.get("INHOUSE_AC"))
     inhouse_an = P.first_number(row.get("INHOUSE_AN"))
     inhouse_ok = (inhouse_af is not None and inhouse_an is not None and inhouse_ac is not None
                   and inhouse_an >= cfg["inhouse_min_an"] and inhouse_ac >= cfg["inhouse_min_ac"])
     values = list(gnomad.values()) + ([inhouse_af] if inhouse_ok else [])
+    max_af = max(values) if values else None
+    source = ""
+    if max_af:
+        source = ("INHOUSE_AF" if inhouse_ok and inhouse_af == max_af
+                  else next((c for c, v in gnomad.items() if v == max_af), ""))
     return {
-        "max_af": max(values) if values else None,
+        "max_af": max_af,
+        "max_source": source,
         "gnomad_max": max(gnomad.values()) if gnomad else None,
         "inhouse_af": inhouse_af,
         "inhouse_an": inhouse_an,
         "inhouse_used": inhouse_ok,
         "sources": gnomad,
     }
+
+
+def _af_text(max_af, freq: dict) -> str:
+    """Max AF with the database it came from, e.g. 0.00028（gnomAD 2.1.1 外顯子東亞）."""
+    label = AF_SOURCE_LABEL.get((freq or {}).get("max_source") or "", "")
+    return f"{_fmt_af(max_af)}（{label}）" if label else _fmt_af(max_af)
 
 
 def _ad_like(ctx: Context, rb: dict) -> bool | None:
@@ -188,7 +222,8 @@ def _recessive_only(ctx: Context) -> bool:
     return bool(ctx.moi) and P.moi_codes(ctx.moi) <= {"AR"}
 
 
-def gene_af_limit(ctx: Context, rb: dict, gene: str, key: str, row: dict | None = None) -> dict | None:
+def gene_af_limit(ctx: Context, rb: dict, gene: str, key: str, row: dict | None = None,
+                  cfg: dict | None = None) -> dict | None:
     """Gene-specific frequency reference (rulebook ``frequency.gene_threshold``).
 
     How common a disease allele can be depends on the disorder: the k-th most
@@ -198,7 +233,8 @@ def gene_af_limit(ctx: Context, rb: dict, gene: str, key: str, row: dict | None 
     misclassified common variant from raising the gene's threshold.  None when
     disabled, the table is not loaded or the gene has fewer than
     ``min_variants`` qualifying variants."""
-    cfg = rb["frequency"].get("gene_threshold") or {}
+    if cfg is None:
+        cfg = rb["frequency"].get("gene_threshold") or {}
     if not cfg.get("enabled") or not gene:
         return None
     if gene in set(cfg.get("exclude_genes") or ()):
@@ -346,8 +382,48 @@ def frequency_limits(ctx: Context, rb: dict, gene: str, key: str, spec: dict | N
             if ratio > 0 and (value > pm2 or not only_raise):
                 pm2, out["pm2_source"] = value, "gene"
                 out["pm2_from"] = f"（{_gene_af_text(gene, glimit)} × {ratio:g}）"
+        if recessive and not ad_like and not xlr:
+            band = recessive_supporting_limit(ctx, rb, gene, key, pm2, out["bs1"])
+            if band:
+                out["pm2_supporting"], out["pm2_supporting_from"] = band["value"], band["text"]
     out["pm2"] = pm2
     return out
+
+
+def recessive_supporting_limit(ctx: Context, rb: dict, gene: str, key: str, pm2: float, bs1: float) -> dict | None:
+    """Upper end of a PM2_Supporting band above the recessive PM2 limit
+    (``frequency.recessive_supporting``, v10.123, off until validated).
+
+    In an autosomal recessive disorder carriers are healthy, so a pathogenic
+    allele can be about as common as the gene's known pathogenic alleles.
+    ClinGen expert panels set recessive PM2 limits from 0.002 % to 0.1 %
+    (CEP290 0.06 %, GAA / ACADVL 0.1 %), so a single 0.02 % limit is too strict
+    for some genes.  Band top = the larger of ``max`` (flat) and the
+    ``gene.rank``-th highest gnomAD AF of the gene's ClinVar P/LP (any variant
+    class, the scored variant left out, ≥``gene.min_variants``) × ``gene.ratio``;
+    never above ``cap`` or BS1.  None when off or not above the PM2 limit.
+    Origin: NPHP3 c.2369T>C (max AF 0.028 %, Franklin PM2 at its gene
+    threshold 0.05 %; known NPHP3 P/LP reach 0.03 %)."""
+    cfg = (rb.get("frequency") or {}).get("recessive_supporting") or {}
+    if not cfg.get("enabled"):
+        return None
+    value, text = 0.0, ""
+    if cfg.get("max"):
+        value, text = float(cfg["max"]), f"隱性遺傳 Supporting 上限 {_fmt_af(float(cfg['max']))}"
+    gcfg = cfg.get("gene") or {}
+    if gcfg.get("enabled"):
+        glimit = gene_af_limit(ctx, rb, gene, key, None, cfg=dict(gcfg, by_class=None, classes=[]))
+        ratio = float(gcfg.get("ratio", 1.0))
+        if glimit and glimit["value"] * ratio > value:
+            value = glimit["value"] * ratio
+            text = f"{_gene_af_text(gene, glimit)} × {ratio:g}"
+    cap = cfg.get("cap")
+    if cap is not None:
+        value = min(value, float(cap))
+    value = min(value, bs1)
+    if value <= pm2:
+        return None
+    return {"value": value, "text": f"（隱性遺傳；{text}）"}
 
 
 IMPRINT_ORIGIN = {"paternal": "父源表現", "maternal": "母源表現"}
@@ -1139,10 +1215,10 @@ def evaluate_variant(rows, context: Context | None = None, rulebook: dict | None
     ba1_threshold = cfg["ba1"] if ba1_threshold is None else ba1_threshold
     if max_af is not None and max_af > ba1_threshold and _vcep_allows(spec, "BA1"):
         if exempt:
-            evidence.append(Evidence("BA1", "not_met", reason=f"最大 AF {_fmt_af(max_af)} > {ba1_threshold}{ba1_from}，但為已知致病變異或例外清單"))
+            evidence.append(Evidence("BA1", "not_met", reason=f"最大 AF {_af_text(max_af, freq)} > {ba1_threshold}{ba1_from}，但為已知致病變異或例外清單"))
             flags.append({"code": "frequency_conflict", "message": "族群頻率高但 ClinVar ≥2★ 致病或列於例外清單"})
         else:
-            evidence.append(_met("BA1", "stand_alone", f"最大 AF {_fmt_af(max_af)} > {ba1_threshold}{ba1_from}", rb))
+            evidence.append(_met("BA1", "stand_alone", f"最大 AF {_af_text(max_af, freq)} > {ba1_threshold}{ba1_from}", rb))
             ba1 = True
     limits = frequency_limits(ctx, rb, gene, key, spec, row)
     bs1_threshold, bs1_from = limits["bs1"], limits["bs1_from"]
@@ -1150,16 +1226,16 @@ def evaluate_variant(rows, context: Context | None = None, rulebook: dict | None
     bs1_text = _fmt_af(bs1_threshold) if bs1_gene else bs1_threshold
     if not ba1 and max_af is not None and max_af > bs1_threshold and _vcep_allows(spec, "BS1"):
         if exempt:
-            evidence.append(Evidence("BS1", "not_met", reason=f"最大 AF {_fmt_af(max_af)} > {bs1_text}，但為已知致病變異或例外清單"))
+            evidence.append(Evidence("BS1", "not_met", reason=f"最大 AF {_af_text(max_af, freq)} > {bs1_text}，但為已知致病變異或例外清單"))
         else:
             mode = (_gene_af_text(gene, limits["gene_limit"]) if bs1_gene
                     else "顯性／X 性聯" if ad_like else ("遺傳模式未知" if ad_like is None else "隱性或混合"))
-            evidence.append(_met("BS1", "strong", f"最大 AF {_fmt_af(max_af)} > {bs1_text}（{mode}）{bs1_from}", rb))
+            evidence.append(_met("BS1", "strong", f"最大 AF {_af_text(max_af, freq)} > {bs1_text}（{mode}）{bs1_from}", rb))
             bs1 = True
     elif (bs1_gene and not ba1 and max_af is not None and max_af > limits["bs1_default"]
           and _vcep_allows(spec, "BS1")):
         # the default threshold would have given BS1: say why the gene's own threshold did not
-        evidence.append(Evidence("BS1", "not_met", reason=f"最大 AF {_fmt_af(max_af)} ≤ {bs1_text}"
+        evidence.append(Evidence("BS1", "not_met", reason=f"最大 AF {_af_text(max_af, freq)} ≤ {bs1_text}"
                                                           f"（{_gene_af_text(gene, limits['gene_limit'])}）"))
     if ba1 or bs1:
         evidence.append(Evidence("PM2", "not_met", reason="族群頻率過高"))
@@ -1184,10 +1260,15 @@ def evaluate_variant(rows, context: Context | None = None, rulebook: dict | None
             note = (("，X 性聯隱性頻率極低（ACMG 2015 原文）" if xlr
                      else "，隱性遺傳頻率極低（ACMG 2015 原文）") if low and not vcep_limit and not pm2_gene else "")
             shown = _fmt_af(limit) if pm2_gene or limits["pm2_source"] == "imprinted" else limit
-            evidence.append(_met("PM2", strength, f"最大 AF {_fmt_af(max_af)} ≤ {shown}{pm2_from}{note}", rb))
+            evidence.append(_met("PM2", strength, f"最大 AF {_af_text(max_af, freq)} ≤ {shown}{pm2_from}{note}", rb))
+        elif limits.get("pm2_supporting") and max_af <= limits["pm2_supporting"]:
+            shown = _fmt_af(limit) if pm2_gene or limits["pm2_source"] == "imprinted" else limit
+            evidence.append(_met("PM2", pm2cfg.get("rare_strength", "supporting"),
+                                 f"最大 AF {_af_text(max_af, freq)} > {shown}{pm2_from}，"
+                                 f"≤ {_fmt_af(limits['pm2_supporting'])}{limits['pm2_supporting_from']}", rb))
         else:
             shown = _fmt_af(limit) if pm2_gene or limits["pm2_source"] == "imprinted" else limit
-            evidence.append(Evidence("PM2", "not_met", reason=f"最大 AF {_fmt_af(max_af)} > {shown}{pm2_from}"))
+            evidence.append(Evidence("PM2", "not_met", reason=f"最大 AF {_af_text(max_af, freq)} > {shown}{pm2_from}"))
 
     # variant effect
     pvs1, splice_fallback = _pvs1(rows, row, ctx, rb, recurrent)

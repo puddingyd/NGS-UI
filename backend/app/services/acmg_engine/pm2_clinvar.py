@@ -1,4 +1,5 @@
-"""PM2 limits checked on every ClinVar variant of dominant genes (v10.114).
+"""PM2 limits checked on every ClinVar variant of dominant genes (v10.114) or of
+recessive-only genes (v10.123, ``inheritance="recessive"``).
 
 The validation report (``validation.py``, section 7) compares rule variants on
 the ClinVar ≥2★ variants seen in our cases only — a few hundred in dominant
@@ -26,12 +27,15 @@ from pathlib import Path
 
 from . import gene_af
 from . import parse as P
-from .engine import Context, _ad_like, _vcep_allows, frequency_limits
+from .engine import Context, _ad_like, _recessive_only, _vcep_allows, frequency_limits
 
 PATHOGENIC = ("P", "LP")
 BENIGN = ("B", "LB")
 AF_BINS = ((0.0, "0（未出現）"), (1e-6, "≤1e-6"), (2e-6, "≤2e-6"), (5e-6, "≤5e-6"),
-           (1e-5, "≤1e-5"), (2e-5, "≤2e-5"), (1e-4, "≤1e-4"), (1e-3, "≤1e-3"), (math.inf, ">1e-3"))
+           (1e-5, "≤1e-5"), (2e-5, "≤2e-5"), (5e-5, "≤5e-5"), (1e-4, "≤1e-4"), (2e-4, "≤2e-4"),
+           (5e-4, "≤5e-4"), (1e-3, "≤1e-3"), (5e-3, "≤5e-3"), (math.inf, ">5e-3"))
+INHERITANCE_LABEL = {"dominant": "顯性基因（OMIM 遺傳模式全為顯性／X 性聯）",
+                     "recessive": "隱性基因（OMIM 遺傳模式只有體染色體隱性）"}
 KIND_CONSEQUENCE = {"lof": "stop_gained", "coding": "missense_variant", "noncoding": "intron_variant"}
 KIND_LABEL = {"lof": "功能喪失型", "coding": "其他改變蛋白", "noncoding": "不改變蛋白"}
 SUPPORTING_LR = 2.08
@@ -75,19 +79,33 @@ def _points(lr: float | None) -> float | None:
     return None if not lr or lr <= 0 else math.log(lr) / math.log(SUPPORTING_LR)
 
 
-def pm2_met(rec: dict, limits: dict, spec: dict) -> bool:
+def pm2_met(rec: dict, limits: dict, spec: dict, book: dict | None = None) -> bool:
     """Engine's PM2 decision for a population frequency alone (no in-house recurrence,
-    no ClinVar exemption from BS1: the label is what is being tested)."""
+    no ClinVar exemption from BS1: the label is what is being tested).  The
+    recessive Supporting band (``pm2_supporting``) counts as met."""
     af = rec["af"]
+    if book and (book.get("frequency") or {}).get("fallback_sources") and "af_v4" in rec:
+        af = rec["af_v4"]
     if af and af > limits["bs1"] and _vcep_allows(spec, "BS1"):
         return False
     if not _vcep_allows(spec, "PM2"):
         return False
-    return not af or af <= limits["pm2"]
+    return not af or af <= max(limits["pm2"], limits.get("pm2_supporting") or 0)
 
 
-def evaluate(records: dict[str, dict], books: dict[str, dict], refs, moi_fn) -> dict:
-    """PM2 decision of every dominant-gene record under each rulebook in ``books``.
+def _selected(ctx: Context, book: dict, inheritance: str):
+    """True / False for the gene's inheritance, None when unknown."""
+    ad_like = _ad_like(ctx, book)
+    if ad_like is None:
+        return None
+    if inheritance == "recessive":
+        return _recessive_only(ctx) and not ad_like
+    return ad_like
+
+
+def evaluate(records: dict[str, dict], books: dict[str, dict], refs, moi_fn,
+             inheritance: str = "dominant") -> dict:
+    """PM2 decision of every dominant- (or recessive-) gene record under each rulebook in ``books``.
 
     ``records`` need ``af`` (engine scale, 0 = absent).  Returns
     ``{"variants": [...], "genes": n, "skipped_not_ad": n}``."""
@@ -100,9 +118,9 @@ def evaluate(records: dict[str, dict], books: dict[str, dict], refs, moi_fn) -> 
         if gene not in moi_cache:
             moi_cache[gene] = moi_fn(gene)
         ctx = Context(test_type="WES", moi=moi_cache[gene], refs=refs)
-        ad_like = _ad_like(ctx, first)
-        if not ad_like:
-            skipped["unknown_moi" if ad_like is None else "not_dominant"] += 1
+        selected = _selected(ctx, first, inheritance)
+        if not selected:
+            skipped["unknown_moi" if selected is None else f"not_{inheritance}"] += 1
             continue
         kind = gene_af.name_kind(rec.get("name") or "")
         row = {"CONSEQUENCE": KIND_CONSEQUENCE[kind]}
@@ -110,7 +128,7 @@ def evaluate(records: dict[str, dict], books: dict[str, dict], refs, moi_fn) -> 
         decisions, sources = {}, {}
         for name, book in books.items():
             limits = frequency_limits(ctx, book, gene, key, spec, row)
-            decisions[name] = pm2_met(rec, limits, spec)
+            decisions[name] = pm2_met(rec, limits, spec, book)
             sources[name] = limits["pm2_source"]
         variants.append(dict(rec, kind=kind, pm2=decisions, source=sources))
     return {"variants": variants, "genes": len({v["gene"] for v in variants}),
@@ -173,14 +191,15 @@ def _fmt(x, digits: int = 2) -> str:
 def render(summary: dict, meta: dict) -> str:
     t = summary["totals"]
     lines = [
-        "# PM2：用 ClinVar 全部已知點位檢查顯性基因的 PM2 上限",
+        f"# PM2：用 ClinVar 全部已知點位檢查{'隱性' if meta.get('inheritance') == 'recessive' else '顯性'}基因的 PM2 上限",
         "",
         f"- 產生時間：{meta.get('generated')}",
         f"- ClinVar：{meta.get('clinvar')}（≥{meta.get('min_stars')}★、germline、單一基因、GRCh38）",
-        f"- 顯性基因（OMIM 遺傳模式全為顯性／X 性聯）：{meta.get('genes')} 個基因，"
+        f"- {INHERITANCE_LABEL.get(meta.get('inheritance') or 'dominant')}：{meta.get('genes')} 個基因，"
         f"P/LP {t.get('P', 0)} 個、B/LB {t.get('B', 0)} 個",
-        f"- 略過：{json.dumps(meta.get('skipped') or {}, ensure_ascii=False)}（遺傳模式未知或非顯性）",
-        "- 頻率：與規則引擎相同的最大 AF（gnomAD genome 整體、dbNSFP exome／joint 整體與東亞）；未出現＝0。",
+        f"- 略過：{json.dumps(meta.get('skipped') or {}, ensure_ascii=False)}（遺傳模式未知或不符）",
+        "- 頻率：與規則引擎相同的最大 AF（gnomAD genome 整體、dbNSFP exome／joint 整體與東亞）；未出現＝0。"
+        "af_v2_fallback 規則只在 gnomAD 4.1（genome、joint）沒有值時才用 gnomAD 2.1.1 exome。",
         "",
         "## 1. 各頻率區間的 P/LP 與 B/LB",
         "",
@@ -203,7 +222,8 @@ def render(summary: dict, meta: dict) -> str:
     lines += [
         "## 2. 各規則的 PM2",
         "",
-        "「新增」＝目前規則沒有 PM2、這個規則有；新增部分的 LR 若明顯低於 2.08，表示這段頻率區間不足以給 Supporting。",
+        "「新增」＝目前規則沒有 PM2、這個規則有；新增部分的 LR 若明顯低於 2.08，表示這段頻率區間不足以給 Supporting。"
+        "隱性基因的 pm2_rec_* 規則新增的是 Supporting 區間（原本 ≤0.02% 的 Moderate 不變）。",
         "",
         "| 規則 | PM2 P/LP | PM2 B/LB | LR | 新增 P/LP | 新增 B/LB | 新增部分 LR | 相當點數 | 移除 P/LP | 移除 B/LB |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -216,8 +236,9 @@ def render(summary: dict, meta: dict) -> str:
         if r["new_by_kind"]:
             parts = [f"{KIND_LABEL.get(k, k)} {c.get('P', 0)}／{c.get('B', 0)}" for k, c in sorted(r["new_by_kind"].items())]
             lines.append(f"- {name}：" + "、".join(parts))
-    lines += ["", "## 3. 印記基因", "", "| 基因 | P/LP | B/LB | P/LP 中 AF>0 最高 5 個 | B/LB 中 AF>0 最低 5 個 |",
-              "|---|---:|---:|---|---|"]
+    if summary["imprinted"]:
+        lines += ["", "## 3. 印記基因", "", "| 基因 | P/LP | B/LB | P/LP 中 AF>0 最高 5 個 | B/LB 中 AF>0 最低 5 個 |",
+                  "|---|---:|---:|---|---|"]
     for gene, c in summary["imprinted"].items():
         pa = "、".join(f"{x:.2e}" for x in c["p_af"]) or "—"
         ba = "、".join(f"{x:.2e}" for x in c["b_af"]) or "—"
@@ -232,6 +253,12 @@ def render(summary: dict, meta: dict) -> str:
         "- indel 只有 gnomAD genome 頻率（dbNSFP 只有 SNV），可能低估。",
         "- 只算族群頻率決定的 PM2（BS1／VCEP 規格會擋），不含院內重複出現；遺傳模式取 OMIM（基因層級＋疾病行）。",
     ]
+    if meta.get("inheritance") == "recessive":
+        lines += [
+            "- 隱性基因的 B/LB 多半是較常見的帶因變異，ClinVar 對罕見隱性 missense 常停在 VUS；"
+            "在 0.02%–0.1% 區間 P/LP 與 B/LB 的個數都不多，LR 只能看方向。",
+            "- 隱性基因的 P/LP 有不少是始祖效應（founder）的常見致病變異，會讓較高頻率區間的 LR 偏高。",
+        ]
     return "\n".join(lines) + "\n"
 
 
@@ -243,24 +270,24 @@ def write_outputs(out_dir: Path, summary: dict, meta: dict, variants: list[dict]
                                                      indent=2, default=str), encoding="utf-8")
     names = list(books)
     with open(out_dir / "variants.tsv", "w", encoding="utf-8") as handle:
-        handle.write("\t".join(["variant_key", "gene", "name", "label", "stars", "kind", "af"]
+        handle.write("\t".join(["variant_key", "gene", "name", "label", "stars", "kind", "af", "af_v4"]
                                + [f"pm2:{n}" for n in names]) + "\n")
         for v in sorted(variants, key=lambda x: (x["gene"], x["variant_key"])):
             if not any(v["pm2"][n] != v["pm2"][names[0]] for n in names):
                 continue                       # only the variants some rule changes
             handle.write("\t".join([v["variant_key"], v["gene"], v.get("name") or "", v["label"], str(v["stars"]),
-                                    v["kind"], f"{v['af']:.3g}"] + ["1" if v["pm2"][n] else "0" for n in names]) + "\n")
+                                    v["kind"], f"{v['af']:.3g}", f"{v.get('af_v4', v['af']):.3g}"] + ["1" if v["pm2"][n] else "0" for n in names]) + "\n")
 
 
 def run(*, variant_summary: Path, gnomad_dir: Path, dbnsfp: list[Path], out_dir: Path, refs, moi_fn,
         books: dict[str, dict], imprinted: set[str], min_stars: int = 2, threads: int = 4,
-        progress=None) -> dict:
+        progress=None, inheritance: str = "dominant") -> dict:
     say = progress or (lambda msg: None)
     started = time.time()
     say(f"讀取 ClinVar variant_summary（約 800 萬列，需數分鐘）：{variant_summary}")
     records = collect(variant_summary, min_stars)
     say(f"ClinVar P/LP＋B/LB ≥{min_stars}★：{len(records)} 個變異（{time.time() - started:.0f} 秒）")
-    # dominant genes only (the PM2 limit being tested applies to them), before the AF lookup
+    # genes of the tested inheritance only (the PM2 limit applies to them), before the AF lookup
     first = next(iter(books.values()))
     moi_cache: dict[str, set | None] = {}
     keep = {}
@@ -268,22 +295,24 @@ def run(*, variant_summary: Path, gnomad_dir: Path, dbnsfp: list[Path], out_dir:
         gene = rec["gene"]
         if gene not in moi_cache:
             moi_cache[gene] = moi_fn(gene)
-        if _ad_like(Context(moi=moi_cache[gene]), first):
+        if _selected(Context(moi=moi_cache[gene]), first, inheritance):
             keep[key] = rec
-    say(f"顯性基因：{len(keep)} 個變異；查 gnomAD 頻率")
+    say(f"{'隱性' if inheritance == 'recessive' else '顯性'}基因：{len(keep)} 個變異；查 gnomAD 頻率")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     genome, extra = gene_af.lookup_af(keep, gnomad_dir=gnomad_dir, dbnsfp=dbnsfp, workdir_parent=out_dir,
                                       threads=threads, progress=say)
     for key, rec in keep.items():
-        rec["af"] = gene_af.combine(genome.get(key), extra.get(key) or [])["af"]
-    result = evaluate(keep, books, refs, lambda g: moi_cache.get(g) if g in moi_cache else moi_fn(g))
+        combined = gene_af.combine(genome.get(key), extra.get(key) or [])
+        rec["af"], rec["af_v4"] = combined["af"], combined["af_v4"]
+    result = evaluate(keep, books, refs, lambda g: moi_cache.get(g) if g in moi_cache else moi_fn(g), inheritance)
     skipped = Counter(result["skipped"])
     for key, rec in records.items():
         if key not in keep:
-            skipped["unknown_moi" if not moi_cache.get(rec["gene"]) else "not_dominant"] += 1
-    summary = summarise(result["variants"], books, imprinted)
+            skipped["unknown_moi" if not moi_cache.get(rec["gene"]) else f"not_{inheritance}"] += 1
+    summary = summarise(result["variants"], books, imprinted if inheritance == "dominant" else set())
     meta = {"generated": time.strftime("%Y-%m-%d %H:%M"), "clinvar": str(variant_summary), "min_stars": min_stars,
+            "inheritance": inheritance,
             "genes": result["genes"], "skipped": dict(skipped), "rules": list(books),
             "seconds": round(time.time() - started)}
     write_outputs(out_dir, summary, meta, result["variants"], books)
