@@ -7,14 +7,14 @@
 - 程式：`scripts/pgx_compare/`（說明見 AGENTS.md 第 7 節）
 - 平台現行的比對規則與人工採用流程：`docs/ops/PGX_DRAGEN_CONCORDANCE.md`
 
-## 目前進度（2026-12-11 13:30）
+## 目前進度（2026-12-11 13:15）
 
 | 步驟 | 狀態 |
 |---|---|
 | 1. 單例找出 CYP2C9 不一致的原因（26T01086） | 完成 |
 | 2. 盤點可重跑的 DRAGEN WGS 個案 | 完成：26T 共 1,926 例全部可重跑 |
 | 3. 批次重跑程式與 10 例試跑 | 完成 |
-| 4. 決定全量重跑的方式（時間、主機、要不要分 DGM／DGX） | 瓶頸是 OptiType，而 HLA 這次不比較；建議沿用已發布的 OptiType 結果（`--reuse-optitype`），全量估計可在一天內跑完，待使用者決定 |
+| 4. 決定全量重跑的方式（時間、主機、要不要分 DGM／DGX） | 已決定沿用已發布的 OptiType 結果（`--reuse-optitype`）；試跑 10 例重跑結果與已發布完全相同。全量重跑待使用者執行 |
 | 5. HLA-A／HLA-B 的比較對象 | DRAGEN 沒有開 HLA；使用者決定這次不比較 HLA，只看 OptiType 結果的頻率與分型成功率 |
 | 6. 全量重跑 1,926 例 | 未開始 |
 | 7. 決定過濾規則並修改正式 pipeline | 未開始 |
@@ -122,6 +122,7 @@ PGX_MTRN1 的 mpileup VCF 會發布到 `results/<變體>/<ID>/pgx_mtrn1/`，報�
 - 下一批起每個 task 都有 trace（含 %cpu、peak_rss），用來決定 `--resource PGX_OPTITYPE:cpus=…,memory=…` 的值。
 - 主機資源與宣告（2026-12-11 使用者提供）：DGM 64 核、記憶體 125 GB。OptiType 為 `process_medium`，dgm profile 宣告 8 cpus、32 GB。Nextflow local executor 依宣告的記憶體排程，125 GB 只放得下 3 個 32 GB，再扣掉同時在跑的其他 process，所以實際約 2.5 個；CPU 其實夠同時跑 8 個。限制來自記憶體宣告，不是主機真的不夠。
 - HLA 這次不比較，OptiType 重跑只會重現已發布的結果。批次程式新增 `--reuse-optitype`：已發布 07_pgx 有 `{ID}.optitype.tsv` 的個案直接沿用（PGX_OPTITYPE 改為複製該檔），沒有的才跑 OptiType；PharmCAT 的 HLA outside call 與正式結果相同。沿用後每例只剩約 30 秒的工作，以 64 核同時 8 個估計，prod 約 2～3 小時、其他三個變體各約 1 小時（估計值，待實際跑完更新）。先以試跑 10 例確認重跑與已發布的 OptiType 結果相同，再決定採用。
+- OptiType 再現性（2026-12-11）：試跑 10 例重跑的 `optitype.tsv` 與已發布檔逐字相同（same 10、diff 0），所以沿用已發布結果不改變 HLA outside call。使用者決定全量採用 `--reuse-optitype`。
 
 一致率（平台比對規則；四個變體與 published 完全相同）：
 
@@ -187,7 +188,7 @@ PGX_MTRN1 的 mpileup VCF 會發布到 `results/<變體>/<ID>/pgx_mtrn1/`，報�
 
 ## 7. 待辦
 
-1. 確認試跑 10 例重跑的 OptiType 與已發布結果相同、已發布 OptiType 的個案數；使用者決定是否沿用（`--reuse-optitype`）。不沿用時，以第二批 trace 的記憶體用量設定 `--resource PGX_OPTITYPE:memory=…`，並考慮分到 DGX。
+1. ~~確認 OptiType 重跑與已發布相同、決定是否沿用~~（2026-12-11 完成：10/10 相同，採用 `--reuse-optitype`）。全量時確認沿用個案數（啟動時 log 印出）。
 2. HLA：以已發布的 OptiType 結果統計 HLA-A／HLA-B 頻率與分型成功率，對照台灣族群頻率（不做逐例比對）。
 3. CYP2D6：報告加表型一致率（DRAGEN 依 CPIC allele 功能表換算活性分數）。
 4. 全量重跑 1,926 例，依結果決定過濾規則（GATK FILTER 或 GQ<20）。
@@ -206,4 +207,5 @@ PGX_MTRN1 的 mpileup VCF 會發布到 `results/<變體>/<ID>/pgx_mtrn1/`，報�
 | 2026-12-11 | 批次程式加 `--resource`，可覆寫 OptiType 等 process 的 cpus、memory、maxForks | OptiType 是全量重跑的瓶頸 |
 | 2026-12-11 | 這次不比較 HLA，只看 OptiType 結果的頻率與分型成功率 | DRAGEN 沒有開 HLA；使用者決定 |
 | 2026-12-11 | 批次程式加 `--reuse-optitype`（沿用已發布的 OptiType 結果），是否採用待使用者決定 | HLA 不比較時，重跑 OptiType 只會重現已發布結果，卻佔全量 98% 的時間 |
+| 2026-12-11 | 全量重跑採用 `--reuse-optitype` | 使用者決定；試跑 10 例重跑與已發布 OptiType 逐字相同 |
 | 2026-12-11 | CYP2D6 *36／*10 拷貝數差異暫不判對錯，改並列表型一致率 | 試跑 2 例兩邊表型相同；沒有第三種方法可判斷拷貝數 |
