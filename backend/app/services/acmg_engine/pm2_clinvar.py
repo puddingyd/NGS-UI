@@ -1,5 +1,5 @@
 """PM2 limits checked on every ClinVar variant of dominant genes (v10.114) or of
-recessive-only genes (v10.123, ``inheritance="recessive"``).
+recessive-only genes (v10.129, ``inheritance="recessive"``).
 
 The validation report (``validation.py``, section 7) compares rule variants on
 the ClinVar ≥2★ variants seen in our cases only — a few hundred in dominant

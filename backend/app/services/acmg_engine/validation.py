@@ -128,7 +128,7 @@ def _recessive_band(flat=None, gene_ratio=None, cap=0.001, **gene) -> dict:
     return {"frequency": {"recessive_supporting": cfg}}
 
 
-# Recessive-only genes: PM2_Supporting above the 0.02 % recessive limit (v10.123,
+# Recessive-only genes: PM2_Supporting above the 0.02 % recessive limit (v10.129,
 # origin NPHP3 c.2369T>C at 0.028 %), and gnomAD 2.1.1 exomes used only when
 # gnomAD 4.1 has no value.  Off in the rulebook until these are compared.
 RULE_VARIANTS.update({

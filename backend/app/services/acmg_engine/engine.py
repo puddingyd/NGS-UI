@@ -157,7 +157,7 @@ AF_SOURCE_LABEL = {
 def _frequency(row: dict, rb: dict) -> dict:
     """Largest population AF of the variant.
 
-    ``frequency.fallback_sources`` (v10.123, unset = all sources count alike)
+    ``frequency.fallback_sources`` (v10.129, unset = all sources count alike)
     names columns used only when no other large source has a value: gnomAD
     2.1.1 exomes (dbNSFP) are mostly contained in gnomAD 4.1, with a smaller
     East Asian sample (about 9,000 people), and taking the maximum of several
@@ -392,7 +392,7 @@ def frequency_limits(ctx: Context, rb: dict, gene: str, key: str, spec: dict | N
 
 def recessive_supporting_limit(ctx: Context, rb: dict, gene: str, key: str, pm2: float, bs1: float) -> dict | None:
     """Upper end of a PM2_Supporting band above the recessive PM2 limit
-    (``frequency.recessive_supporting``, v10.123, off until validated).
+    (``frequency.recessive_supporting``, v10.129, off until validated).
 
     In an autosomal recessive disorder carriers are healthy, so a pathogenic
     allele can be about as common as the gene's known pathogenic alleles.

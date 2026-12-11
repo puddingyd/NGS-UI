@@ -282,7 +282,7 @@ EMR_CLIENT_ID = os.environ.get("NGS_UI_EMR_CLIENT_ID", "")
 DRAGEN_VCF_ROOTS = [
     Path(p) for p in os.environ.get(
         "NGS_UI_DRAGEN_VCF_ROOTS",
-        host_paths.host_default("/datalake_Raw/datalake_Raw/Novaseq:/datalake_Intermediate/n102968"),
+        host_paths.host_default("/datalake_Raw/datalake_Raw/Novaseq"),
     ).split(":") if p
 ]
 TERTIARY_JOBS_DIR = DATA_ROOT / "jobs" / "tertiary"
@@ -320,11 +320,14 @@ PIPELINE_VCF_INDEX_TTL_HOURS = 24
 # samplesheets into a DGX-readable staging tree. The generated launch
 # command creates the final output dir as the DGX runner and copies the
 # samplesheet there, avoiding owner/permission conflicts.
+SECONDARY_REANALYSIS_INTERMEDIATE_ROOT = Path(host_paths.host_default(
+    "/datalake_Intermediate/Other/Reanalysis",
+))
 SECONDARY_WES_FASTQ_ROOTS = [
     Path(p) for p in os.environ.get(
         "NGS_UI_SECONDARY_WES_FASTQ_ROOTS",
         host_paths.host_default("/datalake_Raw/datalake_Raw/NextSeq2000:/datalake_Raw/datalake_Raw/Other/Reanalysis")
-        + ":/datalake_Raw/Other/Reanalysis",
+        + f":/datalake_Raw/Other/Reanalysis:{SECONDARY_REANALYSIS_INTERMEDIATE_ROOT}",
     ).split(":") if p
 ]
 SECONDARY_WGS_FASTQ_ROOTS = [

@@ -12,6 +12,10 @@ UI 仍只產生指令，需由使用者複製到 DGX2 執行；UI server 不讀 
 
 這是接在 Nextflow 後面的獨立步驟，不需修改 DGX2 的 `main.nf` 或 modules。直接執行舊版 Nextflow 指令不會自動產生本報表；請使用更新後 UI 重新產生的完整指令，或以下補算方式。
 
+### 加速（腳本 v1.2.0／UI v10.128）
+
+計算方法與數值都沒有改變，只改執行方式：同時處理多個樣本（`--jobs`，預設 4）、同一樣本的三次 Samtools 讀取同時進行、`samtools depth` 也使用 `--threads` 個解壓縮執行緒，並減少 Python 逐行處理的成本。UI 產生的指令不變，不需重新產生；把新版腳本覆蓋到 DGX2 同一位置即可。因腳本 hash 是快取簽章的一部分，更新後第一次補算舊批次會重新計算一次。
+
 ### 深度規則更新（腳本 v1.1.0／UI v9.15）
 
 依使用者指定，Mean depth 和 Uniformity 共用舊深度計數規則：MQ/BQ ≥0、配對重疊各算一次、排除 duplicate，並使用目前 pipeline 的 hg38 target BED、完整納入 0X bases。CSV 保持原本八欄及欄名；只計算這一組深度，不額外保存 MQ/BQ ≥20 或扣除配對重疊後的參考值。
@@ -111,7 +115,7 @@ On target 計數先透過 Samtools 的 BED union iterator 取得 reads，再驗�
 - **ERROR**：缺檔、BAM/BED 不相容或工具執行失敗；該列數值為 `NA`。繼續處理其餘樣本，最後 exit 2，DGX runner 顯示 `FAILED: QC report`。
 - preflight 失敗會在 Nextflow 啟動前停止；Nextflow 失敗不執行 QC。tmux pane 仍保留供查看，`report_summary.log` 保留計算進度，details JSON 保留失敗原因與方法。
 - 同 batch 的 QC 以檔案鎖避免同時寫入。CSV 在全批處理結束後以原子替換寫入；中斷時舊 CSV 可能仍在，須同時看 details JSON 的 `state`／時間與 runner 狀態，不能將舊 CSV 當成新結果。
-- QC 逐樣本順序執行，串流讀取 SAM／depth，不將大型逐鹼基文字存成永久檔。執行時間取決於 BAM 大小與 DGX 儲存 I/O，目前未用真實 DGX 批次測量。
+- 預設同時處理 4 個樣本（`--jobs`，1–32）；每個樣本的 flagstat、on-target 計數（`samtools view`）與逐鹼基深度（`samtools depth`）三次讀取同時進行，各自使用 `1 + --threads`（預設 2）個執行緒，所以預設約用 36 個 CPU 核心。CSV、details JSON 與 log 的結果依 samplesheet 順序輸出，與逐一執行完全相同；log 的完成順序可能不同。串流讀取 SAM／depth（以 bytes 處理，不逐行解碼），不將大型逐鹼基文字存成永久檔。執行時間取決於 BAM 大小與 DGX 儲存 I/O；NFS 讀取頻寬不足時可降低 `--jobs`，CPU 充足時可提高。
 - 每 sample 的小型 JSON 保存原始計數、失敗項目、方法與輸入簽章。相同 BAM/index/duplicate metrics 的路徑、大小、mtime/ctime，及 BED hash、腳本 hash、Samtools 版本／容器簽章未變時重用；`--force` 可強制重算。這是 metadata-based cache，不會每次對大型 BAM 算完整 checksum。
 
 ## 已完成 WES 批次補算

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check PM2 limits on every ClinVar P/LP and B/LB variant (v10.114; recessive genes v10.123).
+"""Check PM2 limits on every ClinVar P/LP and B/LB variant (v10.114; recessive genes v10.129).
 
     .venv/bin/python scripts/acmg_engine/pm2_clinvar_check.py
     .venv/bin/python scripts/acmg_engine/pm2_clinvar_check.py --min-stars 1 --limit 3e-6

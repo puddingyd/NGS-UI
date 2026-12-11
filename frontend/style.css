@@ -3808,6 +3808,22 @@ a.disease-needs-description-star:hover { background: #fff8c5; text-decoration: u
   border-radius: 6px;
   font-size: 12px;
 }
+.igv-cov-section { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
+.igv-cov-section[hidden], .igv-bp-buttons[hidden], #igv-cov-add-btn[hidden], #igv-cov-depth-label[hidden] { display: none; }
+#igv-cov-list { list-style: none; margin: 0 0 6px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+#igv-cov-list li {
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 8px;
+  background: #fff; border: 1px solid var(--border); border-radius: 4px;
+  font-size: 12px;
+}
+#igv-cov-list .igv-bam-label { font-weight: 500; }
+#igv-cov-list .igv-bam-path { color: var(--muted); font-size: 11px; flex: 1; }
+#igv-cov-list .igv-cov-remove { border: 0; background: transparent; cursor: pointer; color: var(--muted); font-size: 14px; padding: 0 4px; }
+#igv-cov-list .igv-cov-remove:hover { color: var(--danger); }
+.igv-cov-foot { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+.igv-cov-foot label { display: inline-flex; gap: 4px; align-items: center; }
+.igv-bp-buttons { display: inline-flex; gap: 6px; }
 .igv-load-row { display: flex; gap: 10px; align-items: center; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
 #igv-load-status { font-size: 12px; }
 
@@ -4061,14 +4077,94 @@ a.disease-needs-description-star:hover { background: #fff8c5; text-decoration: u
 .cnv-sv-card.cnv-sv-cluster-alt { opacity: 0.92; }
 
 /* ─── 三級分析 modal (DRAGEN VCF kicker) ───────────────────── */
-.topbar-job-status {
+/* Running analyses in the topbar: one row each (二級 above, 三級 below),
+   on a shared grid so the bars and percentages line up. */
+.topbar h1 { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.topbar-title { white-space: nowrap; }
+@media (max-width: 1280px) { .topbar-title { white-space: normal; } }
+.topbar-jobs {
+  display: inline-grid;
+  grid-template-columns: auto minmax(0, max-content) 60px 34px auto;
+  column-gap: 8px;
+  row-gap: 3px;
+  align-items: center;
+  min-width: 0;
+  padding: 3px 8px 3px 10px;
+  border-left: 1px solid #3f464f;
   font-size: 12px;
-  margin-left: 8px;
-  cursor: pointer;
   font-weight: normal;
-  color: #c8d0d8;
+  line-height: 1.35;
 }
-.topbar-job-status:hover { color: #fff; }
+.topbar-jobs[hidden], .topbar-job-row[hidden] { display: none; }
+.topbar-job-row { display: contents; cursor: pointer; color: #c8d0d8; }
+.topbar-job-row > * { cursor: pointer; }
+.topbar-job-row:hover > *, .topbar-job-row:focus-visible > * { color: #fff; }
+.topbar-job-row:focus-visible { outline: none; }
+.topbar-job-row:focus-visible > .topbar-job-kind { box-shadow: 0 0 0 2px #58a6ff; }
+.topbar-job-kind {
+  justify-self: start;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: #3b4048;
+  color: #e6edf3;
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+}
+.topbar-job-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.topbar-job-track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #3f464f;
+}
+.topbar-job-fill {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: #2da44e;
+  transition: width 0.4s ease;
+}
+.topbar-job-row.failed .topbar-job-fill { background: #cf222e; }
+.topbar-job-row.unknown .topbar-job-fill {
+  width: 35% !important;
+  background: #57606a;
+  animation: topbar-job-indeterminate 1.6s ease-in-out infinite;
+}
+@keyframes topbar-job-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(290%); }
+}
+.topbar-job-pct {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.topbar-job-eta {
+  color: #8b949e;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.topbar-job-row:hover > .topbar-job-eta { color: #c8d0d8; }
+@media (max-width: 1280px) {
+  /* Remaining time moves to the tooltip. */
+  .topbar-jobs { grid-template-columns: auto minmax(0, max-content) 52px 34px; }
+  .topbar-job-eta { display: none; }
+}
+@media (max-width: 900px) {
+  .topbar-jobs { grid-template-columns: auto 34px; padding: 2px 6px; column-gap: 6px; flex-shrink: 0; }
+  .topbar-job-text, .topbar-job-eta, .topbar-job-track { display: none; }
+}
+.secondary-launch-progress { margin: 6px 0 8px; }
+.secondary-launch-progress[hidden] { display: none; }
+.secondary-launch-progress .dragen-progress-row { margin-bottom: 4px; }
+.secondary-launch-progress-step { font-size: 12px; }
 
 #dragen-modal .modal-card-wide { max-width: 720px; }
 .dragen-modal-head {

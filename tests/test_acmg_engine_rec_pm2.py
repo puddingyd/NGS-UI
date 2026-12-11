@@ -1,4 +1,4 @@
-"""Recessive-gene PM2 Supporting band and gnomAD 2.1.1 fallback (v10.123, off by default).
+"""Recessive-gene PM2 Supporting band and gnomAD 2.1.1 fallback (v10.129, off by default).
 
 Origin: NPHP3 c.2369T>C, max AF 0.028 % from gnomAD 2.1.1 exome East Asian
 (5 / 17,692) — above the 0.02 % recessive PM2 limit."""

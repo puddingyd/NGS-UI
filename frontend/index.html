@@ -17,8 +17,24 @@
     <button id="btn-sidebar-toggle" class="btn-icon" type="button" aria-label="切換選單" aria-expanded="true">
       <span class="hamburger"></span>
     </button>
-    <h1>成大醫院基因醫學部 NGS 分析平台
-      <span id="topbar-job-status" class="muted topbar-job-status" hidden></span>
+    <h1><span class="topbar-title">成大醫院基因醫學部 NGS 分析平台</span>
+      <!-- Running analyses, one row each: 二級 above, 三級 below. Click → its modal. -->
+      <span id="topbar-jobs" class="topbar-jobs" hidden>
+        <div id="topbar-secondary-status" class="topbar-job-row" role="button" tabindex="0" title="開啟二級分析" hidden>
+          <span class="topbar-job-kind">二級</span>
+          <span class="topbar-job-text"></span>
+          <span class="topbar-job-track"><span class="topbar-job-fill"></span></span>
+          <span class="topbar-job-pct"></span>
+          <span class="topbar-job-eta"></span>
+        </div>
+        <div id="topbar-job-status" class="topbar-job-row" role="button" tabindex="0" title="開啟三級分析" hidden>
+          <span class="topbar-job-kind">三級</span>
+          <span class="topbar-job-text"></span>
+          <span class="topbar-job-track"><span class="topbar-job-fill"></span></span>
+          <span class="topbar-job-pct"></span>
+          <span class="topbar-job-eta"></span>
+        </div>
+      </span>
     </h1>
     <div class="topbar-actions">
       <span id="topbar-user" class="muted" hidden></span>
@@ -1029,6 +1045,13 @@
                   title="這批已結束：關閉 tmux 視窗（不必再開終端機輸入 exit）">完成 (結束 tmux)</button>
           <button id="secondary-launch-refresh" class="btn btn-ghost dragen-toolbar-btn" type="button">重新整理</button>
         </div>
+        <div id="secondary-launch-progress" class="secondary-launch-progress" hidden>
+          <div class="dragen-progress-row">
+            <div class="dragen-progress-track"><div id="secondary-launch-progress-bar" class="dragen-progress-bar"></div></div>
+            <span id="secondary-launch-progress-text" class="dragen-progress-text">0%</span>
+          </div>
+          <div id="secondary-launch-progress-step" class="muted secondary-launch-progress-step"></div>
+        </div>
         <pre id="secondary-launch-log" class="dragen-job-log secondary-command"></pre>
       </div>
 
@@ -1252,6 +1275,7 @@
         <div class="igv-bam-add">
           <select id="igv-bam-add-select"><option value="">— 選一個同 batch 的 sample 加進來 —</option></select>
           <button type="button" id="igv-bam-add-btn" class="btn btn-secondary">+ 加入</button>
+          <button type="button" id="igv-cov-add-btn" class="btn btn-secondary" hidden title="只加入這個 sample 的 coverage 曲線，不載入 reads">+ 只加 coverage</button>
           <button type="button" id="igv-bam-folder-toggle" class="btn btn-ghost">其他路徑</button>
           <span id="igv-bam-hint" class="muted"></span>
         </div>
@@ -1261,8 +1285,21 @@
           <select id="igv-bam-folder-select"><option value="">— 選擇要加入的 BAM —</option></select>
           <button type="button" id="igv-bam-folder-add-btn" class="btn btn-secondary">+ 加入</button>
         </div>
+        <div id="igv-cov-section" class="igv-cov-section" hidden>
+          <div class="igv-bams-title">Coverage tracks（CNV/SV）</div>
+          <ul id="igv-cov-list"></ul>
+          <div class="igv-cov-foot">
+            <label id="igv-cov-depth-label" hidden><input type="checkbox" id="igv-cov-depth"> 顯示原始深度（mosdepth）</label>
+            <span id="igv-cov-hint" class="muted"></span>
+          </div>
+        </div>
         <div class="igv-load-row">
           <button type="button" id="igv-load-btn" class="btn btn-primary">載入 IGV</button>
+          <span id="igv-bp-buttons" class="igv-bp-buttons" hidden>
+            <button type="button" class="btn btn-ghost" data-bp="left" disabled>左斷點</button>
+            <button type="button" class="btn btn-ghost" data-bp="right" disabled>右斷點</button>
+            <button type="button" class="btn btn-ghost" data-bp="full" disabled>整段</button>
+          </span>
           <span id="igv-load-status" class="muted"></span>
         </div>
       </div>

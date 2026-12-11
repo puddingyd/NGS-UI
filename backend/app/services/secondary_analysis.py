@@ -11,7 +11,7 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import host_paths, nextflow_work
+from . import host_paths, nextflow_work, secondary_progress
 
 from ..config import (
     SECONDARY_DGX_ENV_SCRIPT,
@@ -905,8 +905,49 @@ def launch_log(batch_name: str) -> dict:
             finished = "done"; break
         if line.startswith("[NGS2] FAILED") or line.startswith("[NGS2] 未啟動"):
             finished = "failed"; break
+    try:
+        progress = secondary_progress.estimate(
+            info, out_root=SECONDARY_OUTPUT_ROOT, jobs_dir=SECONDARY_JOBS_DIR,
+            screen=plain_screen, finished=finished)
+    except Exception:  # noqa: BLE001 - the bar is an estimate; never break the log
+        progress = None
     return {**info, "this_host": here, "session_open": alive, "finished": finished,
-            "log": text, "screen": screen}
+            "log": text, "screen": screen, "progress": progress}
+
+
+ACTIVE_DAYS = 7
+FINISHED_SHOWN_SECONDS = 24 * 3600
+
+
+def active_launches() -> list[dict]:
+    """Batches for the topbar: running, or finished but tmux not closed (≤24 h)."""
+    items = []
+    now = datetime.now(TAIPEI_TZ)
+    for info in recent_launches(limit=5):
+        if info.get("closed_at"):
+            continue
+        try:
+            when = datetime.strptime(str(info.get("launched_at")), "%Y-%m-%d %H:%M:%S").replace(tzinfo=TAIPEI_TZ)
+        except ValueError:
+            continue
+        if now - when > timedelta(days=ACTIVE_DAYS):
+            continue
+        try:
+            full = launch_log(info["batch_name"])
+        except (OSError, ValueError):
+            continue
+        if full.get("session_open") is False:
+            continue
+        if full.get("finished"):
+            try:
+                ended = (SECONDARY_JOBS_DIR / info["batch_name"] / "tmux.log").stat().st_mtime
+            except OSError:
+                continue
+            if now.timestamp() - ended > FINISHED_SHOWN_SECONDS:
+                continue
+        items.append({key: full.get(key) for key in (
+            "batch_name", "seq_type", "host", "attempt", "launched_at", "finished", "progress")})
+    return items
 
 
 def recent_launches(limit: int = 10) -> list[dict]:
