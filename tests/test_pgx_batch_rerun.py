@@ -141,3 +141,45 @@ def test_failed_sample_is_skipped(tmp_path, capsys):
     assert done["failed"] == {"26T00003": "prod:PGX_GVCF"}
     assert "26T00003" not in (out / "chunks" / "0000" / "samplesheet.tsv").read_text()
     assert "26T00003" in (out / "report" / "failed_samples.tsv").read_text()
+
+
+def test_publish_mtrn1_adds_publish_dir():
+    text = ("process PGX_MTRN1 {\n    label 'x'\n    containerOptions \"o\"\n    input:\n"
+            "    tuple val(sample_id), path(bam)\n}\n\nprocess PGX_PARSE {\n    containerOptions \"o\"\n}\n")
+    out = br.publish_mtrn1(text)
+    assert out.count("publishDir") == 1
+    assert "pgx_mtrn1" in out.split("process PGX_PARSE")[0]
+    assert br.publish_mtrn1("process OTHER {\n}\n") == "process OTHER {\n}\n"
+
+
+def test_mtrn1_mpileup(tmp_path):
+    vcf = tmp_path / "x.mtrn1.vcf"
+    vcf.write_text("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS\n"
+                   "chrM\t827\t.\tA\t.\t.\t.\tDP=40\tGT:DP\t0/0:40\n"
+                   "chrM\t1555\t.\tA\tG\t200\t.\tDP=50\tGT:DP\t1/1:50\n")
+    sites = br.mtrn1_mpileup(vcf)
+    assert br.mtrn1_carrier(sites) is True
+    text = br.mtrn1_text(sites)
+    assert "m.1494C>T 無資料" in text and "m.1555A>G GT=1/1 DP=50" in text
+    assert br.mtrn1_mpileup(tmp_path / "none.vcf") is None
+
+
+def test_report_uses_platform_rules(tmp_path):
+    """NAT2 legacy DRAGEN names (*13A -> *4) count as equal with the NGS-UI rules."""
+    sid = "26T00001"
+    out = tmp_path / "out"
+    pdir = out / "results" / "prod" / sid / "07_pgx"
+    pdir.mkdir(parents=True)
+    (pdir / f"{sid}.pharmcat.report.json").write_text(json.dumps({"genes": {"NAT2": {
+        "alleleDefinitionVersion": "2026-02-09-10-28", "alleleDefinitionSource": "CLINPGX",
+        "sourceDiplotypes": [{"label": "*4/*6"}], "variants": []}}}))
+    (pdir / f"{sid}.pgx.tsv").write_text("GENE\tDIPLOTYPE\n")
+    targeted = tmp_path / "t.json"
+    targeted.write_text(json.dumps({"locusAnnotations": [{
+        "gene": "NAT2", "genotype": "*6/*13A; *6A/*4",
+        "starAlleleDatabaseSource": "PharmGKB Database Version: Snapshot-2022.01.01"}]}))
+    samples = [{"sample": sid, "targeted": str(targeted), "published": ""}]
+    br.build_report(samples, [br.rr.parse_variant("prod:mnp=1")], out, ["prod"],
+                    backend=str(Path(__file__).resolve().parents[1] / "backend"))
+    rows = {r["gene"]: r for r in csv.DictReader(open(out / "report" / "per_gene.tsv"), delimiter="\t")}
+    assert rows["NAT2"]["prod=D"] == "="
