@@ -23,7 +23,7 @@ SID = "26T01086"
 
 
 def test_parse_variant():
-    assert rr.parse_variant("prod:mnp=1") == {"name": "prod", "mnp": 1, "gq": 0, "dp": 0, "as": "ref"}
+    assert rr.parse_variant("prod:mnp=1") == {"name": "prod", "mnp": 1, "gq": 0, "dp": 0, "flt": 0, "as": "ref"}
     assert rr.parse_variant("x:mnp=0,gq=20,dp=10,as=nocall")["as"] == "nocall"
     for bad in ("bad name:mnp=1", "x:mnp=-1", "x:foo=1", "x:as=drop"):
         with pytest.raises(ValueError):
@@ -46,7 +46,7 @@ def test_patch_filter_variant():
     gvcf = out[out.index("process PGX_GVCF {"):out.index("process PGX_OPTITYPE")]
     assert "--max-mnp-distance 0 " in gvcf and "--max-mnp-distance 1 " not in gvcf
     assert "| base64 -d > pgx_quality_filter.awk" in out
-    assert "-v min_gq=20 -v min_dp=10 -v mode=nocall" in out
+    assert "-v min_gq=20 -v min_dp=10 -v use_filter=0 -v mode=nocall" in out
     lines = out.splitlines()
     awk = next(i for i, l in enumerate(lines) if "-f pgx_quality_filter.awk" in l)
     assert "| bgzip -c > ${sample_id}.pharmcat.vcf.gz" in lines[awk + 1]
@@ -71,6 +71,26 @@ def test_filter_awk(tmp_path):
     body = [l.split("\t")[9] for l in res.stdout.splitlines() if not l.startswith("#")]
     assert body == ["0/0:13,1:14:3", "0/1:3,6:9:99", "0/0:50,0:50:99"]
     assert len(changes.read_text().splitlines()) == 2
+
+
+def test_filter_awk_uses_filter_column(tmp_path):
+    vcf = tmp_path / "in.vcf"
+    vcf.write_text(
+        "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS\n"
+        "chr10\t1\t.\tG\tA\t5\tLowQual\tDP=14\tGT:AD:DP:GQ\t0/1:13,1:14:30\n"
+        "chr10\t2\t.\tG\tA\t99\tPASS\tDP=9\tGT:AD:DP:GQ\t0/1:3,6:9:5\n"
+        "chr10\t3\t.\tG\tA\t5\tLowQual\tDP=50\tGT:AD:DP:GQ\t0/0:50,0:50:99\n")
+    changes = tmp_path / "c.tsv"
+    res = subprocess.run(["awk", "-v", "min_gq=0", "-v", "min_dp=0", "-v", "use_filter=1", "-v", "mode=ref",
+                          "-v", f"changes={changes}", "-f", str(rr.FILTER_AWK), str(vcf)],
+                         capture_output=True, text=True, check=True)
+    body = [l.split("\t")[9] for l in res.stdout.splitlines() if not l.startswith("#")]
+    assert body == ["0/0:13,1:14:30", "0/1:3,6:9:5", "0/0:50,0:50:99"]
+    assert len(changes.read_text().splitlines()) == 2
+    v = rr.parse_variant("f:mnp=0,flt=1")
+    assert "FILTER 非 PASS" in rr.describe(v)
+    out = rr.patch_module(FIXTURE.read_text(), v)
+    assert "-v use_filter=1" in out
 
 
 # ------------------------------------------------------------ end to end ---

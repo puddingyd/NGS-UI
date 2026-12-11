@@ -23,7 +23,8 @@ variants do not change (StellarPGx, OptiType, MT-RNR1) run once and are reused.
 Output goes to --out (default /tmp/pgx_nf/{ID}); nothing under the sample,
 run or pipeline directories is written.
 
-Variant syntax: NAME:mnp=1,gq=20,dp=10,as=ref  (gq/dp 0 = not checked).
+Variant syntax: NAME:mnp=1,gq=20,dp=10,flt=1,as=ref  (gq/dp 0 = not checked;
+flt=1 also rewrites non-ref calls whose FILTER is not PASS, e.g. LowQual).
 """
 from __future__ import annotations
 
@@ -89,23 +90,26 @@ def parse_variant(spec):
     name, _, rest = spec.partition(":")
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", name):
         raise ValueError(f"變體名稱不合法：{name!r}")
-    v = {"name": name, "mnp": 1, "gq": 0, "dp": 0, "as": "ref"}
+    v = {"name": name, "mnp": 1, "gq": 0, "dp": 0, "flt": 0, "as": "ref"}
     for item in filter(None, (x.strip() for x in rest.split(","))):
         key, _, value = item.partition("=")
-        if key in ("mnp", "gq", "dp"):
+        if key in ("mnp", "gq", "dp", "flt"):
             if not value.isdigit():
                 raise ValueError(f"{spec}：{key} 要是非負整數")
             v[key] = int(value)
         elif key == "as" and value in ("ref", "nocall"):
             v["as"] = value
         else:
-            raise ValueError(f"{spec}：不認得 {item!r}（可用 mnp、gq、dp、as=ref|nocall）")
+            raise ValueError(f"{spec}：不認得 {item!r}（可用 mnp、gq、dp、flt=1、as=ref|nocall）")
+    if v["flt"] > 1:
+        raise ValueError(f"{spec}：flt 只能是 0 或 1")
     return v
 
 
 def describe(v):
     text = f"--max-mnp-distance {v['mnp']}"
-    rules = ([f"GQ<{v['gq']}"] if v["gq"] else []) + ([f"DP<{v['dp']}"] if v["dp"] else [])
+    rules = (([f"GQ<{v['gq']}"] if v["gq"] else []) + ([f"DP<{v['dp']}"] if v["dp"] else [])
+             + (["FILTER 非 PASS"] if v.get("flt") else []))
     if rules:
         text += f"；非 ref 呼叫 {' 或 '.join(rules)} 改成 {'0/0' if v['as'] == 'ref' else './.'}"
     else:
@@ -139,7 +143,7 @@ def patch_module(text, v):
     block, n = re.subn(r"--max-mnp-distance\s+\d+", f"--max-mnp-distance {v['mnp']}", block)
     if n != 1:
         raise PatchError(f"PGX_GVCF 裡 --max-mnp-distance 出現 {n} 次（預期 1 次）")
-    if v["gq"] or v["dp"]:
+    if v["gq"] or v["dp"] or v.get("flt"):
         b64 = base64.b64encode(FILTER_AWK.read_bytes()).decode()
         view = "    bcftools view ${sample_id}.raw.vcf.gz"
         block = _once(block, view, f"    echo {b64} | base64 -d > pgx_quality_filter.awk\n{view}",
@@ -148,7 +152,8 @@ def patch_module(text, v):
         if len(m) != 1:
             raise PatchError(f"PGX_GVCF 裡「| bgzip -c > ${{sample_id}}.pharmcat.vcf.gz」出現 {len(m)} 次")
         indent = m[0].group(1)
-        line = (f"\n{indent}| awk -v min_gq={v['gq']} -v min_dp={v['dp']} -v mode={v['as']} "
+        line = (f"\n{indent}| awk -v min_gq={v['gq']} -v min_dp={v['dp']} -v use_filter={v.get('flt', 0)} "
+                f"-v mode={v['as']} "
                 f"-v changes=${{sample_id}}.pgx_filter_changes.tsv -f pgx_quality_filter.awk \\")
         block = block[:m[0].start()] + line + block[m[0].start():]
     return text[:start] + block + text[end:]
@@ -280,7 +285,7 @@ def main(argv=None):
     ap.add_argument("--nextflow", default="nextflow")
     ap.add_argument("--pipeline-type", default="dragen")
     ap.add_argument("--variant", action="append",
-                    help="NAME:mnp=1,gq=20,dp=10,as=ref；可重複，給了就取代預設 " + " ".join(DEFAULT_VARIANTS))
+                    help="NAME:mnp=1,gq=20,dp=10,flt=1,as=ref；可重複，給了就取代預設 " + " ".join(DEFAULT_VARIANTS))
     ap.add_argument("--out")
     ap.add_argument("--force", action="store_true", help="先刪掉 --out（含 Nextflow 快取）")
     ap.add_argument("--dry-run", action="store_true", help="只產生程式與指令，不執行")

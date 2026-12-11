@@ -1,5 +1,6 @@
 # NGS-UI PGx comparison: genotype-quality filter for PGX_GVCF output.
-# Non-reference calls with GQ < min_gq or DP < min_dp (0 = not checked) are
+# Non-reference calls with GQ < min_gq or DP < min_dp (0 = not checked), or,
+# with use_filter=1, a FILTER other than PASS or "." (e.g. GATK LowQual), are
 # rewritten to 0/0 (mode=ref, like the DRAGEN star allele caller) or ./.
 # (mode=nocall). Rewritten calls are listed in the file named by changes.
 BEGIN {
@@ -27,6 +28,7 @@ BEGIN {
     fail = 0
     if (nonref && min_gq > 0 && (gq !~ /^[0-9]+$/ || gq + 0 < min_gq)) fail = 1
     if (nonref && min_dp > 0 && (dp !~ /^[0-9]+$/ || dp + 0 < min_dp)) fail = 1
+    if (nonref && use_filter + 0 > 0 && $7 != "PASS" && $7 != ".") fail = 1
     if (fail && gi) {
         new = gt
         gsub(/[^\/|]+/, (mode == "nocall" ? "." : "0"), new)
