@@ -59,3 +59,32 @@ def test_inventory(tmp_path, capsys):
     assert "newest_run" in samples["26T00001"]
     assert "targeted_pgx_genes" in (out / "cases.tsv").read_text().splitlines()[0]
     assert "可重跑 PGx" in capsys.readouterr().out
+
+
+def test_prefix_matches_group():
+    assert inv.prefix_matches("26T00001", ("26T",))
+    assert not inv.prefix_matches("26TC0001", ("26T",))
+    assert inv.prefix_matches("26TC0001", ("26TC",))
+    assert inv.prefix_matches("26T01086", ("26T01",))
+    assert not inv.prefix_matches("26T02000", ("26T01",))
+
+
+def test_prefix_option_excludes_longer_group(tmp_path):
+    raw = tmp_path / "Novaseq"
+    _case(raw / "20260101_A", "26T00001")
+    _case(raw / "20260101_A", "26TC0002")
+    out = tmp_path / "out"
+    assert inv.main(["--root", str(raw), "--tertiary-root", str(tmp_path / "none"),
+                     "--prefix", "26T", "--out", str(out)]) == 0
+    summary = json.loads((out / "summary.json").read_text())
+    assert summary["sample_ids"] == 1 and summary["by_prefix"] == {"26T": 1}
+
+
+def test_version_from_command_line(tmp_path):
+    g = tmp_path / "x.gvcf.gz"
+    with gzip.open(g, "wt") as fh:
+        fh.write('##fileformat=VCFv4.2\n'
+                 '##DRAGENCommandLine=<ID=HashTableBuild,Version="SW: 01.003.044.3.6.5, HW: 01.003.044",Date="x">\n'
+                 '##DRAGENCommandLine=<ID=dragen,Version="SW: 07.021.624.3.10.4, HW: 07.021.624",Date="y">\n'
+                 '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS\n')
+    assert inv.gvcf_header(g)["dragen_version"] == "SW: 07.021.624.3.10.4, HW: 07.021.624"

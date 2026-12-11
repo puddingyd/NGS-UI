@@ -85,6 +85,7 @@ def gvcf_header(path):
     """DRAGEN version, FILTER IDs and sample column from a gVCF header."""
     out = {"dragen_version": "", "filters": "", "header_sample": "", "header_error": ""}
     filters = []
+    cmdline_version = ""
     try:
         with gzip.open(path, "rt", errors="replace") as fh:
             for n, line in enumerate(fh):
@@ -92,8 +93,10 @@ def gvcf_header(path):
                     out["header_error"] = "header 太長"
                     break
                 if line.startswith("##DRAGENVersion") and not out["dragen_version"]:
-                    m = re.search(r'Version="([^"]+)"', line)
-                    out["dragen_version"] = (m.group(1) if m else line.split("=", 1)[1]).strip()[:120]
+                    out["dragen_version"] = _version_of(line)
+                elif line.startswith("##DRAGENCommandLine") and not cmdline_version:
+                    if re.search(r"ID=dragen\b", line):
+                        cmdline_version = _version_of(line)
                 elif line.startswith("##FILTER=<ID="):
                     filters.append(line[len("##FILTER=<ID="):].split(",", 1)[0])
                 elif line.startswith("#CHROM"):
@@ -105,7 +108,28 @@ def gvcf_header(path):
     except (OSError, EOFError, ValueError) as exc:
         out["header_error"] = str(exc)[:200]
     out["filters"] = ",".join(sorted(set(filters)))
+    if not out["dragen_version"]:
+        out["dragen_version"] = cmdline_version
     return out
+
+
+def _version_of(line):
+    m = re.search(r'Version="([^"]+)"', line) or re.search(r"Version=([^,>]+)", line)
+    return (m.group(1) if m else line.split("=", 1)[1]).strip()[:120]
+
+
+def prefix_matches(sid, wanted):
+    """`26T` matches the ID group exactly (26T00001, not 26TC0001);
+    a longer value such as `26T01` is a plain startswith."""
+    group = prefix_of(sid)
+    up = sid.upper()
+    for w in wanted:
+        if re.fullmatch(r"\d{2}[A-Z]+", w):
+            if group == w:
+                return True
+        elif up.startswith(w):
+            return True
+    return False
 
 
 def targeted_info(path, sid):
@@ -252,7 +276,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", action="append", help="DRAGEN run 根目錄（可重複）；預設 Novaseq")
     ap.add_argument("--tertiary-root", default=None)
-    ap.add_argument("--prefix", action="append", help="只列這些 ID 開頭（例如 26T）")
+    ap.add_argument("--prefix", action="append", help="只列這些 ID 開頭；26T 只比對 ID 開頭的英文字（不含 26TC），26T01 這種較長的值照字首比對")
     ap.add_argument("--no-headers", action="store_true", help="不讀 gVCF 表頭（較快）")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--out", default=None)
@@ -279,7 +303,7 @@ def main(argv=None):
     rows, errors = scan_runs(roots, log)
     if args.prefix:
         wanted = tuple(p.upper() for p in args.prefix)
-        rows = [r for r in rows if r["sample"].upper().startswith(wanted)]
+        rows = [r for r in rows if prefix_matches(r["sample"], wanted)]
     log(f"讀取 targeted.json{'' if args.no_headers else '與 gVCF 表頭'}（{len(rows)} 例）…")
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
         rows = list(pool.map(lambda r: enrich(r, not args.no_headers), rows))
