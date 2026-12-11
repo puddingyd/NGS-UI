@@ -1,4 +1,4 @@
-"""Recessive-gene PM2 Supporting band and gnomAD 2.1.1 fallback (v10.129, off by default).
+"""Recessive-gene PM2 Supporting band (v10.129, off) and gnomAD 2.1.1 fallback (on from v1.20).
 
 Origin: NPHP3 c.2369T>C, max AF 0.028 % from gnomAD 2.1.1 exome East Asian
 (5 / 17,692) — above the 0.02 % recessive PM2 limit."""
@@ -84,7 +84,8 @@ def test_band_never_above_bs1():
 def test_v2_fallback_uses_gnomad_41_when_present():
     rb = _book("af_v2_fallback")
     row = missense_row(GNOMAD_E_EAS_AF_DBNSFP=NPHP3_AF, GNOMAD_E_EAS_AF="0.00011", GNOMAD41_JOINT_EAS_AF="0.0001")
-    assert _frequency(row, load_rulebook())["max_af"] == 0.00028261
+    assert _frequency(row, _book("af_v2_all"))["max_af"] == 0.00028261
+    assert _frequency(row, load_rulebook())["max_af"] == 0.00011   # v1.20: on in the rulebook
     freq = _frequency(row, rb)
     assert freq["max_af"] == 0.00011 and freq["max_source"] == "GNOMAD_E_EAS_AF"
     result = evaluate_variant(row, _ctx(), rb)
@@ -119,7 +120,8 @@ def test_pm2_clinvar_recessive_mode():
     result = pm2_clinvar.evaluate(records, books, StaticReferences(), moi.get, "recessive")
     assert result["skipped"] == {"not_recessive": 1}
     pm2 = {v["variant_key"]: v["pm2"] for v in result["variants"]}
-    assert pm2["chr1-1-C-T"] == {"current": False, "pm2_rec_5e-4": True, "pm2_rec_1e-3": True,
+    # v1.20 rulebook already uses gnomAD 4.1 first
+    assert pm2["chr1-1-C-T"] == {"current": True, "pm2_rec_5e-4": True, "pm2_rec_1e-3": True,
                                  "af_v2_fallback": True}
     assert pm2["chr1-2-C-T"] == {"current": False, "pm2_rec_5e-4": False, "pm2_rec_1e-3": True,
                                  "af_v2_fallback": False}
@@ -191,3 +193,22 @@ def test_gene_af_combine_by_population():
     rec = {"af": 0.00028, "af_v4": 0.0001, "af_v4_pop": 0.00025}
     assert pm2_clinvar.pm2_met(rec, {"bs1": 0.005, "pm2": 0.0002}, {}, rb) is False
     assert pm2_clinvar.pm2_met(rec, {"bs1": 0.005, "pm2": 0.0002}, {}, _book("af_v2_fallback_pm2")) is True
+
+
+def test_v120_rulebook_uses_gnomad_41_first_for_every_frequency_rule():
+    """v1.20 (user decision): BA1 / BS1 / PM2 all use gnomAD 4.1 first, no PM2-only scope."""
+    rb = load_rulebook()
+    freq = rb["frequency"]
+    assert rb["version"] == "ngsui-acmg-v1.20"
+    assert freq["fallback_sources"] == ["GNOMAD_E_AF_DBNSFP", "GNOMAD_E_EAS_AF_DBNSFP"]
+    assert (freq.get("fallback_scope") or "all") == "all"
+    # NPHP3 c.2369T>C: gnomAD 4.1 East Asian 0.011 % -> PM2_Moderate
+    row = missense_row(GNOMAD_E_EAS_AF_DBNSFP=NPHP3_AF, GNOMAD_E_EAS_AF="0.00011")
+    pm2 = _pm2(evaluate_variant(row, _ctx(), rb))
+    assert pm2["status"] == "met" and pm2["strength"] == "moderate"
+    # BS1 also ignores a higher gnomAD 2.1.1 value when gnomAD 4.1 has one
+    common = missense_row(GNOMAD_E_EAS_AF_DBNSFP="0.006", GNOMAD_E_EAS_AF="0.0001")
+    def bs1(book):
+        return [c["status"] for c in by_code(evaluate_variant(common, _ctx(), book), "BS1")]
+    assert "met" not in bs1(rb)
+    assert "met" in bs1(_book("af_v2_all"))

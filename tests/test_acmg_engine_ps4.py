@@ -465,7 +465,7 @@ def test_v115_explain_record_marks_unknown_submission():
 def test_v119_ps4_for_xlinked_recessive_can_be_switched_off():
     from app.services.acmg_engine.validation import RULE_VARIANTS, merge_rulebook
     rb = load_rulebook()
-    assert rb["version"] == "ngsui-acmg-v1.19" and {"XL", "XLR"} <= set(rb["ps4"]["moi"])
+    assert rb["version"] == "ngsui-acmg-v1.20" and {"XL", "XLR"} <= set(rb["ps4"]["moi"])
     off = merge_rulebook(rb, RULE_VARIANTS["ps4_xlr_off"])
     data = refs(probands={"chr1-1000-C-T": 1})
     r = evaluate_variant(missense_row(), Context(moi={"XLR"}, refs=data), off)

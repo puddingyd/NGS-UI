@@ -148,6 +148,8 @@ RULE_VARIANTS.update({
     # Asian only without a 4.1 East Asian AF (genome East Asian is not a large source)
     "af_v2_by_pop": {"frequency": {"fallback_sources": V2_BY_POP}},
     "af_v2_by_pop_pm2": {"frequency": {"fallback_sources": V2_BY_POP, "fallback_scope": "pm2"}},
+    # v1.20 turned af_v2_fallback on; this switches back to every source counting alike
+    "af_v2_all": {"frequency": {"fallback_sources": None}},
 })
 VARIANT_CRITERIA = ("PM1", "PP2", "BS1", "PM2", "PS4")
 
