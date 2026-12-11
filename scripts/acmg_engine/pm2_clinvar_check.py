@@ -9,7 +9,7 @@
     set -a; . "$NGS_UI_HOME/hosts/dgm.env"; set +a
 
 --inheritance recessive checks the recessive-only genes (OMIM AR only) with the
-pm2_rec_* rule variants (a PM2_Supporting band above 0.02 %) and af_v2_fallback
+pm2_rec_* rule variants (a PM2_Supporting band above 0.02 %) and the af_v2_* variants
 (gnomAD 2.1.1 exomes only when gnomAD 4.1 has no value).
 
 For the dominant genes (OMIM inheritance all dominant / X-linked) it looks up
@@ -42,8 +42,7 @@ PIPELINE_TERTIARY = Path("/home/pipeline/reference/hg38/tertiary")
 def rule_books(extra_limits: list[float], inheritance: str = "dominant") -> dict[str, dict]:
     base = load_rulebook()
     books = {"current": base}
-    prefixes = ("pm2_rec", "af_v2_fallback") if inheritance == "recessive" else ("pm2_ad", "imprinted",
-                                                                                 "af_v2_fallback")
+    prefixes = ("pm2_rec", "af_v2_") if inheritance == "recessive" else ("pm2_ad", "imprinted", "af_v2_")
     for name, override in validation.RULE_VARIANTS.items():
         if name.startswith(prefixes):
             books[name] = validation.merge_rulebook(base, override)

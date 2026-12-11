@@ -83,14 +83,18 @@ def pm2_met(rec: dict, limits: dict, spec: dict, book: dict | None = None) -> bo
     """Engine's PM2 decision for a population frequency alone (no in-house recurrence,
     no ClinVar exemption from BS1: the label is what is being tested).  The
     recessive Supporting band (``pm2_supporting``) counts as met."""
-    af = rec["af"]
-    if book and (book.get("frequency") or {}).get("fallback_sources") and "af_v4" in rec:
-        af = rec["af_v4"]
+    af = pm2_af = rec["af"]
+    freq = (book or {}).get("frequency") or {}
+    field = "af_v4_pop" if isinstance(freq.get("fallback_sources"), dict) else "af_v4"
+    if freq.get("fallback_sources") and field in rec:
+        pm2_af = rec[field]
+        if (freq.get("fallback_scope") or "all") != "pm2":   # "pm2": BS1 still takes every source
+            af = pm2_af
     if af and af > limits["bs1"] and _vcep_allows(spec, "BS1"):
         return False
     if not _vcep_allows(spec, "PM2"):
         return False
-    return not af or af <= max(limits["pm2"], limits.get("pm2_supporting") or 0)
+    return not pm2_af or pm2_af <= max(limits["pm2"], limits.get("pm2_supporting") or 0)
 
 
 def _selected(ctx: Context, book: dict, inheritance: str):
@@ -199,7 +203,9 @@ def render(summary: dict, meta: dict) -> str:
         f"P/LP {t.get('P', 0)} 個、B/LB {t.get('B', 0)} 個",
         f"- 略過：{json.dumps(meta.get('skipped') or {}, ensure_ascii=False)}（遺傳模式未知或不符）",
         "- 頻率：與規則引擎相同的最大 AF（gnomAD genome 整體、dbNSFP exome／joint 整體與東亞）；未出現＝0。"
-        "af_v2_fallback 規則只在 gnomAD 4.1（genome、joint）沒有值時才用 gnomAD 2.1.1 exome。",
+        "af_v2_fallback 規則只在 gnomAD 4.1（genome、joint）沒有值時才用 gnomAD 2.1.1 exome；"
+        "af_v2_by_pop 依族群分開（2.1.1 東亞只在 4.1 沒有東亞頻率時才用）；"
+        "_pm2 結尾者只用於 PM2，BS1 仍看全部來源。",
         "",
         "## 1. 各頻率區間的 P/LP 與 B/LB",
         "",
@@ -270,13 +276,14 @@ def write_outputs(out_dir: Path, summary: dict, meta: dict, variants: list[dict]
                                                      indent=2, default=str), encoding="utf-8")
     names = list(books)
     with open(out_dir / "variants.tsv", "w", encoding="utf-8") as handle:
-        handle.write("\t".join(["variant_key", "gene", "name", "label", "stars", "kind", "af", "af_v4"]
+        handle.write("\t".join(["variant_key", "gene", "name", "label", "stars", "kind", "af", "af_v4", "af_v4_pop"]
                                + [f"pm2:{n}" for n in names]) + "\n")
         for v in sorted(variants, key=lambda x: (x["gene"], x["variant_key"])):
             if not any(v["pm2"][n] != v["pm2"][names[0]] for n in names):
                 continue                       # only the variants some rule changes
             handle.write("\t".join([v["variant_key"], v["gene"], v.get("name") or "", v["label"], str(v["stars"]),
-                                    v["kind"], f"{v['af']:.3g}", f"{v.get('af_v4', v['af']):.3g}"] + ["1" if v["pm2"][n] else "0" for n in names]) + "\n")
+                                    v["kind"], f"{v['af']:.3g}", f"{v.get('af_v4', v['af']):.3g}",
+                                    f"{v.get('af_v4_pop', v['af']):.3g}"] + ["1" if v["pm2"][n] else "0" for n in names]) + "\n")
 
 
 def run(*, variant_summary: Path, gnomad_dir: Path, dbnsfp: list[Path], out_dir: Path, refs, moi_fn,
@@ -304,7 +311,7 @@ def run(*, variant_summary: Path, gnomad_dir: Path, dbnsfp: list[Path], out_dir:
                                       threads=threads, progress=say)
     for key, rec in keep.items():
         combined = gene_af.combine(genome.get(key), extra.get(key) or [])
-        rec["af"], rec["af_v4"] = combined["af"], combined["af_v4"]
+        rec["af"], rec["af_v4"], rec["af_v4_pop"] = combined["af"], combined["af_v4"], combined["af_v4_pop"]
     result = evaluate(keep, books, refs, lambda g: moi_cache.get(g) if g in moi_cache else moi_fn(g), inheritance)
     skipped = Counter(result["skipped"])
     for key, rec in records.items():

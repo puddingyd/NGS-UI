@@ -154,23 +154,30 @@ AF_SOURCE_LABEL = {
 }
 
 
-def _frequency(row: dict, rb: dict) -> dict:
+def _frequency(row: dict, rb: dict, *, use_fallback: bool = True) -> dict:
     """Largest population AF of the variant.
 
     ``frequency.fallback_sources`` (v10.129, unset = all sources count alike)
     names columns used only when no other large source has a value: gnomAD
     2.1.1 exomes (dbNSFP) are mostly contained in gnomAD 4.1, with a smaller
     East Asian sample (about 9,000 people), and taking the maximum of several
-    overlapping small-count estimates lifts rare variants above the PM2 limit."""
+    overlapping small-count estimates lifts rare variants above the PM2 limit.
+    A mapping ``{column: [replacement columns]}`` (v10.130) drops each column
+    only when one of its own replacements has a value, population by population:
+    gnomAD 2.1.1 East Asian is dropped only when gnomAD 4.1 has an East Asian AF.
+    ``use_fallback=False`` ignores the setting (every source counts)."""
     cfg = rb["frequency"]
-    fallback = set(cfg.get("fallback_sources") or ())
+    fallback = cfg.get("fallback_sources") if use_fallback else None
     gnomad = {}
     for col in cfg["large_sources"]:
         vals = P.numbers(row.get(col))
         if vals:
             gnomad[col] = max(vals)
-    if fallback and any(col not in fallback for col in gnomad):
-        gnomad = {col: v for col, v in gnomad.items() if col not in fallback}
+    if isinstance(fallback, dict):
+        drop = {col for col, repl in fallback.items() if col in gnomad and any(r in gnomad for r in repl or ())}
+        gnomad = {col: v for col, v in gnomad.items() if col not in drop}
+    elif fallback and any(col not in set(fallback) for col in gnomad):
+        gnomad = {col: v for col, v in gnomad.items() if col not in set(fallback)}
     inhouse_af = P.first_number(row.get("INHOUSE_AF"))
     inhouse_ac = P.first_number(row.get("INHOUSE_AC"))
     inhouse_an = P.first_number(row.get("INHOUSE_AN"))
@@ -191,6 +198,16 @@ def _frequency(row: dict, rb: dict) -> dict:
         "inhouse_used": inhouse_ok,
         "sources": gnomad,
     }
+
+
+def frequency_pair(row: dict, rb: dict) -> tuple[dict, dict]:
+    """(AF for BA1 / BS1, AF for PM2).  ``frequency.fallback_scope`` "pm2"
+    (v10.129) applies ``fallback_sources`` to PM2 only: BA1 / BS1 still take
+    every source, so a variant common in the older East Asian sample keeps BS1."""
+    if (rb["frequency"].get("fallback_scope") or "all") == "pm2":
+        return _frequency(row, rb, use_fallback=False), _frequency(row, rb)
+    freq = _frequency(row, rb)
+    return freq, freq
 
 
 def _af_text(max_af, freq: dict) -> str:
@@ -1178,7 +1195,7 @@ def evaluate_variant(rows, context: Context | None = None, rulebook: dict | None
     clinvar = _clinvar(row, ctx)
     expert = P.clinvar_category(row.get("CLINGEN_VCEP_CLASS"))
     expert = None if expert == "CONFLICT" else expert
-    freq = _frequency(row, rb)
+    freq, pm2_freq = frequency_pair(row, rb)
     flags: list[dict] = []
     protected = _plp_supported(clinvar, expert)
     # ClinVar P/LP above the BA1 level is trusted only on the ClinGen BA1 exception
@@ -1249,10 +1266,11 @@ def evaluate_variant(rows, context: Context | None = None, rulebook: dict | None
         pm2_gene = limits["pm2_source"] == "gene"
         xlr = limits["xlr"]
         pm2cfg = rb.get("pm2") or {}
-        if not max_af:                                # missing or 0 in every large population database
+        p_af = pm2_freq["max_af"]                     # same as BA1 / BS1 unless fallback_scope is "pm2"
+        if not p_af:                                # missing or 0 in every large population database
             evidence.append(_met("PM2", pm2cfg.get("absent_strength", "supporting"),
                                  "未在族群資料庫出現（ACMG 2015 原文；也可能是覆蓋不足）", rb))
-        elif max_af <= limit:
+        elif p_af <= limit:
             # an expert-panel threshold: its own strength applies (_apply_vcep caps to the spec)
             low = (pm2cfg.get("absent_strength") if vcep_limit
                    else pm2cfg.get("recessive_low_strength") if xlr or (recessive and not ad_like) else None)
@@ -1260,15 +1278,15 @@ def evaluate_variant(rows, context: Context | None = None, rulebook: dict | None
             note = (("，X 性聯隱性頻率極低（ACMG 2015 原文）" if xlr
                      else "，隱性遺傳頻率極低（ACMG 2015 原文）") if low and not vcep_limit and not pm2_gene else "")
             shown = _fmt_af(limit) if pm2_gene or limits["pm2_source"] == "imprinted" else limit
-            evidence.append(_met("PM2", strength, f"最大 AF {_af_text(max_af, freq)} ≤ {shown}{pm2_from}{note}", rb))
-        elif limits.get("pm2_supporting") and max_af <= limits["pm2_supporting"]:
+            evidence.append(_met("PM2", strength, f"最大 AF {_af_text(p_af, pm2_freq)} ≤ {shown}{pm2_from}{note}", rb))
+        elif limits.get("pm2_supporting") and p_af <= limits["pm2_supporting"]:
             shown = _fmt_af(limit) if pm2_gene or limits["pm2_source"] == "imprinted" else limit
             evidence.append(_met("PM2", pm2cfg.get("rare_strength", "supporting"),
-                                 f"最大 AF {_af_text(max_af, freq)} > {shown}{pm2_from}，"
+                                 f"最大 AF {_af_text(p_af, pm2_freq)} > {shown}{pm2_from}，"
                                  f"≤ {_fmt_af(limits['pm2_supporting'])}{limits['pm2_supporting_from']}", rb))
         else:
             shown = _fmt_af(limit) if pm2_gene or limits["pm2_source"] == "imprinted" else limit
-            evidence.append(Evidence("PM2", "not_met", reason=f"最大 AF {_af_text(max_af, freq)} > {shown}{pm2_from}"))
+            evidence.append(Evidence("PM2", "not_met", reason=f"最大 AF {_af_text(p_af, pm2_freq)} > {shown}{pm2_from}"))
 
     # variant effect
     pvs1, splice_fallback = _pvs1(rows, row, ctx, rb, recurrent)
@@ -1387,6 +1405,7 @@ def evaluate_variant(rows, context: Context | None = None, rulebook: dict | None
                   "url": spec.get("url")} if spec else None),
         "ps4_inhouse": ps4_inhouse,
         "rank_points": round(rank, 3),
-        "frequency": {"max_af": max_af, "gnomad_max": freq["gnomad_max"],
-                      "inhouse_af": freq["inhouse_af"], "inhouse_used": freq["inhouse_used"]},
+        "frequency": dict({"max_af": max_af, "gnomad_max": freq["gnomad_max"],
+                           "inhouse_af": freq["inhouse_af"], "inhouse_used": freq["inhouse_used"]},
+                          **({"pm2_max_af": pm2_freq["max_af"]} if pm2_freq is not freq else {})),
     }

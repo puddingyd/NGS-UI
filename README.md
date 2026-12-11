@@ -9,6 +9,8 @@ v10.98：datalake 預設改用 `/datalake_Intermediate`、`/datalake_Raw/datalak
 v10.97：平台參考資料庫與工具改放各主機本機 `/home/pipeline/reference/hg38/ngs_ui/`（`NGS_UI_BIOTOOLS_DIR`，`scripts/ngs_ui_reference.py` check／relocate／sync）；UI 新增的 custom panel 改存 `NGS_UI_HOME/custom_panels/`（`scripts/move_user_custom_panels.py` 搬移既有的）；CNV rescue 改用 AnnotSV 容器。
 
 v10.90：個案清單與分類清單改為只 stat 各案登錄檔、有變動才重讀（`tertiary_output/_sample_list.json`），NFS v4.2 下主畫面不再每次開約 4,500 個小檔。
+v10.130：隱性 PM2 驗證結果（`pm2_clinvar_check.py --inheritance recessive`）：門檻 0.02% 維持，Supporting 區間（`pm2_rec_*`）新增部分 ClinVar LR 0.24–1.1，不啟用。`frequency.fallback_scope: "pm2"`（2.1.1 後備只用於 PM2，BA1／BS1 仍看全部來源；結果 `frequency.pm2_max_af`）與 `fallback_sources` 可寫成 `{欄: [取代欄]}`（依族群分開）；變體 `af_v2_fallback_pm2`、`af_v2_by_pop`、`af_v2_by_pop_pm2`，`gene_af.combine()` 多回 `af_v4_pop`。仍未啟用。
+
 v10.129：In-house ACMG 的 BA1／BS1／PM2 理由附上最大 AF 的來源資料庫（`engine.AF_SOURCE_LABEL`、`_frequency()["max_source"]`）。隱性基因 PM2 兩個選項先不開：`frequency.recessive_supporting`（OMIM 只有 AR 的基因，AF 高於 0.02% 但不超過固定上限或該基因第 2 高 P/LP 頻率 × 比例時給 PM2_Supporting）與 `frequency.fallback_sources`（gnomAD 2.1.1 只在 4.1 沒有值時才用）。驗證：`pm2_clinvar_check.py --inheritance recessive`、`validate_engine.py --rule-variants pm2_rec_5e-4,pm2_rec_gene_x1,pm2_rec_gene_x1+5e-4,af_v2_fallback`。
 
 v10.123：二級分析視窗與主畫面上方黑色那條顯示二級進度（上下兩行：二級在上、三級在下，各有進度條、百分比、剩餘時間，點擊開啟對應視窗）。`services/secondary_progress.py` 讀 pipeline 原本就寫的 `{output}/{batch}/pipeline_info/execution_trace_*.txt`，依過去已完成批次學到的每個 process 的 task 數與時間（WES／WGS 分開，`data/jobs/secondary/_timing_profile.json`）估計；新增 `GET /api/secondary/launches/active`。
