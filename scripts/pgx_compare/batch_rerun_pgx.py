@@ -104,6 +104,38 @@ trace.fields = 'task_id,hash,process,tag,status,exit,cpus,memory,realtime,durati
 """
 
 
+RESOURCE_KEYS = {"cpus": r"\d+", "maxForks": r"\d+", "memory": r"\d+(\.\d+)?\s*\.?\s*(GB|MB)"}
+
+
+def resource_config(specs):
+    """--resource PGX_OPTITYPE:cpus=4,memory=16GB,maxForks=6 -> withName overrides.
+
+    These only change how many tasks the local executor runs at once; Apptainer
+    sets no memory limit. A cpus change also changes the hash of processes whose
+    script uses task.cpus, so they run again once.
+    """
+    blocks = []
+    for spec in specs or []:
+        name, sep, rest = spec.partition(":")
+        if not sep or not re.fullmatch(r"[A-Z0-9_]+", name):
+            raise SystemExit(f"--resource 格式錯誤：{spec}（例：PGX_OPTITYPE:cpus=4,memory=16GB）")
+        lines = []
+        for item in rest.split(","):
+            key, eq, value = item.strip().partition("=")
+            pattern = RESOURCE_KEYS.get(key)
+            if not eq or not pattern or not re.fullmatch(pattern, value.strip()):
+                raise SystemExit(f"--resource 不支援：{item}（可用 cpus、memory、maxForks）")
+            value = value.strip()
+            if key == "memory":
+                num, unit = re.fullmatch(r"(\d+(?:\.\d+)?)\s*\.?\s*(GB|MB)", value).groups()
+                value = f"'{num} {unit}'"
+            lines.append(f"    {key} = {value}")
+        blocks.append(f"  withName: '{name}' {{\n" + "\n".join(lines) + "\n  }")
+    if not blocks:
+        return ""
+    return "// --resource overrides\nprocess {\n" + "\n".join(blocks) + "\n}\n"
+
+
 def log(msg):
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
@@ -227,7 +259,8 @@ def run_chunks(samples, variants, args, out, module_text, config, profile, env_s
     chunk_size = max(1, args.chunk_size)
     chunks = [samples[i:i + chunk_size] for i in range(0, len(samples), chunk_size)]
     wrapper = out / "pgx_compare.config"
-    wrapper.write_text(rr.wrapper_config(config, out, profile) + ERROR_STRATEGY)
+    wrapper.write_text(rr.wrapper_config(config, out, profile) + ERROR_STRATEGY
+                       + resource_config(args.resource))
     codes = {}
     for v in variants:
         code = out / "code" / v["name"]
@@ -680,6 +713,8 @@ def main(argv=None):
     ap.add_argument("--env-script")
     ap.add_argument("--nextflow", default="nextflow")
     ap.add_argument("--backend", help="NGS-UI backend 目錄（比對規則；預設 ./backend 或本腳本所在 repo）")
+    ap.add_argument("--resource", action="append",
+                    help="覆寫 process 資源，例：PGX_OPTITYPE:cpus=4,memory=16GB,maxForks=6（可重複）")
     ap.add_argument("--keep-work", action="store_true", help="每批完成後保留 Nextflow work")
     ap.add_argument("--dry-run", action="store_true", help="只產生程式，不執行")
     ap.add_argument("--report-only", action="store_true", help="不執行，只用既有結果出報告")

@@ -81,6 +81,10 @@ def test_dry_run_writes_patched_code(tmp_path):
     assert "-v use_filter=1" in flt and "--max-mnp-distance 0 " in flt
     assert "errorStrategy" in (out / "pgx_compare.config").read_text()
     assert not (out / "chunks").exists()
+    br.main(["--recall", str(recall), "--out", str(out), "--code-dir", str(code), "--profile", "dgm",
+             "--env-script", str(env), "--tertiary-root", str(tmp_path / "tertiary"), "--dry-run",
+             "--resource", "PGX_OPTITYPE:cpus=4,memory=16GB"])
+    assert "withName: 'PGX_OPTITYPE'" in (out / "pgx_compare.config").read_text()
 
 
 @pytest.mark.skipif(not os.environ.get("NGS_UI_TEST_NEXTFLOW"), reason="set NGS_UI_TEST_NEXTFLOW")
@@ -189,3 +193,13 @@ def test_report_uses_platform_rules(tmp_path):
                     backend=str(Path(__file__).resolve().parents[1] / "backend"))
     rows = {r["gene"]: r for r in csv.DictReader(open(out / "report" / "per_gene.tsv"), delimiter="\t")}
     assert rows["NAT2"]["prod=D"] == "="
+
+
+def test_resource_config():
+    text = br.resource_config(["PGX_OPTITYPE:cpus=4,memory=16.GB,maxForks=6"])
+    assert "withName: 'PGX_OPTITYPE'" in text
+    assert "cpus = 4" in text and "memory = '16 GB'" in text and "maxForks = 6" in text
+    assert br.resource_config(None) == ""
+    for bad in ["optitype:cpus=4", "PGX_OPTITYPE:cpus=x", "PGX_OPTITYPE:time=1h", "PGX_OPTITYPE"]:
+        with pytest.raises(SystemExit):
+            br.resource_config([bad])

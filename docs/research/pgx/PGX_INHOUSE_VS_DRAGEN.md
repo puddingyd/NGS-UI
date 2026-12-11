@@ -7,15 +7,15 @@
 - 程式：`scripts/pgx_compare/`（說明見 AGENTS.md 第 7 節）
 - 平台現行的比對規則與人工採用流程：`docs/ops/PGX_DRAGEN_CONCORDANCE.md`
 
-## 目前進度（2026-12-11）
+## 目前進度（2026-12-11 下午）
 
 | 步驟 | 狀態 |
 |---|---|
 | 1. 單例找出 CYP2C9 不一致的原因（26T01086） | 完成 |
 | 2. 盤點可重跑的 DRAGEN WGS 個案 | 完成：26T 共 1,926 例全部可重跑 |
 | 3. 批次重跑程式與 10 例試跑 | 完成 |
-| 4. 決定全量重跑的方式（時間、主機、要不要分 DGM／DGX） | 等各 process 執行時間 |
-| 5. HLA-A／HLA-B 的 DRAGEN 結果來源 | 待確認：DRAGEN targeted.json 沒有 HLA |
+| 4. 決定全量重跑的方式（時間、主機、要不要分 DGM／DGX） | 已知瓶頸是 OptiType；等 CPU／記憶體用量與主機資源再定 |
+| 5. HLA-A／HLA-B 的比較對象 | DRAGEN 當時沒有產生 HLA 結果（待確認 command line）；比較對象待使用者決定 |
 | 6. 全量重跑 1,926 例 | 未開始 |
 | 7. 決定過濾規則並修改正式 pipeline | 未開始 |
 
@@ -43,7 +43,7 @@ DRAGEN 個案的 04_mito 是 DRAGEN 本身 chrM 呼叫拆出來的（PREPARE_VCF
 - DRAGEN 4.3（SW 10.131.732.4.3.16），star allele 資料庫全部是 PharmGKB Snapshot-2022.01.01。
 - star allele caller 讀 DRAGEN 自己的 gVCF，被 hard filter 標記的 genotype 當作 REF（列在 `missingVariantSites`，內含 GT:GQ:DP:FILTER）。沒有另外的 GQ／DP 門檻，門檻來自 gVCF 表頭的 FILTER 定義，1,926 例的 FILTER 定義完全相同。
 - 基因結果在 `locusAnnotations`，CYP2D6、CYP2B6 另在最上層的 `cyp2d6`／`cyp2b6`。
-- targeted.json 沒有 HLA。DRAGEN 的 HLA 分型是另一個功能，輸出另一個檔案（是否有開啟、檔案位置待確認）。
+- targeted.json 沒有 HLA。DRAGEN 的 HLA 分型是另一個功能（`--enable-hla`），結果寫在 `<prefix>.hla.tsv`。2026-12-11 搜尋 Novaseq 下全部 run 的 `*hla*`（深度 5，涵蓋 `other/<ID>/germline_seq/`）沒有任何檔案，26T01870 的 germline_seq 也沒有，所以這批 DRAGEN 分析應該沒有開 HLA；再以 gVCF 表頭的 `##DRAGENCommandLine` 確認。
 
 ## 3. 資料
 
@@ -101,9 +101,23 @@ PGX_MTRN1 的 mpileup VCF 會發布到 `results/<變體>/<ID>/pgx_mtrn1/`，報�
 
 時間與空間：
 
-- prod 74 分鐘（新跑 80 個 task，主要是 StellarPGx 與 OptiType）。其他三個變體各約 1 分鐘（新跑 40、沿用 40）。
+- prod 74 分鐘（新跑 80 個 task）。其他三個變體各約 1 分鐘（新跑 40、沿用 40）。
 - Nextflow 暫存 3.6 GB／10 例。
-- 照這個速度全量 1,926 例約需 10 天（DGM 單機、每批 10 例）。每批 50 例能否平行加速，要看各 process 的執行時間與 CPU 用量。
+- 各 process 每例的執行時間（`nextflow log`，宣告的 cpus 在括號內；這一批沒有記錄 CPU 與記憶體用量）：
+
+| process | 每例時間 | 宣告 cpus |
+|---|---|---|
+| PGX_OPTITYPE | 15分21秒～19分49秒（中位數約 18 分） | 8 |
+| PGX_GVCF | 10.6～12.4 秒 | 8 |
+| PGX_STELLARPGX | 7.9～8.8 秒 | 8 |
+| PGX_PHARMCAT | 4.3～5.8 秒 | 8 |
+| PGX_HLA_EXTRACT | 3.0～4.2 秒 | 32 |
+| PGX_MTRN1 | 0.5～1.4 秒 | 2 |
+| PGX_PARSE、PGX_DRAGEN_CONCORDANCE | 1 秒以內 | 2 |
+
+- OptiType 佔全部執行時間的 98% 以上。10 例 OptiType 合計約 182 分鐘，而 prod 只花 74 分鐘，表示同時只跑了約 2.5 個。限制同時數量的可能是 OptiType 宣告的記憶體（同 2026-11 VEP 的情形：宣告值只影響排程，Apptainer 不限制實際用量），需要看 config 與實際用量才能確定。
+- 全量估計：1,926 例的 OptiType 合計約 580 小時。同時 2.5 個約 10 天；若能同時 6 個約 4 天；再分一半到 DGX 約 2 天。
+- 下一批起每個 task 都有 trace（含 %cpu、peak_rss），用來決定 `--resource PGX_OPTITYPE:cpus=…,memory=…` 的值。
 
 一致率（平台比對規則；四個變體與 published 完全相同）：
 
@@ -113,11 +127,11 @@ PGX_MTRN1 的 mpileup VCF 會發布到 `results/<變體>/<ID>/pgx_mtrn1/`，報�
 | MT-RNR1 | 10/10 | in-house 判斷來自 DRAGEN 的 04_mito，不是獨立比較 |
 | NUDT15 | 10/10 | 其中 3 例為相位相容 |
 | DPYD | 7/7 | 1 例相位相容；3 例 DRAGEN 為 `./.`，無法比較 |
-| CYP2B6 | 9/10 | 待查 |
+| CYP2B6 | 9/10 | 26T00003：DRAGEN `*1/*1+*29`，in-house `*1/*1`（見第 6 節） |
 | RYR1 | 9/10 | c.11266C>G 不在 DRAGEN 2022 panel（文件已記錄） |
 | NAT2 | 8/10 | 2 例 `*6A/*6A` 對 `*6/*6`；*6A 不在平台的舊命名對照，需查 PharmVar 變更紀錄 |
-| CYP2D6 | 7/10 | 待查（StellarPGx 對 DRAGEN CYP2D6 caller） |
-| CYP4F2 | 7/10 | 定義版本差異：`*1/*4` 對 `*2/*3`（rs2108622 與 rs3093105 都是 het、未定相）、`*3/*19`（*19 是較新的定義）。現行文件沒有記錄 |
+| CYP2D6 | 7/10 | 3 例都是 *36／*10 串聯結構的拷貝數不同（見第 6 節） |
+| CYP4F2 | 7/10 | 2 例 `*2/*3`（DRAGEN）對 `*1/*4`（in-house）；1 例 `*3/*1` 對 `*3/*19`（見第 6 節） |
 | HLA-A、HLA-B | 0/0 | DRAGEN targeted.json 沒有 HLA |
 | 合計 | 177/187（94.7%） | |
 
@@ -133,15 +147,36 @@ PGX_MTRN1 的 mpileup VCF 會發布到 `results/<變體>/<ID>/pgx_mtrn1/`，報�
 | NUDT15 | *1/*3 對 *1/*2;*3/*6 | 相位 | 已處理 |
 | DPYD、RYR1 | 未定相的多個變異 | 相位 | 已處理 |
 | RYR1 | c.11266C>G 不在 DRAGEN 2022 panel | 定義版本 | 文件已記錄 |
-| CYP4F2 | *2/*3 對 *1/*4、*19 新定義 | 定義版本／相位 | 待補進規則或文件 |
-| CYP2D6 | 待查 | | |
-| CYP2B6 | 待查 | | |
+| CYP4F2 | *2/*3 對 *1/*4 | 相位 | 待補進規則或文件 |
+| CYP4F2 | *3/*1 對 *3/*19 | 定義版本 | 待查 |
+| CYP2D6 | *36／*10 串聯的拷貝數不同 | 真正的呼叫差異（結構） | 待查兩邊的拷貝數 |
+| CYP2B6 | DRAGEN 偵測到 *29（CYP2B7-2B6 融合），in-house 沒有 | 方法能力 | 待評估 |
+
+### 6.1 試跑不一致的明細（2026-12-11）
+
+**CYP2D6（3 例）**
+
+| 個案 | DRAGEN | in-house（StellarPGx） | 拷貝數 DRAGEN／in-house |
+|---|---|---|---|
+| 26T00001 | `*10/*10x2+*36x2` | `*36+*10/*36+*10` | 5／4 |
+| 26T00002 | `*10/*10x2+*36x2` | `*36+*10/*36+*10` | 5／4 |
+| 26T00010 | `*1/*10+*36x2` | `*1/*36+*10` | 4／3 |
+
+兩邊都認出 *36 與 *10 的串聯（東亞常見的 *36-*10 結構），差在 DRAGEN 每例都多算一個拷貝（*10 或 *36）。拷貝數是從上面的寫法推算的，下一步讀 DRAGEN targeted.json 的 cyp2d6 物件與 StellarPGx 的輸出確認兩邊各自估的拷貝數。*36 與 *10 都是功能下降的 allele，多一個拷貝可能改變活性分數，需要確認哪一邊比較可信（例如看 BAM 在 CYP2D6／CYP2D7 的覆蓋比例）。
+
+**CYP2B6（26T00003）**：DRAGEN `*1/*1+*29`，in-house `*1/*1`。*29 是 CYP2B7 與 CYP2B6 的融合（結構變異），in-house 由 PharmCAT 讀 VCF 判斷，無法偵測結構變異，所以這類差異是方法本身做不到。`*1+*29` 是一條染色體上多一個融合拷貝，對 CPIC 表型的影響待查。
+
+**CYP4F2**：PharmCAT 的 *4 是 rs3093105（*2 的位點）與 rs2108622（*3 的位點）在同一條染色體。兩個位點都是 het 又沒有定相時，`*1/*4` 與 `*2/*3` 是同一組變異的兩種解讀；DRAGEN 2022 資料庫選 `*2/*3`，PharmCAT 選 `*1/*4`。兩者都帶一個 rs2108622，CPIC warfarin 建議只看這個位點，所以建議相同。需以 PharmCAT 定義檔確認後，比照 NUDT15 加成相位相容。`*3/*19` 的 *19 是 PharmVar 2024 年以後才有的定義（DRAGEN 2022 資料庫沒有），定義內容待查 PharmVar。
+
+**NAT2（2 例）**：`*6A/*6A` 對 `*6/*6`。NAT2 在 2024 年 3 月改由 PharmVar 命名，舊的次分型（A、B…）多半合併，*6A 應對應新的 *6，需以 PharmVar NAT2 的對照表確認後加進平台的舊命名對照。
+
+**RYR1（26T00010）**：見上表，DRAGEN 2022 panel 沒有 c.11266C>G。
 
 ## 7. 待辦
 
-1. 取得試跑的各 process 執行時間，決定全量重跑的批次大小與是否分到 DGX 平行。
-2. 確認 DRAGEN HLA 分型的輸出位置；若 DRAGEN 沒有開啟 HLA，決定 HLA 的比較對象。
-3. 查 CYP2D6、CYP2B6 試跑不一致的明細。
+1. 第二批 10 例（有 trace）取得 OptiType 的 CPU 與記憶體用量，加上主機 CPU、記憶體與 OptiType 的資源宣告，決定 `--resource` 與是否分到 DGX。
+2. 以 gVCF 表頭確認 DRAGEN 沒有開 HLA；由使用者決定 HLA 的比較對象。
+3. 讀 CYP2D6 兩邊的拷貝數，判斷 *36／*10 差異哪邊可信。
 4. 全量重跑 1,926 例，依結果決定過濾規則（GATK FILTER 或 GQ<20）。
 5. 查 PharmVar 決定 NAT2 *6A 與 CYP4F2 的處理方式。
 6. 修改正式 PGX_GVCF（`--max-mnp-distance 0`＋選定的過濾），以 docs/ops 補丁＋安裝腳本交使用者安裝。
@@ -155,3 +190,4 @@ PGX_MTRN1 的 mpileup VCF 會發布到 `results/<變體>/<ID>/pgx_mtrn1/`，報�
 | 2026-12-11 | 需要 `--max-mnp-distance 0` | 26T01086 有 4 處 MNP 對不上 PharmCAT 位點 |
 | 2026-12-11 | 全部基因都要比較，包含 CYP2D6、HLA、MT-RNR1，全量重跑保留 StellarPGx 與 OptiType | 使用者決定 |
 | 2026-12-11 | 這份文件為研究紀錄，每一步都更新 | 使用者要求 |
+| 2026-12-11 | 批次程式加 `--resource`，可覆寫 OptiType 等 process 的 cpus、memory、maxForks | OptiType 是全量重跑的瓶頸 |
