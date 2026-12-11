@@ -7,15 +7,15 @@
 - 程式：`scripts/pgx_compare/`（說明見 AGENTS.md 第 7 節）
 - 平台現行的比對規則與人工採用流程：`docs/ops/PGX_DRAGEN_CONCORDANCE.md`
 
-## 目前進度（2026-12-11 下午）
+## 目前進度（2026-12-11 13:30）
 
 | 步驟 | 狀態 |
 |---|---|
 | 1. 單例找出 CYP2C9 不一致的原因（26T01086） | 完成 |
 | 2. 盤點可重跑的 DRAGEN WGS 個案 | 完成：26T 共 1,926 例全部可重跑 |
 | 3. 批次重跑程式與 10 例試跑 | 完成 |
-| 4. 決定全量重跑的方式（時間、主機、要不要分 DGM／DGX） | 已知瓶頸是 OptiType；等 CPU／記憶體用量與主機資源再定 |
-| 5. HLA-A／HLA-B 的比較對象 | DRAGEN 當時沒有產生 HLA 結果（待確認 command line）；比較對象待使用者決定 |
+| 4. 決定全量重跑的方式（時間、主機、要不要分 DGM／DGX） | 瓶頸是 OptiType，而 HLA 這次不比較；建議沿用已發布的 OptiType 結果（`--reuse-optitype`），全量估計可在一天內跑完，待使用者決定 |
+| 5. HLA-A／HLA-B 的比較對象 | DRAGEN 沒有開 HLA；使用者決定這次不比較 HLA，只看 OptiType 結果的頻率與分型成功率 |
 | 6. 全量重跑 1,926 例 | 未開始 |
 | 7. 決定過濾規則並修改正式 pipeline | 未開始 |
 
@@ -43,7 +43,7 @@ DRAGEN 個案的 04_mito 是 DRAGEN 本身 chrM 呼叫拆出來的（PREPARE_VCF
 - DRAGEN 4.3（SW 10.131.732.4.3.16），star allele 資料庫全部是 PharmGKB Snapshot-2022.01.01。
 - star allele caller 讀 DRAGEN 自己的 gVCF，被 hard filter 標記的 genotype 當作 REF（列在 `missingVariantSites`，內含 GT:GQ:DP:FILTER）。沒有另外的 GQ／DP 門檻，門檻來自 gVCF 表頭的 FILTER 定義，1,926 例的 FILTER 定義完全相同。
 - 基因結果在 `locusAnnotations`，CYP2D6、CYP2B6 另在最上層的 `cyp2d6`／`cyp2b6`。
-- targeted.json 沒有 HLA。DRAGEN 的 HLA 分型是另一個功能（`--enable-hla`），結果寫在 `<prefix>.hla.tsv`。2026-12-11 搜尋 Novaseq 下全部 run 的 `*hla*`（深度 5，涵蓋 `other/<ID>/germline_seq/`）沒有任何檔案，26T01870 的 germline_seq 也沒有，所以這批 DRAGEN 分析應該沒有開 HLA；再以 gVCF 表頭的 `##DRAGENCommandLine` 確認。
+- targeted.json 沒有 HLA。DRAGEN 的 HLA 分型是另一個功能（`--enable-hla`），結果寫在 `<prefix>.hla.tsv`。2026-12-11 搜尋 Novaseq 下全部 run 的 `*hla*`（深度 5，涵蓋 `other/<ID>/germline_seq/`）沒有任何檔案，26T01870 的 germline_seq 也沒有，所以這批 DRAGEN 分析沒有開 HLA。26T01870 gVCF 表頭的第一個 `##DRAGENCommandLine` 是 reference hash table 的建置紀錄（Illumina 測試套件名稱含 hla，`--ht-build-hla-hashtable=true` 是把 HLA 序列放進比對用的 hash table，不是 HLA 分型），沒有 `--enable-hla`。結論：DRAGEN 沒有 HLA 分型結果，這次不比較 HLA（使用者 2026-12-11 決定）。
 
 ## 3. 資料
 
@@ -56,6 +56,8 @@ DRAGEN 個案的 04_mito 是 DRAGEN 本身 chrM 呼叫拆出來的（PREPARE_VCF
 `batch_rerun_pgx.py` 把正式 `pgx_annotation.nf` 複製出來，只改 PGX_GVCF，其他 process（StellarPGx、OptiType、MT-RNR1、PharmCAT、PGX_PARSE）與 config、profile 都用正式版。每批個案的所有變體共用 Nextflow launch 與 work 目錄，以 `-resume` 讓 StellarPGx、OptiType、MT-RNR1 每例只跑一次。一批完成後刪 work、寫 `done.json`，同一指令重跑會從未完成的批次接續。失敗的個案自動排除並重跑該批，記在 `failed_samples.tsv`。
 
 每個 task 的執行時間記在 `chunks/<n>/logs/<變體>.trace.<次>.txt`（2026-12-11 起），報告彙整成 `process_time.tsv`。
+
+加 `--reuse-optitype` 時，已發布 07_pgx 有 `{ID}.optitype.tsv` 的個案先複製到 `reuse/optitype/`，PGX_OPTITYPE 的 script 開頭改為「有這個檔就複製後結束」，沒有的個案照常跑 OptiType（2026-12-11 起）。
 
 ### 4.2 比較的變體
 
@@ -118,6 +120,8 @@ PGX_MTRN1 的 mpileup VCF 會發布到 `results/<變體>/<ID>/pgx_mtrn1/`，報�
 - OptiType 佔全部執行時間的 98% 以上。10 例 OptiType 合計約 182 分鐘，而 prod 只花 74 分鐘，表示同時只跑了約 2.5 個。限制同時數量的可能是 OptiType 宣告的記憶體（同 2026-11 VEP 的情形：宣告值只影響排程，Apptainer 不限制實際用量），需要看 config 與實際用量才能確定。
 - 全量估計：1,926 例的 OptiType 合計約 580 小時。同時 2.5 個約 10 天；若能同時 6 個約 4 天；再分一半到 DGX 約 2 天。
 - 下一批起每個 task 都有 trace（含 %cpu、peak_rss），用來決定 `--resource PGX_OPTITYPE:cpus=…,memory=…` 的值。
+- 主機資源與宣告（2026-12-11 使用者提供）：DGM 64 核、記憶體 125 GB。OptiType 為 `process_medium`，dgm profile 宣告 8 cpus、32 GB。Nextflow local executor 依宣告的記憶體排程，125 GB 只放得下 3 個 32 GB，再扣掉同時在跑的其他 process，所以實際約 2.5 個；CPU 其實夠同時跑 8 個。限制來自記憶體宣告，不是主機真的不夠。
+- HLA 這次不比較，OptiType 重跑只會重現已發布的結果。批次程式新增 `--reuse-optitype`：已發布 07_pgx 有 `{ID}.optitype.tsv` 的個案直接沿用（PGX_OPTITYPE 改為複製該檔），沒有的才跑 OptiType；PharmCAT 的 HLA outside call 與正式結果相同。沿用後每例只剩約 30 秒的工作，以 64 核同時 8 個估計，prod 約 2～3 小時、其他三個變體各約 1 小時（估計值，待實際跑完更新）。先以試跑 10 例確認重跑與已發布的 OptiType 結果相同，再決定採用。
 
 一致率（平台比對規則；四個變體與 published 完全相同）：
 
@@ -149,7 +153,7 @@ PGX_MTRN1 的 mpileup VCF 會發布到 `results/<變體>/<ID>/pgx_mtrn1/`，報�
 | RYR1 | c.11266C>G 不在 DRAGEN 2022 panel | 定義版本 | 文件已記錄 |
 | CYP4F2 | *2/*3 對 *1/*4 | 相位 | 待補進規則或文件 |
 | CYP4F2 | *3/*1 對 *3/*19 | 定義版本 | 待查 |
-| CYP2D6 | *36／*10 串聯的拷貝數不同 | 真正的呼叫差異（結構） | 待查兩邊的拷貝數 |
+| CYP2D6 | *36／*10 串聯的拷貝數不同 | 真正的呼叫差異（結構） | 試跑 2 例表型相同；全量另算表型一致率 |
 | CYP2B6 | DRAGEN 偵測到 *29（CYP2B7-2B6 融合），in-house 沒有 | 方法能力 | 待評估 |
 
 ### 6.1 試跑不一致的明細（2026-12-11）
@@ -162,7 +166,16 @@ PGX_MTRN1 的 mpileup VCF 會發布到 `results/<變體>/<ID>/pgx_mtrn1/`，報�
 | 26T00002 | `*10/*10x2+*36x2` | `*36+*10/*36+*10` | 5／4 |
 | 26T00010 | `*1/*10+*36x2` | `*1/*36+*10` | 4／3 |
 
-兩邊都認出 *36 與 *10 的串聯（東亞常見的 *36-*10 結構），差在 DRAGEN 每例都多算一個拷貝（*10 或 *36）。拷貝數是從上面的寫法推算的，下一步讀 DRAGEN targeted.json 的 cyp2d6 物件與 StellarPGx 的輸出確認兩邊各自估的拷貝數。*36 與 *10 都是功能下降的 allele，多一個拷貝可能改變活性分數，需要確認哪一邊比較可信（例如看 BAM 在 CYP2D6／CYP2D7 的覆蓋比例）。
+兩邊都認出 *36 與 *10 的串聯（東亞常見的 *36-*10 結構），差在 DRAGEN 每例都多算一個拷貝：26T00001 多一個 *10，26T00010 多一個 *36。
+
+2026-12-11 讀了兩邊的原始輸出：DRAGEN targeted.json 的 `cyp2d6` 只有 `genotype`、`genotypeFilter`（兩例都 PASS）與 `phenotypeDatabaseAnnotation`（null），沒有個別的拷貝數欄位；StellarPGx 輸出有活性分數與表型。依 CPIC 活性分數（*1＝1、*10＝0.25、*36＝0）換算：
+
+| 個案 | DRAGEN 活性分數／表型 | StellarPGx 活性分數／表型 |
+|---|---|---|
+| 26T00001 | *10＋*10x2＋*36x2 → 0.75，IM | *36+*10／*36+*10 → 0.5，IM |
+| 26T00010 | *1＋*10＋*36x2 → 1.25，NM | *1／*36+*10 → 1.25，NM |
+
+兩例的表型相同，所以用藥建議相同；26T00001 的活性分數不同（0.75 對 0.5）但都在 IM 範圍（0.25～1）。差異只在 *36（無功能）或 *10 多一個拷貝，目前沒有第三種方法可以判斷哪一邊的拷貝數正確。全量結果時另外統計 CYP2D6 的「表型一致率」（DRAGEN 的活性分數依 CPIC allele 功能表換算），與 diplotype 字串一致率並列。
 
 **CYP2B6（26T00003）**：DRAGEN `*1/*1+*29`，in-house `*1/*1`。*29 是 CYP2B7 與 CYP2B6 的融合（結構變異），in-house 由 PharmCAT 讀 VCF 判斷，無法偵測結構變異，所以這類差異是方法本身做不到。`*1+*29` 是一條染色體上多一個融合拷貝，對 CPIC 表型的影響待查。
 
@@ -174,9 +187,9 @@ PGX_MTRN1 的 mpileup VCF 會發布到 `results/<變體>/<ID>/pgx_mtrn1/`，報�
 
 ## 7. 待辦
 
-1. 第二批 10 例（有 trace）取得 OptiType 的 CPU 與記憶體用量，加上主機 CPU、記憶體與 OptiType 的資源宣告，決定 `--resource` 與是否分到 DGX。
-2. 以 gVCF 表頭確認 DRAGEN 沒有開 HLA；由使用者決定 HLA 的比較對象。
-3. 讀 CYP2D6 兩邊的拷貝數，判斷 *36／*10 差異哪邊可信。
+1. 確認試跑 10 例重跑的 OptiType 與已發布結果相同、已發布 OptiType 的個案數；使用者決定是否沿用（`--reuse-optitype`）。不沿用時，以第二批 trace 的記憶體用量設定 `--resource PGX_OPTITYPE:memory=…`，並考慮分到 DGX。
+2. HLA：以已發布的 OptiType 結果統計 HLA-A／HLA-B 頻率與分型成功率，對照台灣族群頻率（不做逐例比對）。
+3. CYP2D6：報告加表型一致率（DRAGEN 依 CPIC allele 功能表換算活性分數）。
 4. 全量重跑 1,926 例，依結果決定過濾規則（GATK FILTER 或 GQ<20）。
 5. 查 PharmVar 決定 NAT2 *6A 與 CYP4F2 的處理方式。
 6. 修改正式 PGX_GVCF（`--max-mnp-distance 0`＋選定的過濾），以 docs/ops 補丁＋安裝腳本交使用者安裝。
@@ -191,3 +204,6 @@ PGX_MTRN1 的 mpileup VCF 會發布到 `results/<變體>/<ID>/pgx_mtrn1/`，報�
 | 2026-12-11 | 全部基因都要比較，包含 CYP2D6、HLA、MT-RNR1，全量重跑保留 StellarPGx 與 OptiType | 使用者決定 |
 | 2026-12-11 | 這份文件為研究紀錄，每一步都更新 | 使用者要求 |
 | 2026-12-11 | 批次程式加 `--resource`，可覆寫 OptiType 等 process 的 cpus、memory、maxForks | OptiType 是全量重跑的瓶頸 |
+| 2026-12-11 | 這次不比較 HLA，只看 OptiType 結果的頻率與分型成功率 | DRAGEN 沒有開 HLA；使用者決定 |
+| 2026-12-11 | 批次程式加 `--reuse-optitype`（沿用已發布的 OptiType 結果），是否採用待使用者決定 | HLA 不比較時，重跑 OptiType 只會重現已發布結果，卻佔全量 98% 的時間 |
+| 2026-12-11 | CYP2D6 *36／*10 拷貝數差異暫不判對錯，改並列表型一致率 | 試跑 2 例兩邊表型相同；沒有第三種方法可判斷拷貝數 |

@@ -87,6 +87,22 @@ def test_dry_run_writes_patched_code(tmp_path):
     assert "withName: 'PGX_OPTITYPE'" in (out / "pgx_compare.config").read_text()
 
 
+def test_reuse_optitype(tmp_path):
+    code, env, ui, recall = _batch_tree(tmp_path)
+    out = tmp_path / "out"
+    assert br.main(["--recall", str(recall), "--out", str(out), "--code-dir", str(code), "--profile", "dgm",
+                    "--env-script", str(env), "--tertiary-root", str(tmp_path / "tertiary"), "--dry-run",
+                    "--reuse-optitype"]) == 0
+    staged = sorted(p.name for p in (out / "reuse" / "optitype").iterdir())
+    assert staged == [f"{t1.SID}.optitype.tsv"]
+    mod = (out / "code" / "m0" / "modules" / "pgx_annotation.nf").read_text()
+    block = mod[mod.index("process PGX_OPTITYPE {"):mod.index("process PGX_PHARMCAT {")]
+    assert f"{out}/reuse/optitype/${{sample_id}}.optitype.tsv" in block
+    assert block.index("exit 0") < block.index("printf")
+    with pytest.raises(br.rr.PatchError):
+        br.reuse_optitype("process X {\n}\n", out)
+
+
 @pytest.mark.skipif(not os.environ.get("NGS_UI_TEST_NEXTFLOW"), reason="set NGS_UI_TEST_NEXTFLOW")
 def test_end_to_end(tmp_path, capsys):
     code, env, ui, recall = _batch_tree(tmp_path)
@@ -203,3 +219,20 @@ def test_resource_config():
     for bad in ["optitype:cpus=4", "PGX_OPTITYPE:cpus=x", "PGX_OPTITYPE:time=1h", "PGX_OPTITYPE"]:
         with pytest.raises(SystemExit):
             br.resource_config([bad])
+
+
+@pytest.mark.skipif(not os.environ.get("NGS_UI_TEST_NEXTFLOW"), reason="set NGS_UI_TEST_NEXTFLOW")
+def test_end_to_end_reuse_optitype(tmp_path, capsys):
+    code, env, ui, recall = _batch_tree(tmp_path)
+    pub = ui / "07_pgx" / f"{t1.SID}.optitype.tsv"
+    pub.write_text("GENE\tALLELE_1\tALLELE_2\tSOURCE\nHLA-A\t*02:07\t*24:02\tOptiType\n")
+    out = tmp_path / "out"
+    rc = br.main(["--recall", str(recall), "--out", str(out), "--code-dir", str(code), "--profile", "dgm",
+                  "--env-script", str(env), "--nextflow", os.environ["NGS_UI_TEST_NEXTFLOW"],
+                  "--tertiary-root", str(tmp_path / "tertiary"), "--variant", "m0:mnp=0", "--reuse-optitype"])
+    assert rc == 0, capsys.readouterr().out
+    got = out / "results" / "m0" / t1.SID / "07_pgx" / f"{t1.SID}.optitype.tsv"
+    assert got.read_text() == pub.read_text()
+    # A sample without a published result still runs OptiType.
+    other = out / "results" / "m0" / "26T00002" / "07_pgx" / "26T00002.optitype.tsv"
+    assert "*11:01" in other.read_text()

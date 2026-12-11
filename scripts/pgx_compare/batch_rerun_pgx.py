@@ -262,6 +262,11 @@ def run_chunks(samples, variants, args, out, module_text, config, profile, env_s
     wrapper.write_text(rr.wrapper_config(config, out, profile) + ERROR_STRATEGY
                        + resource_config(args.resource))
     codes = {}
+    if args.reuse_optitype:
+        reuse_dir = out / "reuse" / "optitype"
+        n = stage_optitype(samples, reuse_dir)
+        module_text = reuse_optitype(module_text, reuse_dir)
+        log(f"沿用已發布 OptiType 結果 {n}/{len(samples)} 例，其餘照常跑 OptiType")
     for v in variants:
         code = out / "code" / v["name"]
         (code / "modules").mkdir(parents=True, exist_ok=True)
@@ -407,6 +412,42 @@ def publish_mtrn1(text):
                           "\n    publishDir \"${params.out_dir}/${sample_id}/pgx_mtrn1\", mode: 'copy'\n"
                           "\n    containerOptions", 1)
     return text[:start] + block + text[end:]
+
+
+def reuse_optitype(text, reuse_dir):
+    """PGX_OPTITYPE copies {reuse_dir}/{ID}.optitype.tsv when present (published
+    OptiType result) and runs OptiType only for samples without one."""
+    head = "process PGX_OPTITYPE {"
+    if text.count(head) != 1:
+        raise rr.PatchError("找不到唯一的 process PGX_OPTITYPE")
+    start = text.index(head)
+    m = re.compile(r"\n(?:process|workflow)\s+\w+").search(text, start + len(head))
+    end = m.start() if m else len(text)
+    block = text[start:end]
+    hits = list(re.finditer(r"\n    script:\s*\n    \"\"\"\n", block))
+    if len(hits) != 1:
+        raise rr.PatchError(f"PGX_OPTITYPE 的 script 區塊出現 {len(hits)} 次（預期 1 次）")
+    src = f"{reuse_dir}/${{sample_id}}.optitype.tsv"
+    snippet = (f"    if [ -s '{src}' ]; then\n"
+               f"        cp '{src}' ${{sample_id}}.optitype.tsv\n"
+               f"        echo \"[PGX_OPTITYPE] ${{sample_id}} reused published OptiType result\" >&2\n"
+               f"        exit 0\n"
+               f"    fi\n")
+    at = hits[0].end()
+    block = block[:at] + snippet + block[at:]
+    return text[:start] + block + text[end:]
+
+
+def stage_optitype(samples, reuse_dir):
+    """Copy each sample's published {ID}.optitype.tsv into reuse_dir; return how many."""
+    reuse_dir.mkdir(parents=True, exist_ok=True)
+    n = 0
+    for s in samples:
+        src = Path(s["published"]) / f"{s['sample']}.optitype.tsv" if s.get("published") else None
+        if src and src.is_file() and src.stat().st_size > 0:
+            shutil.copyfile(src, reuse_dir / src.name)
+            n += 1
+    return n
 
 
 def mtrn1_mpileup(path):
@@ -715,6 +756,8 @@ def main(argv=None):
     ap.add_argument("--backend", help="NGS-UI backend 目錄（比對規則；預設 ./backend 或本腳本所在 repo）")
     ap.add_argument("--resource", action="append",
                     help="覆寫 process 資源，例：PGX_OPTITYPE:cpus=4,memory=16GB,maxForks=6（可重複）")
+    ap.add_argument("--reuse-optitype", action="store_true",
+                    help="HLA 沿用已發布 07_pgx 的 OptiType 結果（沒有的才跑 OptiType）")
     ap.add_argument("--keep-work", action="store_true", help="每批完成後保留 Nextflow work")
     ap.add_argument("--dry-run", action="store_true", help="只產生程式，不執行")
     ap.add_argument("--report-only", action="store_true", help="不執行，只用既有結果出報告")
