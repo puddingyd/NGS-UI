@@ -255,7 +255,20 @@ def combine(genome: dict | None, dbnsfp: list[dict]) -> dict:
         v4 += [v for name, v in (values or {}).items()
                if name.split(":", 1)[0] != "gnomAD_exomes" and name.split(":", 1)[1] in ("af", "af_eas")]
     af = _max((af_global, af_eas)) or 0.0
-    return {"af": af, "af_v4": _max(v4) if _max(v4) is not None else af, "af_global": af_global,
+
+    def by_pop(kind):
+        # population by population: 2.1.1 only without a 4.1 value of the same population
+        new = [genome.get("af")] if genome and kind == "af" else []
+        old = []
+        for values in dbnsfp:
+            for name, v in (values or {}).items():
+                source, k = name.split(":", 1)
+                if k == kind:
+                    (old if source == "gnomAD_exomes" else new).append(v)
+        return _max(new) if _max(new) is not None else _max(old)
+    af_pop = _max((by_pop("af"), by_pop("af_eas"))) or 0.0
+    return {"af": af, "af_v4": _max(v4) if _max(v4) is not None else af, "af_v4_pop": af_pop,
+            "af_global": af_global,
             "af_eas": _max((af_eas, genome_eas)), "af_grpmax": _max(grpmax), "grpmax": grpmax_pop}
 
 

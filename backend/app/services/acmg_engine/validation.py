@@ -32,7 +32,7 @@ from pathlib import Path
 
 from . import parse as P
 from . import runner
-from .engine import (Context, _clinvar, _frequency, _primary_row, _ps4, clinvar_adjust, evaluate_variant, frequency_limits,
+from .engine import (Context, _clinvar, _primary_row, frequency_pair, _ps4, clinvar_adjust, evaluate_variant, frequency_limits,
                      load_rulebook)
 
 ENGINE_CODES = ("PVS1", "PS1", "PM1", "PM2", "PM4", "PM5", "PP2", "PP3", "BA1", "BS1", "BP3", "BP4", "BP7")
@@ -45,6 +45,9 @@ MASKED_CLINVAR = {"category": None, "stars": 0, "conflict": False, "source": "ma
 
 # Candidate rule changes compared on the ClinVar labels only (section 7 of the
 # report); the in-house comparison waits until the old cases are registered.
+V2_BY_POP = {"GNOMAD_E_AF_DBNSFP": ["GNOMAD_E_AF", "GNOMAD_G_AF", "GNOMAD41_JOINT_AF"],
+             "GNOMAD_E_EAS_AF_DBNSFP": ["GNOMAD_E_EAS_AF", "GNOMAD41_JOINT_EAS_AF"]}
+
 RULE_VARIANTS = {
     "pm1_1star": {"pm1_clinvar": {"min_stars": 1}},
     "pp2_b20": {"pp2": {"max_benign_fraction": 0.2}},
@@ -138,6 +141,15 @@ RULE_VARIANTS.update({
     "pm2_rec_gene_x0.5": _recessive_band(gene_ratio=0.5),
     "pm2_rec_gene_x1+5e-4": _recessive_band(flat=5e-4, gene_ratio=1.0),
     "af_v2_fallback": {"frequency": {"fallback_sources": ["GNOMAD_E_AF_DBNSFP", "GNOMAD_E_EAS_AF_DBNSFP"]}},
+    # the same for PM2 only: BA1 / BS1 still take every source (v10.130)
+    "af_v2_fallback_pm2": {"frequency": {"fallback_sources": ["GNOMAD_E_AF_DBNSFP", "GNOMAD_E_EAS_AF_DBNSFP"],
+                                         "fallback_scope": "pm2"}},
+    # population by population: 2.1.1 overall only without a 4.1 overall AF, 2.1.1 East
+    # Asian only without a 4.1 East Asian AF (genome East Asian is not a large source)
+    "af_v2_by_pop": {"frequency": {"fallback_sources": V2_BY_POP}},
+    "af_v2_by_pop_pm2": {"frequency": {"fallback_sources": V2_BY_POP, "fallback_scope": "pm2"}},
+    # v1.20 turned af_v2_fallback on; this switches back to every source counting alike
+    "af_v2_all": {"frequency": {"fallback_sources": None}},
 })
 VARIANT_CRITERIA = ("PM1", "PP2", "BS1", "PM2", "PS4")
 
@@ -788,10 +800,13 @@ class _Impact:
                 for k, v in sorted(self.variants.items(), key=lambda kv: (-kv[1]["cases"], kv[0]))]
 
 
-def _frequency_decision(limits: dict, max_af) -> tuple:
+def _frequency_decision(limits: dict, max_af, pm2_af=...) -> tuple:
+    """(BS1, PM2, PM2 Supporting band); ``pm2_af`` is the AF PM2 uses when it differs."""
+    if pm2_af is ...:
+        pm2_af = max_af
     band = limits.get("pm2_supporting")
-    return (max_af is not None and max_af > limits["bs1"], (not max_af) or max_af <= limits["pm2"],
-            bool(band and max_af and limits["pm2"] < max_af <= band))
+    return (max_af is not None and max_af > limits["bs1"], (not pm2_af) or pm2_af <= limits["pm2"],
+            bool(band and pm2_af and limits["pm2"] < pm2_af <= band))
 
 
 def _ps4_strength(row, key, ctx, book):
@@ -813,11 +828,13 @@ def _replay_frequency(impact, books, rb, rows, row, key, gene, result, ctx, *, c
             if book["frequency"] != rb["frequency"]:
                 if base is None:
                     base = _frequency_decision(frequency_limits(ctx, rb, gene, key, row=row), max_af)
-                book_af = max_af
-                if (book["frequency"].get("fallback_sources") != rb["frequency"].get("fallback_sources")
-                        or book["frequency"]["large_sources"] != rb["frequency"]["large_sources"]):
-                    book_af = _frequency(row, book)["max_af"]      # the variant changes which AF counts
-                same = _frequency_decision(frequency_limits(ctx, book, gene, key, row=row), book_af) == base
+                book_af = pm2_af = max_af
+                if any(book["frequency"].get(k) != rb["frequency"].get(k)
+                       for k in ("fallback_sources", "fallback_scope", "large_sources")):
+                    f_all, f_pm2 = frequency_pair(row, book)        # the variant changes which AF counts
+                    book_af, pm2_af = f_all["max_af"], f_pm2["max_af"]
+                same = _frequency_decision(frequency_limits(ctx, book, gene, key, row=row),
+                                           book_af, pm2_af) == base
             if same and pm2_met and book.get("ps4") != rb.get("ps4"):
                 if ps4_base is None:
                     ps4_base = (_ps4_strength(row, key, ctx, rb),)
