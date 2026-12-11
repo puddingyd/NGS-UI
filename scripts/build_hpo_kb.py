@@ -21,7 +21,7 @@ without any Orphanet file the Orphanet rows of HPO genes_to_disease.txt are
 used.  The QC summary is printed at the end.  ``--activate`` switches scoring
 to the new snapshot (the running service picks it up within a minute).
 
-    .venv/bin/python scripts/build_hpo_kb.py --release 2026-02-16 --download-orphanet --download-mondo
+    "$NGS_UI_VENV_PYTHON" scripts/build_hpo_kb.py --release 2026-02-16 --download-orphanet --download-mondo
 
 Needs numpy.  The baseline step takes about a minute.
 """

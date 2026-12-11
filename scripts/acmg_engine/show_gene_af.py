@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Show a gene's known-pathogenic-variant frequencies and the BS1 / PM2 limits they give.
 
-    .venv/bin/python scripts/acmg_engine/show_gene_af.py G6PD
-    .venv/bin/python scripts/acmg_engine/show_gene_af.py G6PD GJB2 --top 15 --variant chrX-154532969-G-A
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/show_gene_af.py G6PD
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/show_gene_af.py G6PD GJB2 --top 15 --variant chrX-154532969-G-A
 
 Read-only.  Reads gene_af.sqlite (build_gene_af.py) and OMIM inheritance;
 limits are shown for the rulebook's ``frequency.gene_threshold`` settings with

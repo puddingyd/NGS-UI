@@ -5,8 +5,8 @@ For a registered sample, the four explanation files are written next to the
 analysis version's analysis.json (``analyses/{ver}/{SID}.pheno_engine_*.tsv``
 and ``…_run.json``); the current phenotype score and ranking are not changed.
 
-    .venv/bin/python scripts/pheno_engine.py --sample 檢體編號
-    .venv/bin/python scripts/pheno_engine.py --hpo HP:0001250,HP:0001263=2   (=2 表示權重 2)
+    "$NGS_UI_VENV_PYTHON" scripts/pheno_engine.py --sample 檢體編號
+    "$NGS_UI_VENV_PYTHON" scripts/pheno_engine.py --hpo HP:0001250,HP:0001263=2   (=2 表示權重 2)
 
 ``--snapshot DIR`` uses a specific knowledge-base snapshot instead of the
 active one.  Output that names a sample stays on this server.

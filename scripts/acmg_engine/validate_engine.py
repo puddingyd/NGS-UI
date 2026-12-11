@@ -4,8 +4,8 @@
 Reads every published case's review TSV and stored engine results and writes
 an aggregate report (no sample IDs, patient keys or reviewer names)::
 
-    .venv/bin/python scripts/acmg_engine/validate_engine.py
-    .venv/bin/python scripts/acmg_engine/validate_engine.py --out ~/acmg_validation/run1
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/validate_engine.py
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/validate_engine.py --out ~/acmg_validation/run1
 
 ClinVar time-split: build reference tables from an older ClinVar
 ``variant_summary`` into a separate directory, then pass both::

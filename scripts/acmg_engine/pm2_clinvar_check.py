@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Check PM2 limits on every ClinVar P/LP and B/LB variant (v10.114; recessive genes v10.129).
 
-    .venv/bin/python scripts/acmg_engine/pm2_clinvar_check.py
-    .venv/bin/python scripts/acmg_engine/pm2_clinvar_check.py --min-stars 1 --limit 3e-6
-    .venv/bin/python scripts/acmg_engine/pm2_clinvar_check.py --inheritance recessive
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/pm2_clinvar_check.py
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/pm2_clinvar_check.py --min-stars 1 --limit 3e-6
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/pm2_clinvar_check.py --inheritance recessive
+
+"$NGS_UI_VENV_PYTHON" is the service Python (hosts/<host>.env); load it first:
+    set -a; . "$NGS_UI_HOME/hosts/dgm.env"; set +a
 
 --inheritance recessive checks the recessive-only genes (OMIM AR only) with the
 pm2_rec_* rule variants (a PM2_Supporting band above 0.02 %) and af_v2_fallback
