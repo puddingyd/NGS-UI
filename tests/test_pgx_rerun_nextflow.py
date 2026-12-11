@@ -110,13 +110,13 @@ for line in gzip.open(sys.argv[1], "rt"):
 nonref = lambda p: any(a not in "0." for a in calls.get(p, "0/0").replace("|", "/").split("/"))
 genes = {"CYP2C9": "*1/*33" if nonref(94942255) else "*1/*1",
          "CYP4F2": "*1/*3" if nonref(15879621) else "*1/*1"}
-print(json.dumps({"genes": {"CPIC": {g: {"sourceDiplotypes": [{"label": l}], "variants": []}
-                                     for g, l in genes.items()}}}))
+print(json.dumps({"genes": {g: {"sourceDiplotypes": [{"label": l}], "variants": []}
+                            for g, l in genes.items()}}))
 '''
 
 FAKE_PARSE = r'''#!/usr/bin/env python3
 import json, sys
-genes = json.load(open(sys.argv[1]))["genes"]["CPIC"]
+genes = json.load(open(sys.argv[1]))["genes"]
 print("GENE\tDIPLOTYPE")
 for g, v in genes.items():
     print(f"{g}\t{v['sourceDiplotypes'][0]['label']}")
@@ -216,9 +216,9 @@ profiles {{
         json.dumps({"source_vcf_path": str(run / "vcf.gz" / f"{SID}.hard-filtered.vcf.gz")}))
     (ui / "04_mito" / f"{SID}.mito.tsv").write_text("CHROM\n")
     pub = ui / "07_pgx"
-    (pub / f"{SID}.pharmcat.report.json").write_text(json.dumps({"genes": {"CPIC": {
+    (pub / f"{SID}.pharmcat.report.json").write_text(json.dumps({"genes": {
         "CYP2C9": {"sourceDiplotypes": [{"label": "*1/*33"}], "variants": []},
-        "CYP4F2": {"sourceDiplotypes": [{"label": "*1/*3"}], "variants": []}}}}))
+        "CYP4F2": {"sourceDiplotypes": [{"label": "*1/*3"}], "variants": []}}}))
     (pub / f"{SID}.pgx.tsv").write_text("GENE\tDIPLOTYPE\nCYP2C9\t*1/*33\nCYP4F2\t*1/*3\nMT-RNR1\tReference\n")
     (pub / f"{SID}.outside_calls.tsv").write_text("CYP2D6\t*1/*10\n")
     (pub / f"{SID}.stellarpgx.tsv").write_text("GENE\tDIPLOTYPE\nCYP2D6\t*1/*10\n")

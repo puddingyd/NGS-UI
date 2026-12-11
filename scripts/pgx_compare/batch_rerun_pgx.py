@@ -27,7 +27,8 @@ Output (--out):
   results/<variant>/<ID>/07_pgx, pgx_gvcf   per-sample Nextflow outputs
   chunks/<n>/                                 samplesheet, logs, done.json
   report/per_gene.tsv                         one row per sample and gene
-  report/summary.tsv                          concordance with DRAGEN per variant and gene
+  report/summary.tsv                          concordance with DRAGEN per variant and gene,
+                                              by the NGS-UI rules (load_pgx + compare_gene)
   report/transitions.tsv                      genes fixed / broken by each variant vs a base
   report/filter_changes.tsv                   calls rewritten by the quality filter
   report/failed_samples.tsv                   samples left out after a failed task
@@ -223,7 +224,7 @@ def run_chunks(samples, variants, args, out, module_text, config, profile, env_s
     for v in variants:
         code = out / "code" / v["name"]
         (code / "modules").mkdir(parents=True, exist_ok=True)
-        (code / "modules" / "pgx_annotation.nf").write_text(rr.patch_module(module_text, v))
+        (code / "modules" / "pgx_annotation.nf").write_text(publish_mtrn1(rr.patch_module(module_text, v)))
         (code / "pgx_batch.nf").write_text(PGX_BATCH_NF)
         codes[v["name"]] = code
         log(f"變體 {v['name']}：{rr.describe(v)}")
@@ -318,24 +319,123 @@ def read_changes(path):
         return list(csv.DictReader(fh, delimiter="\t"))
 
 
-def build_report(samples, variants, out, base_names):
-    canon, rule_name = cpm.comparer()
+MTRN1_SITES = {827: "m.827A>G", 1494: "m.1494C>T", 1555: "m.1555A>G"}
+
+
+def publish_mtrn1(text):
+    """Also publish PGX_MTRN1's chrM mpileup VCF (does not change task hashes)."""
+    head = "process PGX_MTRN1 {"
+    if text.count(head) != 1:
+        return text
+    start = text.index(head)
+    m = re.compile(r"\n(?:process|workflow)\s+\w+").search(text, start + len(head))
+    end = m.start() if m else len(text)
+    block = text[start:end]
+    if "publishDir" in block or block.count("\n    containerOptions") != 1:
+        return text
+    block = block.replace("\n    containerOptions",
+                          "\n    publishDir \"${params.out_dir}/${sample_id}/pgx_mtrn1\", mode: 'copy'\n"
+                          "\n    containerOptions", 1)
+    return text[:start] + block + text[end:]
+
+
+def mtrn1_mpileup(path):
+    """GT/DP at the three CPIC MT-RNR1 sites from the PGX_MTRN1 VCF (None if absent)."""
+    if not Path(path).is_file():
+        return None
+    sites = {}
+    with cpm._open(path) as fh:
+        for line in fh:
+            if line.startswith("#"):
+                continue
+            f = line.rstrip("\n").split("\t")
+            if len(f) < 10 or not f[1].isdigit() or int(f[1]) not in MTRN1_SITES:
+                continue
+            fmt = dict(zip(f[8].split(":"), f[9].split(":")))
+            info = dict(x.split("=", 1) for x in f[7].split(";") if "=" in x)
+            gt = fmt.get("GT", ".")
+            alt = f[4] if f[4] not in (".", "<*>") else ""
+            sites[int(f[1])] = {"gt": gt, "alt": alt.replace(",<*>", ""),
+                                "dp": fmt.get("DP") or info.get("DP") or "."}
+    return sites
+
+
+def mtrn1_text(sites):
+    if sites is None:
+        return ""
+    parts = []
+    for pos, name in MTRN1_SITES.items():
+        d = sites.get(pos)
+        parts.append(f"{name} " + ("無資料" if d is None else f"GT={d['gt']} DP={d['dp']}"))
+    return "; ".join(parts)
+
+
+def mtrn1_carrier(sites):
+    """True if mpileup calls a non-reference allele at any CPIC site."""
+    if sites is None:
+        return None
+    return any(any(a not in ("0", ".") for a in re.split(r"[/|]", d["gt"])) for d in sites.values())
+
+
+def platform_rules(backend=None):
+    """NGS-UI load_pgx + compare_gene (the rules the UI shows), or None."""
+    bases = [Path(backend)] if backend else [Path.cwd() / "backend",
+                                             Path(__file__).resolve().parents[2] / "backend"]
+    for base in bases:
+        if (base / "app/services/pgx_concordance.py").is_file():
+            sys.path.insert(0, str(base.resolve()))
+            try:
+                from app.adapters.pgx_tsv import load_pgx  # noqa: E402
+                from app.services import pgx_concordance as pc  # noqa: E402
+            except Exception as exc:  # pragma: no cover - depends on host
+                log(f"無法載入 NGS-UI 比對程式（{exc}），改用只比 genotype 字串的規則")
+                return None
+            return load_pgx, pc
+    return None
+
+
+def dragen_mapping(path):
+    data = json.loads(Path(path).read_text())
+    mapping = {x["gene"]: x for x in data.get("locusAnnotations") or [] if isinstance(x, dict) and x.get("gene")}
+    for key in ("cyp2d6", "cyp2b6"):
+        if isinstance(data.get(key), dict):
+            mapping[key.upper()] = data[key]
+    return mapping
+
+
+STATUS_MARK = {"same": "=", "phase_compatible": "≈", "different": "≠", "uncomparable": "?", "unavailable": "na"}
+STATUS_KEY = {"same": "equal", "phase_compatible": "phase", "different": "diff", "uncomparable": "uncomparable",
+              "unavailable": "na"}
+
+
+def build_report(samples, variants, out, base_names, backend=None):
+    plat = platform_rules(backend)
+    if plat:
+        load_pgx, pc = plat
+        rule_name = f"NGS-UI pgx_concordance RULE_VERSION {pc.RULE_VERSION}（與平台畫面相同）"
+    else:
+        canon, rule_name = cpm.comparer()
+        rule_name += "（只比 genotype 字串）"
     names = [v["name"] for v in variants]
     per_gene, changes = [], []
     tally = {c: {g: Counter() for g in cpm.GENES} for c in names + [PUBLISHED]}
     flags = defaultdict(dict)       # (sample, gene) -> {column: True/False/None}
     have = Counter()
     mnp_samples = Counter()
+    mt = Counter()
     for s in samples:
         sid = s["sample"]
         try:
             dragen = cpm.dragen_genes(s["targeted"])
+            mapping = dragen_mapping(s["targeted"])
         except (OSError, ValueError):
-            dragen = None
-        cols = {}
+            dragen, mapping = None, {}
+        cols, dirs = {}, {}
+        mtrn1 = None
         for v in names:
-            res = gene_results(out / "results" / v / sid / "07_pgx", sid)
-            cols[v] = res
+            pdir = out / "results" / v / sid / "07_pgx"
+            res = gene_results(pdir, sid)
+            cols[v], dirs[v] = res, pdir
             if res is not None:
                 have[v] += 1
             gdir = out / "results" / v / sid / "pgx_gvcf"
@@ -344,30 +444,58 @@ def build_report(samples, variants, out, base_names):
             vcf = gdir / f"{sid}.pharmcat.vcf.gz"
             if vcf.is_file() and cpm.mnp_records(vcf):
                 mnp_samples[v] += 1
+            if mtrn1 is None:
+                mtrn1 = mtrn1_mpileup(out / "results" / v / sid / "pgx_mtrn1" / f"{sid}.mtrn1.vcf.gz")
         if s.get("published"):
             cols[PUBLISHED] = gene_results(s["published"], sid)
+            dirs[PUBLISHED] = Path(s["published"])
             if cols[PUBLISHED] is not None:
                 have[PUBLISHED] += 1
         if dragen is not None:
             have[DRAGEN] += 1
+        if mtrn1 is not None:
+            mt["mpileup"] += 1
+            mt["mpileup_carrier"] += bool(mtrn1_carrier(mtrn1))
+        payloads = {}
+        if plat:
+            for c, res in cols.items():
+                if res is None:
+                    continue
+                try:
+                    payloads[c] = load_pgx(dirs[c] / f"{sid}.pgx.tsv", dirs[c] / f"{sid}.pharmcat.report.json")
+                except Exception as exc:  # one bad report must not stop the report
+                    log(f"  {sid} {c}：平台無法讀取 PGx 結果（{exc}）")
         for g in cpm.GENES:
             d_labels = ((dragen or {}).get(g) or {}).get("labels") or []
             row = {"sample": sid, "gene": g, DRAGEN: "; ".join(d_labels) or "—"}
+            if plat and g in mapping:
+                row[DRAGEN] = str(mapping[g].get("genotype") or "—")
+            if g == "MT-RNR1":
+                row["mtrn1_mpileup"] = mtrn1_text(mtrn1)
             for c, res in cols.items():
                 if res is None:
                     row[c], row[f"{c}=D"] = "", "no_result"
                     tally[c][g]["no_result"] += 1
                     continue
-                labels = (res.get(g) or {}).get("labels") or []
-                row[c] = "; ".join(labels) or "—"
-                same = cpm.same(canon, g, labels, d_labels) if dragen is not None else None
-                row[f"{c}=D"] = "na" if same is None else ("=" if same else "≠")
-                tally[c][g]["na" if same is None else ("equal" if same else "diff")] += 1
-                flags[(sid, g)][c] = same
-                if same is False:
+                if plat and c in payloads:
+                    r = pc.compare_gene(g, (payloads[c].get("genes") or {}).get(g) or {}, mapping.get(g) or {})
+                    status = r["status"] if dragen is not None else "unavailable"
+                    row[c] = "; ".join(r["platform_genotypes"]) or "—"
+                else:
+                    labels = (res.get(g) or {}).get("labels") or []
+                    row[c] = "; ".join(labels) or "—"
+                    same = cpm.same(canon, g, labels, d_labels) if dragen is not None and not plat else None
+                    status = "unavailable" if same is None else ("same" if same else "different")
+                row[f"{c}=D"] = STATUS_MARK[status]
+                tally[c][g][STATUS_KEY[status]] += 1
+                ok = {"same": True, "phase_compatible": True, "different": False}.get(status)
+                flags[(sid, g)][c] = ok
+                if ok is False:
                     row[f"{c}_calls"] = " | ".join((res.get(g) or {}).get("calls") or [])
             if any(row.get(f"{c}=D") == "≠" for c in cols):
                 row["dragen_missing_sites"] = " | ".join(((dragen or {}).get(g) or {}).get("calls") or [])
+            if g == "MT-RNR1" and str(row[DRAGEN]).strip().lower() not in ("", "—", "reference", "reference/reference"):
+                mt["dragen_nonref"] += 1
             per_gene.append(row)
 
     rep = out / "report"
@@ -375,7 +503,7 @@ def build_report(samples, variants, out, base_names):
     fields = ["sample", "gene", DRAGEN]
     for c in cols_all:
         fields += [c, f"{c}=D"]
-    fields += [f"{c}_calls" for c in cols_all] + ["dragen_missing_sites"]
+    fields += [f"{c}_calls" for c in cols_all] + ["dragen_missing_sites", "mtrn1_mpileup"]
     write_tsv(rep / "per_gene.tsv", per_gene, fields)
 
     summary_rows = []
@@ -387,12 +515,14 @@ def build_report(samples, variants, out, base_names):
                     t.update(tally[c][gg])
             else:
                 t = tally[c][g]
-            n = t["equal"] + t["diff"]
-            summary_rows.append({"column": c, "gene": g, "compared": n, "equal": t["equal"], "diff": t["diff"],
+            n = t["equal"] + t["phase"] + t["diff"]
+            summary_rows.append({"column": c, "gene": g, "compared": n, "equal": t["equal"], "phase": t["phase"],
+                                 "diff": t["diff"], "uncomparable": t["uncomparable"],
                                  "not_comparable": t["na"], "no_result": t["no_result"],
-                                 "concordance": f"{t['equal'] / n:.4f}" if n else ""})
+                                 "concordance": f"{(t['equal'] + t['phase']) / n:.4f}" if n else ""})
     write_tsv(rep / "summary.tsv", summary_rows,
-              ["column", "gene", "compared", "equal", "diff", "not_comparable", "no_result", "concordance"])
+              ["column", "gene", "compared", "equal", "phase", "diff", "uncomparable", "not_comparable",
+               "no_result", "concordance"])
 
     trans_rows = []
     for base in base_names:
@@ -426,6 +556,7 @@ def build_report(samples, variants, out, base_names):
                "failed_samples": len(failed),
                "variants": {v["name"]: rr.describe(v) for v in variants},
                "mnp_samples": dict(mnp_samples),
+               "mtrn1": dict(mt),
                "filter_changes": dict(Counter(c["variant"] for c in changes)),
                "concordance": {r["column"] + "|" + r["gene"]: r for r in summary_rows},
                "transitions": trans_rows}
@@ -449,10 +580,19 @@ def print_report(summary, summary_rows, trans_rows, cols, base_names, names, rep
         cells = []
         for c in shown:
             r = by[(c, g)]
-            cells.append(f"{r['equal']}/{r['compared']}" + (f" {100 * r['equal'] / r['compared']:.1f}%"
-                                                              if r["compared"] else ""))
+            ok = r["equal"] + r["phase"]
+            cells.append(f"{ok}/{r['compared']}" + (f" {100 * ok / r['compared']:.1f}%" if r["compared"] else ""))
         print(f"{g:8s} " + " ".join(f"{x:>{width}s}" for x in cells))
-    print("（格式：一致數/可比較數；無結果與無法比較另見 summary.tsv）")
+    print("（格式：一致數/可比較數，一致含「相位相容」；無結果、無法比對另見 summary.tsv）")
+    odd = [(c, g, by[(c, g)]) for c in shown for g in cpm.GENES
+           if by[(c, g)]["phase"] or by[(c, g)]["uncomparable"]]
+    if odd:
+        print("相位相容／無法比對：" + "，".join(
+            f"{c} {g} ≈{r['phase']}/?{r['uncomparable']}" for c, g, r in odd if c == shown[0]))
+    mt = summary.get("mtrn1") or {}
+    if mt:
+        print(f"MT-RNR1 mpileup（PGX_MTRN1，BAM）：有結果 {mt.get('mpileup', 0)} 例，"
+              f"三個位點有非 ref 呼叫 {mt.get('mpileup_carrier', 0)} 例；DRAGEN 非 Reference {mt.get('dragen_nonref', 0)} 例")
     for base in base_names:
         rows = [r for r in trans_rows if r["base"] == base and r["gene"] == "ALL"]
         if not rows:
@@ -491,6 +631,7 @@ def main(argv=None):
     ap.add_argument("--profile")
     ap.add_argument("--env-script")
     ap.add_argument("--nextflow", default="nextflow")
+    ap.add_argument("--backend", help="NGS-UI backend 目錄（比對規則；預設 ./backend 或本腳本所在 repo）")
     ap.add_argument("--keep-work", action="store_true", help="每批完成後保留 Nextflow work")
     ap.add_argument("--dry-run", action="store_true", help="只產生程式，不執行")
     ap.add_argument("--report-only", action="store_true", help="不執行，只用既有結果出報告")
@@ -542,9 +683,9 @@ def main(argv=None):
         if args.dry_run:
             return 0
         if not ok:
-            build_report(samples, variants, out, base_names)
+            build_report(samples, variants, out, base_names, args.backend)
             return 1
-    build_report(samples, variants, out, base_names)
+    build_report(samples, variants, out, base_names, args.backend)
     return 0
 
 
