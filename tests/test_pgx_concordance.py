@@ -66,6 +66,24 @@ def test_nat2_versioned_legacy_mapping_is_silent_without_generic_suffix_strippin
     assert pc.canonical("NAT2", "*7C/*13A", legacy=True) != pc.canonical("NAT2", "*4/*7")
 
 
+def test_g6pd_names_without_commas_match_pharmcat_names():
+    # DRAGEN drops the commas PharmCAT uses; "Taipei\u201aChinese-3" uses U+201A.
+    row = pc.compare_gene("G6PD", gene("B (reference)/Canton, Taiwan-Hakka, Gifu-like, Agrigento-like"),
+                          {"genotype": "B(wildtype)/CantonTaiwan-HakkaGifu-likeAgrigento-like"})
+    assert row["status"] == "same"
+    assert pc.canonical("G6PD", "Taipei\u201aChinese-3/B (reference)") == pc.canonical("G6PD", "Taipei, Chinese-3/B (reference)")
+    assert pc.canonical("G6PD", "Kaiping/B (reference)") != pc.canonical("G6PD", "Canton/B (reference)")
+
+
+def test_cftr_heterozygous_label_equals_explicit_diplotype():
+    row = pc.compare_gene("CFTR", gene("R74W (heterozygous)"),
+                          {"genotype": "R74W/ivacaftornon-responsiveCFTRsequence"})
+    assert row["status"] == "same"
+    row = pc.compare_gene("CFTR", gene("R74W (heterozygous)"),
+                          {"genotype": "R74W/R1162L"})
+    assert row["status"] == "different"
+
+
 def test_mito_uses_existing_tsv_fallback_without_source_badge():
     payload = gene("Unknown")
     payload["diplotype"] = "Reference"

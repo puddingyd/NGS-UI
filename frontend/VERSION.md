@@ -6,6 +6,10 @@
 
 ## 版本紀錄
 
+### v10.130 — 2026-12-11
+
+- PGx 與 DRAGEN 的比對不再把只是寫法不同的結果標成「結果不一致」：G6PD 名稱的逗號（如 Canton, Taiwan-Hakka）、CFTR 的「(heterozygous)」。已存的人工採用不受影響。
+
 ### v10.129 — 2026-12-11
 
 - In-house ACMG 的 BA1／BS1／PM2 說明會寫出最大 AF 來自哪個資料庫（例如「gnomAD 2.1.1 外顯子東亞」），下次重算 In-house 結果後顯示。

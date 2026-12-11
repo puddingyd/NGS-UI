@@ -7,17 +7,19 @@
 - 程式：`scripts/pgx_compare/`（說明見 AGENTS.md 第 7 節）
 - 平台現行的比對規則與人工採用流程：`docs/ops/PGX_DRAGEN_CONCORDANCE.md`
 
-## 目前進度（2026-12-11 13:35）
+## 目前進度（2026-12-11 晚）
 
 | 步驟 | 狀態 |
 |---|---|
 | 1. 單例找出 CYP2C9 不一致的原因（26T01086） | 完成 |
 | 2. 盤點可重跑的 DRAGEN WGS 個案 | 完成：26T 共 1,926 例全部可重跑 |
 | 3. 批次重跑程式與 10 例試跑 | 完成 |
-| 4. 決定全量重跑的方式（時間、主機、要不要分 DGM／DGX） | 改為這次不跑 OptiType（`--skip-optitype`，HLA 沒有結果），其他基因照常；全量重跑待使用者重新啟動 |
-| 5. HLA-A／HLA-B 的比較對象 | DRAGEN 沒有開 HLA；使用者決定這次不比較 HLA，只看 OptiType 結果的頻率與分型成功率 |
-| 6. 全量重跑 1,926 例 | 未開始 |
-| 7. 決定過濾規則並修改正式 pipeline | 未開始 |
+| 4. 決定全量重跑的方式 | 完成：不跑 OptiType（`--skip-optitype`），每批 50 例，DGM 單機 |
+| 5. HLA-A／HLA-B 的比較對象 | DRAGEN 沒有開 HLA；這次不比較 HLA |
+| 6. 全量重跑 1,926 例 | 完成（39 批、約 15 小時、0 例失敗；結果見第 5 節 2026-12-11 全量） |
+| 7. 決定過濾規則並修改正式 pipeline | 建議 `--max-mnp-distance 0`＋GATK FILTER 非 PASS 改 0/0（m0_flt），待使用者決定 |
+| 8. 比對規則修正（G6PD 名稱、CFTR heterozygous） | 完成（平台 `pgx_concordance.py`） |
+| 9. 其餘不一致（NAT2 命名、CYP4F2 相位、CYP2D6 表型、NUDT15 *2、RYR1、CYP2B6） | 待辦，見第 7 節 |
 
 ## 1. 目的
 
@@ -144,6 +146,83 @@ PGX_MTRN1 的 mpileup VCF 會發布到 `results/<變體>/<ID>/pgx_mtrn1/`，報�
 
 過濾：10 例中沒有任何非 ref 呼叫被兩種過濾規則改寫，四個變體結果相同，沒有 fixed 或 broken。10 例的 prod 都有 MNP 紀錄，但沒有影響結果。
 
+### 2026-12-11：全量 26T 1,926 例（`batch_rerun_pgx.py --skip-optitype --chunk-size 50`）
+
+輸出：`/datalake_Intermediate/n102968/pgx_batch_26T`（report 的 summary.tsv、per_gene.tsv、transitions.tsv、filter_changes.tsv、process_time.tsv 由使用者回傳）。
+
+執行：39 批、約 15 小時；四個變體都是 1,926/1,926 例，`failed_samples.tsv` 為空。234 例有已發布的 07_pgx（published 欄）。
+
+各 process 的時間（`-with-trace`，只計實際執行）：
+
+| process | task 數 | 中位數（分） | 最長（分） | 宣告 cpus | CPU 小時 | 最大記憶體（GB） |
+|---|---|---|---|---|---|---|
+| PGX_GVCF | 7,654 | 0.1 | 0.4 | 8 | 154.8 | 1.9 |
+| PGX_PHARMCAT | 7,704 | 0.1 | 0.5 | 8 | 101.6 | 2.1 |
+| PGX_STELLARPGX | 1,876 | 0.2 | 0.3 | 8 | 40.3 | 0.3 |
+| PGX_MTRN1 | 1,876 | 0.0 | 0.1 | 2 | 1.4 | 0.1 |
+| PGX_PARSE | 7,704 | 0.0 | 0.1 | 2 | 1.2 | 0.0 |
+| PGX_DRAGEN_CONCORDANCE | 7,704 | 0.0 | 0.1 | 2 | 0.7 | 0.0 |
+
+（StellarPGx／MTRN1 只有 1,876 個，因為第一批在改成 `--skip-optitype` 前已跑過。）PGX_GVCF 改成 mnp 0 加過濾，每例只多幾秒，對正式 pipeline 的時間沒有影響。
+
+MNP 紀錄：prod（`--max-mnp-distance 1`）1,926 例全部有；mnp 0 的變體只剩 2 例。
+
+整體一致率（全部基因，原比對規則）：
+
+| 變體 | 一致率 | 相對 prod 修好 | 相對 prod 弄壞 | 被過濾改寫的呼叫 |
+|---|---|---|---|---|
+| prod | 95.00% | – | – | – |
+| m0 | 95.04% | 14 | 0 | – |
+| m0_flt | 95.13% | 47 | 0 | 168 |
+| m0_gq20 | 95.12% | 45 | 2 | 304 |
+| published（234 例） | 95.87% | | | |
+
+- m0 本身修好 CYP2C19 11 例、CYP2B6 3 例（MNP 合併相鄰 SNP 造成）。
+- m0_flt 之後 CYP2C9、CYP2C19、DPYD、UGT1A1 都是 100%。
+
+**過濾規則比較（m0_flt 與 m0_gq20 結果不同的 7 例）**
+
+| 個案 | 基因 | 比較好的一方 | 原因 |
+|---|---|---|---|
+| 26T00166 | UGT1A1 | flt | gq20 把真的呼叫改成 0/0 |
+| 26T00240 | G6PD | flt | 同上 |
+| 26T01335 | CYP2C19 | flt | gq20 結果變成 Unknown |
+| 26T01436 | VKORC1 | flt | 真的 1/1（GQ 18、AD 1,20）被 gq20 改成 0/0 |
+| 26T01785 | CYP3A5、SLCO1B1 | flt | 低深度個案，許多 DP 3～6 的真 1/1 被 gq20 改掉 |
+| 26T00933 | RYR1 | gq20 | 0/1、GQ 6、AD 2,15，GATK 沒有標 FILTER |
+
+gq20 改寫的 304 個呼叫多數是低深度的 1/1（GQ 低但 alt 讀數一致），例如 chr12:21222372 的 poly-A indel 與 DP 3～6 的同型合子。GATK 的 FILTER（LowQual 等）只改寫 168 個，沒有弄壞任何一例。結論：**建議正式 pipeline 採用 m0_flt（`--max-mnp-distance 0`＋FILTER 非 PASS 的非 ref 呼叫改 0/0）**，待使用者決定。
+
+**比對規則修正（2026-12-11）**：G6PD 與 CFTR 的差異大多只是寫法不同，平台 `pgx_concordance.py` 已修正（`RULE_VERSION` 不變，見第 8 節）：
+
+- G6PD：DRAGEN 名稱沒有 PharmCAT 的逗號（`CantonTaiwan-Hakka` 對 `Canton, Taiwan-Hakka`），另有 `Taipei‚Chinese-3` 用 U+201A。比對時去掉逗號與 U+201A。
+- CFTR：PharmCAT `R74W (heterozygous)` 等於 DRAGEN `R74W/ivacaftor non-responsive CFTR sequence`，比照 DPYD／RYR1 展開成雙倍體。
+
+以修正後規則在本機重算 per_gene.tsv：
+
+| 欄 | G6PD 由不同改為相同 | G6PD 剩下 | CFTR 由不同改為相同 | CFTR 剩下 |
+|---|---|---|---|---|
+| prod／m0 | 77 | 19 | 9 | 4 |
+| m0_flt | 79 | 0（100%） | 9 | 2 |
+| m0_gq20 | 78 | 2 | 9 | 2 |
+| published | 7 | 1 | – | – |
+
+CFTR 剩下的 2 例（m0_flt）：26T00362 DRAGEN ref/ref、in-house G970D het；26T01507 DRAGEN R74W/ref、in-house R74W/R1162L。
+
+**m0_flt 剩下的不一致**
+
+| 基因 | 數量 | 主要型態 | 可能原因 |
+|---|---|---|---|
+| NAT2 | 436 | `*6A/*7B;…` 對 `*6/*7`（164）、`*6A/*6A` 對 `*6/*6`（125）、`*5/*11;*5A/*4;…` 對 `*4/*5`（69）、`*5A/*6A;…` 對 `*5/*6`（40）、`*5A/*7B;…` 對 `*5/*7`（22） | DRAGEN 2022 舊命名（次分型字母、多個候選）。去掉次分型字母並用現有 *13→*4 對照後，430/436 至少有一個 DRAGEN 候選相同；但 PharmVar 2024 有些次分型改了編號，要以 PharmVar／GeneFocus 對照表確認才能加進規則 |
+| CYP2D6 | 421 | 141 種組合；幾乎都是 *10／*36 串聯的寫法或拷貝數（例如 `*10+*36/*5` 對 `*10/*36` 63 例） | StellarPGx 與 DRAGEN 的結構判讀不同；待算表型一致率 |
+| CYP4F2 | 285 | `*2/*3` 對 `*1/*4`（257）、`*1/*1` 對 `*1/*8`（18） | 相位（見第 6 節）；*8、*19 等是 DRAGEN 2022 沒有的新定義 |
+| RYR1 | 247 | DRAGEN Reference 對 in-house c.11266C>G het（181）、c.5317C>T het（45） | c.11266C>G 不在 DRAGEN 2022 panel；c.5317C>T 待查 |
+| CYP2B6 | 165 | `*1/*1x2` 對 `*1/*1`（43）、`*1/*6;*4/*9` 對 `*1/*41`（17）、`*1/*1+*29`（11）、`+*30`（7） | DRAGEN 偵測拷貝數與融合，PharmCAT 不能；*41 是新定義 |
+| NUDT15 | 24 | `*2/*3` 對 `*3/*3`（14）、`*2/*2` 對 `*3/*3`（7）、`*2/*5` 對 `*3/*5`（2）、`*2/*6` 對 `*3/*6`（1） | in-house 有呼叫到 6 bp 插入（rs746071566），但 PharmCAT 和 R139C 同時存在時沒有判 *2。*2 與 *3 都是無功能，表型相同；待看 PharmCAT 報告 |
+| SLCO1B1 | 13 | `*37/*1` 對 `*37/*51`（7）等 | 真正差異或新定義，待查 |
+| CFTR | 2 | 見上 | 真正差異 |
+| CYP3A5 | 1 | `*3/*1` 對 `*3/*9` | 真正差異 |
+
 ## 6. 不一致原因整理（隨全量結果更新）
 
 | 基因 | 原因 | 類別 | 處理 |
@@ -190,12 +269,15 @@ PGX_MTRN1 的 mpileup VCF 會發布到 `results/<變體>/<ID>/pgx_mtrn1/`，報�
 
 ## 7. 待辦
 
-1. ~~確認 OptiType 重跑與已發布相同、決定是否沿用~~（2026-12-11 完成：10/10 相同；最後改為這次不跑 OptiType，`--skip-optitype`）。
-2. HLA：以已發布的 OptiType 結果統計 HLA-A／HLA-B 頻率與分型成功率，對照台灣族群頻率（不做逐例比對）。
-3. CYP2D6：報告加表型一致率（DRAGEN 依 CPIC allele 功能表換算活性分數）。
-4. 全量重跑 1,926 例，依結果決定過濾規則（GATK FILTER 或 GQ<20）。
-5. 查 PharmVar 決定 NAT2 *6A 與 CYP4F2 的處理方式。
-6. 修改正式 PGX_GVCF（`--max-mnp-distance 0`＋選定的過濾），以 docs/ops 補丁＋安裝腳本交使用者安裝。
+1. ~~確認 OptiType 重跑與已發布相同、決定是否沿用~~（2026-12-11 完成；最後這次不跑 OptiType）。
+2. ~~全量重跑 1,926 例~~（2026-12-11 完成）。
+3. 使用者決定過濾規則（建議 m0_flt），之後修改正式 PGX_GVCF（`--max-mnp-distance 0`＋過濾），以 docs/ops 補丁＋安裝腳本交使用者安裝。
+4. CYP2D6：算表型（活性分數）一致率。
+5. NAT2：以 PharmVar／GeneFocus 的舊新命名對照表確認次分型字母的對應，再擴充平台的舊命名對照。
+6. CYP4F2：確認 PharmCAT *4 定義後，把 `*2/*3` 對 `*1/*4` 加成相位相容。
+7. NUDT15：看 PharmCAT 報告，查為何同時有插入與 R139C 時沒有判 *2。
+8. RYR1 c.5317C>T、SLCO1B1 *51、CYP2B6 *41、CYP4F2 *8／*19：查 DRAGEN 2022 panel 是否有這些位點或定義。
+9. HLA：以已發布的 OptiType 結果統計 HLA-A／HLA-B 頻率與分型成功率。
 
 ## 8. 決定紀錄
 
@@ -212,3 +294,5 @@ PGX_MTRN1 的 mpileup VCF 會發布到 `results/<變體>/<ID>/pgx_mtrn1/`，報�
 | 2026-12-11 | 全量重跑採用 `--reuse-optitype` | 使用者決定；試跑 10 例重跑與已發布 OptiType 逐字相同 |
 | 2026-12-11 | 改為全量不跑 OptiType（`--skip-optitype`），先完成其他基因 | 使用者決定：HLA 沒有比較對象，跑了也無法比較 |
 | 2026-12-11 | CYP2D6 *36／*10 拷貝數差異暫不判對錯，改並列表型一致率 | 試跑 2 例兩邊表型相同；沒有第三種方法可判斷拷貝數 |
+| 2026-12-11 | 全量結果建議過濾規則用 GATK FILTER（m0_flt），待使用者決定 | m0_flt 修好 47、弄壞 0；gq20 修好 45、弄壞 2，且會把低深度的真同型合子改成 0/0 |
+| 2026-12-11 | 平台比對規則修正 G6PD 逗號與 CFTR heterozygous，`RULE_VERSION` 不變 | 只把等同的寫法由「不同」改為「相同」；升版會讓所有已存的人工採用都要重新確認 |

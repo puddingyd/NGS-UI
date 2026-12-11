@@ -80,6 +80,7 @@ DRAGEN 優先讀已通過 specialized manifest／generation／checksum 校驗的
 - `/` 兩側及同一染色體 `+` copy 成分排序後比較，保留拷貝數與染色體分組；`x2` 與同一 allele 重複兩次可對照，bracket combination 不等同多 copy 結構。HGVS 內的 `+` 不拆成 copy。
 - 不靠表型相同推定基因型相同。不同命名系統無可靠對照時顯示「無法比對」，不硬判不一致。
 - CFTR 的 Reference 與 non-responsive sequence、G6PD 的 B(reference)/B(wildtype) 使用 gene-specific 等價規則。
+- G6PD 名稱比較時去掉逗號與 U+201A（DRAGEN `CantonTaiwan-Hakka`、`Taipei‚Chinese-3` 對 PharmCAT `Canton, Taiwan-Hakka`、`Taipei, Chinese-3`）；CFTR 的 `X (heterozygous)` 展開成 `X/Reference`（2026-12-11，RULE_VERSION 仍為 2，既有人工選擇不需重新確認）。
 - NAT2 僅對 DRAGEN `PharmGKB Database Version: Snapshot-2022.01.01` 且新版（2024-03 起）PharmCAT definition 套用限定對照：舊 *13/*13A→*4，*7A/*7B→*7。其他字尾不任意刪除。
 - DPYD／RYR1 多筆未定相 source variants 不當作多個完整 diplotype，也不自行推斷 cis/trans。
 - 明確 `(heterozygous)/(het)`、`(homozygous)/(hom)` 可展開成 variant/Reference 或 variant/variant；HGVS 後的 star 名稱註解（如 `c.1627A>G (*5)`）不改變同一 HGVS 位點的身分。裸變異不預設為 het。

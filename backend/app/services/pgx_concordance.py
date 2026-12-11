@@ -37,6 +37,10 @@ def _hash(value):
 def _token(gene, allele, legacy=False):
     value = re.sub(r"\s+", "", str(allele)).lower()
     value = re.sub(r"^" + re.escape(gene.lower()) + r"(?=\*)", "", value)
+    # DRAGEN writes G6PD names without the commas PharmCAT uses ("CantonTaiwan-Hakka"
+    # vs "Canton, Taiwan-Hakka"; "Taipei‚Chinese-3" with U+201A).
+    if gene == "G6PD":
+        value = re.sub("[,\u201a]", "", value)
     # An HGVS variant's star-name annotation does not change its identity.
     if gene in {"DPYD", "RYR1"} and re.search(r"[cmng]\.", value):
         value = re.sub(r"\(\*\d+[a-z0-9.]*\)", "", value)
@@ -70,6 +74,9 @@ def canonical(gene, label, *, legacy=False):
     label = re.sub(re.escape(gene.lower()) + r"(?=\*)", "", label)
     if gene in {"DPYD", "RYR1"}:
         label = _explicit_diploid(_token(gene, label, legacy))
+    elif gene == "CFTR":
+        # PharmCAT "R74W (heterozygous)" = DRAGEN "R74W/ivacaftor non-responsive CFTR sequence".
+        label = _explicit_diploid(label)
     if label in _NO_CALL:
         return None
     chromosomes = []
