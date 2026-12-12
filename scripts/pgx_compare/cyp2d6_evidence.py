@@ -13,13 +13,17 @@ For each sample it prints, from the DRAGEN BAM / VCF and the in-house outputs:
   exon 9 copy number estimates the number of *36-type copies;
 * base counts in the BAM and the DRAGEN / in-house VCF calls at the key
   CYP2D6 sites (rs28371725 *41, rs16947 *2, rs1065852 *10, rs5030865 *14,
-  rs1135822 *49, rs1135840).
+  rs1135822 *49, rs1135840, rs118203758 *71, rs532668079 *75, rs769258 *35,
+  rs773790593 *87; definitions from PharmCAT 3.2.0 CYP2D6_translation.json);
+* per-exon copy number at MAPQ>=0 (approximate exon boundaries), for
+  CYP2D7-2D6 hybrids such as *13 and *68.
 
 Run on the server (repo directory):
 
     git fetch -q origin claude/plan-ngs-ui-RQW8J && \
     git show FETCH_HEAD:scripts/pgx_compare/cyp2d6_evidence.py > /tmp/cyp2d6_evidence.py && \
-    python3 /tmp/cyp2d6_evidence.py --default-set
+    python3 /tmp/cyp2d6_evidence.py --default-set    # 45 cases + 8 controls
+    python3 /tmp/cyp2d6_evidence.py --round2         # 19 undecided + 8 controls
 
 Writes --out (default /tmp/cyp2d6_evidence_<time>/) with evidence.tsv and
 evidence.txt; the terminal shows the same text.
@@ -51,6 +55,13 @@ CONTROLS = """
 26T00016 26T00108 26T00039 26T00009 26T00003 26T00005 26T00700 26T00195
 """.split()
 
+# second round (2026-12-12): undecided or hybrid-containing cases
+ROUND2 = """
+26T00024 26T00703 26T01304 26T01262 26T00765 26T00106 26T00689 26T00754
+26T01206 26T01760 26T00841 26T01217 26T01356 26T00062 26T01535 26T01500
+26T00591 26T00950 26T01195
+""".split()
+
 CHR = "chr22"
 REGIONS = {
     "base": (41_800_000, 42_100_000),   # flanking baseline (median depth)
@@ -64,6 +75,18 @@ SITES = [
     ("rs5030865", 42129033, "C", "T", "*14"),
     ("rs1135822", 42129180, "A", "T", "*49"),
     ("rs1135840", 42126611, "C", "G", "ex9"),
+    ("rs118203758", 42130667, "C", "T", "*71"),
+    ("rs532668079", 42126746, "C", "T", "*75"),
+    ("rs769258", 42130761, "C", "T", "*35"),
+    ("rs773790593", 42130778, "G", "A", "*87"),
+]
+# approximate CYP2D6 exons (hg38, minus strand), for hybrid (*13, *68) checks
+EXONS = [
+    ("ex1", (42_130_610, 42_130_810)), ("ex2", (42_129_735, 42_129_910)),
+    ("ex3", (42_129_030, 42_129_190)), ("ex4", (42_128_780, 42_128_945)),
+    ("ex5", (42_128_170, 42_128_355)), ("ex6", (42_127_840, 42_127_985)),
+    ("ex7", (42_127_445, 42_127_635)), ("ex8", (42_126_870, 42_126_985)),
+    ("ex9", (42_126_560, 42_126_760)),
 ]
 RAW_ROOTS = ["/datalake_Raw/datalake_Raw/Novaseq", "/home/datalake_Raw/Novaseq"]
 TERTIARY_ROOTS = ["/datalake_Intermediate/pipeline/tertiary_output",
@@ -203,11 +226,15 @@ def main() -> int:
     ap.add_argument("samples", nargs="*")
     ap.add_argument("--default-set", action="store_true",
                     help="45 discordant cases + 8 concordant controls")
+    ap.add_argument("--round2", action="store_true",
+                    help="19 undecided / hybrid cases + 8 controls, with per-exon depth")
     ap.add_argument("--out")
     args = ap.parse_args()
     samples = list(args.samples)
     if args.default_set:
         samples += CONTROLS + DIFF_45
+    if args.round2:
+        samples += CONTROLS + ROUND2
     if not samples:
         ap.error("give sample IDs or --default-set")
     samtools = tool("samtools", "*samtools*.sif")
@@ -230,6 +257,7 @@ def main() -> int:
             "cn_ex1_8_q0", "cn_ex1_8_q20", "cn_ex9_q0", "cn_ex9_q20"]
     head += [f"{rs}_bam_q0" for rs, *_ in SITES]
     head += [f"{rs}_dragen" for rs, *_ in SITES] + [f"{rs}_inhouse" for rs, *_ in SITES]
+    head += [f"cn_{name}_q0" for name, _ in EXONS]
     head += ["stellarpgx"]
     tsv.write("\t".join(head) + "\n")
     for sid in samples:
@@ -251,6 +279,12 @@ def main() -> int:
         say(f"  baseline median depth (MAPQ>=20): {base:.1f}")
         say("  CN exons1-8 q0/q20: %.2f / %.2f   CN exon9 q0/q20: %.2f / %.2f"
             % (cn[("d6_ex1_8", 0)], cn[("d6_ex1_8", 20)], cn[("d6_ex9", 0)], cn[("d6_ex9", 20)]))
+        exon_cn = []
+        for name, region in EXONS:
+            m, _ = mean_median(depth(samtools, info["bam"], region, 0))
+            exon_cn.append(2 * m / base if base else 0.0)
+        say("  per-exon CN q0: " + " ".join(
+            f"{name} {v:.2f}" for (name, _), v in zip(EXONS, exon_cn)))
         dv = vcf_calls(bcftools, info["vcf"], True)
         iv = vcf_calls(bcftools, info["inhouse_vcf"], False)
         row = [sid, group, dg, f"{base:.1f}"] + [
@@ -265,6 +299,7 @@ def main() -> int:
             say(f"  {rs:<11} {label:<4} BAM {cell:<22} DRAGEN {dv.get(pos, '-'):<28} in-house {iv.get(pos, '-')}")
         row += bam_cells
         row += [dv.get(p, "") for _, p, *_ in SITES] + [iv.get(p, "") for _, p, *_ in SITES]
+        row += [f"{v:.2f}" for v in exon_cn]
         stellar_txt = []
         for path in info["stellar"]:
             say(f"  StellarPGx {path}")
