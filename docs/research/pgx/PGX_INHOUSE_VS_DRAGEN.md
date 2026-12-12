@@ -178,6 +178,12 @@ MNP 紀錄：prod（`--max-mnp-distance 1`）1,926 例全部有；mnp 0 的變�
 | published（234 例） | 95.87% | | | |
 
 - m0 本身修好 CYP2C19 11 例、CYP2B6 3 例（MNP 合併相鄰 SNP 造成）。
+- prod 與 m0 結果不同的共 44 例，全部是 m0 變成與 DRAGEN 一致，沒有其他基因受影響（2026-12-12 補查 per_gene.tsv）：
+  - CYP2C19 30 例 prod 整個基因 Unknown/Unknown → m0 *2/*38（29 例）、*2/*2（1 例）。Unknown 在比對時算「無結果」，所以沒有計入上面的「修好 14」。
+  - CYP2C19 11 例 prod *1/*2 → m0 *2/*38（DRAGEN 也是 *2/*38）。
+  - CYP2B6 3 例 prod *1/*6 或 *6/*6 → m0 *1/*19 或 *6/*19（DRAGEN 相同）。
+  - 另有 6 例 CYP2C19 在 prod 與 m0 都是 Unknown（與 MNP 無關）。
+  - 26T01086 已逐筆確認 CYP2C19 是 chr10:94781858 與 *2 位點 94781859 合併成 MNP；其他兩種型態（*1/*2→*2/*38、CYP2B6）尚未逐筆檢查 VCF 紀錄。
 - m0_flt 之後 CYP2C9、CYP2C19、DPYD、UGT1A1 都是 100%。
 
 **過濾規則比較（m0_flt 與 m0_gq20 結果不同的 7 例）**
