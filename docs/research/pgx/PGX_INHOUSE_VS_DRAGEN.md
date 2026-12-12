@@ -333,6 +333,18 @@ CYP2B6 `*1/*9` 對 `*1/*6` 查證後不加（見上方更正）。另修正 NAT2
 - 表型三種解都是 Intermediate Metabolizer（*6、*9 為 decreased function，*4 為 increased function），用藥建議相同。
 - 不加比對規則（不是等同寫法），維持「不一致」；判讀時採 in-house。
 
+### 2026-12-12：CYP2D6 表型不同 45 筆分類
+
+以 m0_flt 對 DRAGEN 重算（PharmCAT 3.2.0 `phenotype/CYP2D6.json` 的 activityValues，`n/a`＝功能不明→Indeterminate；排除 in-house Unknown 與 DRAGEN 無結果 104 筆），重現 45 筆表型不同。依型態分三類：
+
+| 類 | 筆數 | 型態 | 需要的證據 |
+|---|---|---|---|
+| A *41 對 *2 | 7 | DRAGEN `*41`、StellarPGx `*2`（*41＝*2＋rs28371725 T，剪接缺陷，activity 0.25 對 1）。另有 24 例兩邊都判 `*10+*36/*41`，所以 in-house 能判出 *41，只是這 7 例沒有 | rs28371725（chr22:42127803 C>T）在 BAM 的 ALT 讀數 |
+| B *10／*36 拷貝數 | 18 | 總拷貝數或 *10、*36 的分配不同（例如 DRAGEN `*10+*36/*10+*36x6` 對 StellarPGx `*10/*10x7`；*36 activity 0、*10 0.25） | CYP2D6 外顯子 1–8 與外顯子 9 的深度（*36 的外顯子 9 來自 CYP2D7） |
+| C 融合／功能不明 | 20 | 一邊含 CYP2D7-2D6 融合或功能不明 allele（*13、*68、*83、*75、*71、*87、*35、*119），多數是 DRAGEN 判出融合、StellarPGx 沒有；含 `n/a` 者表型為 Indeterminate | 同 B，加上位點 |
+
+新增 `scripts/pgx_compare/cyp2d6_evidence.py`（唯讀）：對每例從 DRAGEN BAM 算外顯子 1–8、外顯子 9 相對旁邊基準區（chr22:41.8–42.1 Mb 中位深度）的拷貝數（MAPQ≥0 與 ≥20），列出關鍵位點的 BAM 讀數與 DRAGEN／in-house VCF 呼叫，以及 StellarPGx 輸出。`--default-set` 為 45 筆加 8 個兩邊一致的對照（CN2、CN1、*36 串聯、重複、*41），用對照校正深度換算的拷貝數。結果待使用者回傳。
+
 ## 6. 不一致原因整理（隨全量結果更新）
 
 | 基因 | 原因 | 類別 | 處理 |
@@ -391,7 +403,7 @@ CYP2B6 `*1/*9` 對 `*1/*6` 查證後不加（見上方更正）。另修正 NAT2
 3. 使用者決定過濾規則（建議 m0_flt），之後修改正式 PGX_GVCF（`--max-mnp-distance 0`＋過濾），以 docs/ops 補丁＋安裝腳本交使用者安裝。
 4. ~~CYP2D6：算表型（活性分數）一致率~~（2026-12-12 完成：374/421 表型相同）。
 5. ~~NUDT15、CYP4F2、SLCO1B1、CYP2B6、CYP3A5、RYR1、CFTR：對照 PharmCAT 3.2.0 定義找原因~~（2026-12-12 完成，見第 5 節）。
-6. CYP2D6 表型不同的 45 筆：逐例看 StellarPGx 的拷貝數與活性分數證據。
+6. CYP2D6 表型不同的 45 筆：逐例看 StellarPGx 的拷貝數與活性分數證據。（2026-12-12 已分三類：*41 對 *2 7 筆、*10／*36 拷貝數 18 筆、融合／功能不明 20 筆；`cyp2d6_evidence.py` 收集深度與位點證據，待回傳）
 7. NAT2：以 PharmVar／GeneFocus 的舊新命名對照表確認次分型字母的對應，再擴充平台的舊命名對照（436 筆表型已確認相同，但要加進規則仍需正式對照表）。
 8. ~~比對規則加入 NUDT15 *2 ↔ *3、SLCO1B1 *46 ↔ *45、CYP4F2 `*2/*3` ↔ `*1/*4` 相位相容~~（2026-12-12 完成，v10.133，`RULE_VERSION` 維持 2）。CYP2B6 `*1/*9` ↔ `*1/*6` 查證後不是相位問題，不加。
 9. 確認 DRAGEN 2022 panel 實際涵蓋的位點清單（目前「不在 panel」是由 DRAGEN 報 Reference 而 in-house 有呼叫推論，尚未看到 DRAGEN 的位點定義檔）。
