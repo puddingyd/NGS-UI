@@ -25,9 +25,23 @@ GENES = (
 )
 _STAR_REF = {"CYP2B6", "CYP2C19", "CYP2C9", "CYP2D6", "CYP3A5", "CYP4F2", "NUDT15", "TPMT", "UGT1A1"}
 _NO_CALL = {"", ".", "./.", "none", "unknown", "noresult", "n/a", "na"}
+DRAGEN_2022_DB = "PharmGKB Database Version: Snapshot-2022.01.01"
 # PharmVar NAT2 change log v1.7 / GeneFocus doi:10.1002/cpt.70168.
 # Only the explicitly identified legacy DRAGEN definitions use these aliases.
 _NAT2_LEGACY = {"*13": "*4", "*13a": "*4", "*7a": "*7", "*7b": "*7"}
+# PharmCAT allele definitions checked against the rules below (PharmCAT 3.2.0
+# resources). A new definition release must be re-checked before it is added.
+_VERIFIED_DEFINITIONS = {"2026-02-09-10-28"}
+# Names in the DRAGEN 2022 database that later definitions merged (checked
+# against PharmCAT v3.0.0/v3.1.0/v3.2.0 definitions):
+# - NUDT15 *2 (6-bp dup + rs116855232 T) is now a *3 suballele; *3 lists
+#   rs746071566 as "AGGAGTC or AGGAGTCGGAGTC".
+# - SLCO1B1 *46 (rs2306283 G + rs4149056 C + rs71581941 T) is now *45.002.
+_LEGACY_ALIASES = {
+    "NAT2": _NAT2_LEGACY,
+    "NUDT15": {"*2": "*3"},
+    "SLCO1B1": {"*46": "*45"},
+}
 
 
 def _hash(value):
@@ -44,8 +58,8 @@ def _token(gene, allele, legacy=False):
     # An HGVS variant's star-name annotation does not change its identity.
     if gene in {"DPYD", "RYR1"} and re.search(r"[cmng]\.", value):
         value = re.sub(r"\(\*\d+[a-z0-9.]*\)", "", value)
-    if gene == "NAT2" and legacy:
-        value = _NAT2_LEGACY.get(value, value)
+    if legacy:
+        value = _LEGACY_ALIASES.get(gene, {}).get(value, value)
     if value in {"reference", "ref", "wildtype", "wild-type"}:
         return "*1" if gene in _STAR_REF else "reference"
     if gene == "G6PD" and value in {"b(reference)", "b(wildtype)", "b(wild-type)"}:
@@ -163,15 +177,42 @@ def _source_observations(gene, labels, details):
     return observations
 
 
+def _legacy_names(gene, details, dragen):
+    """DRAGEN 2022 names that later definitions renamed or merged."""
+    if gene not in _LEGACY_ALIASES or dragen.get("starAlleleDatabaseSource") != DRAGEN_2022_DB:
+        return False
+    version = str(details.get("definition_version") or "")
+    if gene == "NAT2":
+        # Older reports cannot be assumed to use the post-2024 NAT2 definitions.
+        return bool(re.match(r"\d{4}-\d{2}", version)) and version >= "2024-03"
+    return version in _VERIFIED_DEFINITIONS
+
+
+def _het_unphased_sites(details, sites):
+    """Each site is called once, heterozygous for the expected alleles, unphased."""
+    variants = details.get("comparison_variants", [])
+    for rsid, chrom, position, ref, alleles in sites:
+        rows = [v for v in variants if v.get("rsid") == rsid]
+        if len(rows) != 1:
+            return False
+        v = rows[0]
+        call = v.get("call", "")
+        if (str(v.get("chr", "")).removeprefix("chr") != chrom or v.get("pos") != position
+                or v.get("reference") != ref or v.get("warnings") or v.get("phased") or v.get("phase_set")
+                or "|" in call or len(call.split("/")) != 2 or set(call.split("/")) != alleles):
+            return False
+    return True
+
+
 def _nudt15_phase_compatible(labels, candidates, details, dragen):
     """Bounded, evidence-backed *1/*3 vs legacy *1/*2;*3/*6 ambiguity.
 
     CPIC/ClinPGx: *2 is now a *3 suballele. Different phase solutions can have
     different phenotypes; compatibility never rewrites a genotype/phenotype.
     """
-    if details.get("definition_source") != "CLINPGX" or details.get("definition_version") != "2026-02-09-10-28":
+    if details.get("definition_source") != "CLINPGX" or details.get("definition_version") not in _VERIFIED_DEFINITIONS:
         return False
-    if dragen.get("starAlleleDatabaseSource") != "PharmGKB Database Version: Snapshot-2022.01.01":
+    if dragen.get("starAlleleDatabaseSource") != DRAGEN_2022_DB:
         return False
     if details.get("phased") or details.get("effectively_phased"):
         return False
@@ -181,21 +222,36 @@ def _nudt15_phase_compatible(labels, candidates, details, dragen):
     expected_theirs = {canonical("NUDT15", x) for x in ("*1/*2", "*3/*6")}
     if not ours or not ours <= expected_ours or theirs != expected_theirs:
         return False
-    variants = details.get("comparison_variants", [])
-    for rsid, position, ref, alleles in (
-        ("rs746071566", 48037782, "AGGAGTC", {"AGGAGTC", "AGGAGTCGGAGTC"}),
-        ("rs116855232", 48045719, "C", {"C", "T"}),
-    ):
-        rows = [v for v in variants if v.get("rsid") == rsid]
-        if len(rows) != 1:
-            return False
-        v = rows[0]
-        if (str(v.get("chr", "")).removeprefix("chr") != "13" or v.get("pos") != position
-                or v.get("reference") != ref or v.get("warnings") or v.get("phased") or v.get("phase_set")
-                or "|" in v.get("call", "") or set(v.get("call", "").split("/")) != alleles
-                or len(v.get("call", "").split("/")) != 2):
-            return False
-    return True
+    return _het_unphased_sites(details, (
+        ("rs746071566", "13", 48037782, "AGGAGTC", {"AGGAGTC", "AGGAGTCGGAGTC"}),
+        ("rs116855232", "13", 48045719, "C", {"C", "T"}),
+    ))
+
+
+def _cyp4f2_phase_compatible(labels, candidates, details, dragen):
+    """*4 is *2 (rs3093105 C) + *3 (rs2108622 T) on one chromosome.
+
+    With both sites heterozygous and unphased, *1/*4 (cis) and *2/*3 (trans)
+    are the two phase solutions of one genotype; short reads cannot span the
+    18 kb between them. CPIC warfarin dosing uses only the rs2108622 dosage.
+    """
+    if details.get("definition_version") not in _VERIFIED_DEFINITIONS:
+        return False
+    if dragen.get("starAlleleDatabaseSource") != DRAGEN_2022_DB:
+        return False
+    if details.get("phased") or details.get("effectively_phased"):
+        return False
+    ours = {canonical("CYP4F2", label) for label in labels}
+    theirs = {canonical("CYP4F2", x) for x in candidates}
+    if ours != {canonical("CYP4F2", "*1/*4")} or theirs != {canonical("CYP4F2", "*2/*3")}:
+        return False
+    return _het_unphased_sites(details, (
+        ("rs2108622", "19", 15879621, "C", {"C", "T"}),
+        ("rs3093105", "19", 15897578, "A", {"A", "C"}),
+    ))
+
+
+_PHASE_RULES = {"NUDT15": _nudt15_phase_compatible, "CYP4F2": _cyp4f2_phase_compatible}
 
 
 def _labels(details, fallback=""):
@@ -221,10 +277,7 @@ def compare_gene(gene, payload, dragen):
         labels = [payload.get("diplotype") or ""]
     raw = str(dragen.get("genotype") or "")
     candidates = [s.strip() for s in raw.split(";") if canonical(gene, s)]
-    legacy = gene == "NAT2" and dragen.get("starAlleleDatabaseSource") == "PharmGKB Database Version: Snapshot-2022.01.01"
-    # Older reports cannot be assumed to use the post-2024 NAT2 definitions.
-    if legacy and str(details.get("definition_version") or "") < "2024-03":
-        legacy = False
+    legacy = _legacy_names(gene, details, dragen)
     ours = {v for label in labels if (v := canonical(gene, label)) is not None}
     theirs = {canonical(gene, x, legacy=legacy) for x in candidates}
     status = "unavailable"
@@ -252,11 +305,13 @@ def compare_gene(gene, payload, dragen):
                 status = "same"
             else:
                 status = "uncomparable"
-        elif ours & theirs:
-            status = "same"
-        elif gene == "NUDT15" and _nudt15_phase_compatible(labels, candidates, details, dragen):
+        elif gene in _PHASE_RULES and _PHASE_RULES[gene](labels, candidates, details, dragen):
+            # Checked before the name match: after the NUDT15 *2 -> *3 alias the
+            # legacy *1/*2 candidate also matches, but the call is a phase choice.
             status = "phase_compatible"
             observation_phase = True
+        elif ours & theirs:
+            status = "same"
         elif {_schema(s) for s in labels} != {_schema(s) for s in candidates}:
             status = "uncomparable"
         else:

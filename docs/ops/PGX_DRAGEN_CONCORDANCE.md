@@ -81,7 +81,11 @@ DRAGEN 優先讀已通過 specialized manifest／generation／checksum 校驗的
 - 不靠表型相同推定基因型相同。不同命名系統無可靠對照時顯示「無法比對」，不硬判不一致。
 - CFTR 的 Reference 與 non-responsive sequence、G6PD 的 B(reference)/B(wildtype) 使用 gene-specific 等價規則。
 - G6PD 名稱比較時去掉逗號與 U+201A（DRAGEN `CantonTaiwan-Hakka`、`Taipei‚Chinese-3` 對 PharmCAT `Canton, Taiwan-Hakka`、`Taipei, Chinese-3`）；CFTR 的 `X (heterozygous)` 展開成 `X/Reference`（2026-12-11，RULE_VERSION 仍為 2，既有人工選擇不需重新確認）。
-- NAT2 僅對 DRAGEN `PharmGKB Database Version: Snapshot-2022.01.01` 且新版（2024-03 起）PharmCAT definition 套用限定對照：舊 *13/*13A→*4，*7A/*7B→*7。其他字尾不任意刪除。
+- NAT2 僅對 DRAGEN `PharmGKB Database Version: Snapshot-2022.01.01` 且新版（2024-03 起、日期格式；舊版 `v1.39.0` 這類寫法不套用）PharmCAT definition 套用限定對照：舊 *13/*13A→*4，*7A/*7B→*7。其他字尾不任意刪除。
+- NUDT15、SLCO1B1 舊名稱（2026-12-12，v10.133）：僅對 DRAGEN Snapshot-2022.01.01 且 PharmCAT definition 為已核對的 2026-02-09-10-28 時，DRAGEN NUDT15 *2 當作 *3（PharmCAT v3.2.0 刪除 *2，*3 涵蓋 rs746071566 2／3 個重複＋rs116855232 T）、SLCO1B1 *46 當作 *45（v3.1.0 起 *46 改名 *45.002，同為 rs2306283 G＋rs4149056 C＋rs71581941 T）。PharmCAT 定義改版時須重新核對後才加入 `_VERIFIED_DEFINITIONS`。
+- CYP4F2 相位相容（2026-12-12，v10.133）：同上版本限制，平台 `*1/*4`、DRAGEN 只有 `*2/*3`，且 rs2108622（chr19:15879621 C/T）與 rs3093105（chr19:15897578 A/C）各只呼叫一次、未定相、無 warning 時標「相位相容」與「相位未定」。*4＝*2＋*3 同一條染色體，兩者是同一組基因型的 cis／trans 解讀；CPIC warfarin 只看 rs2108622 劑量。不改寫任何一邊的基因型。
+- CYP2B6 `*1/*9` 對 `*1/*6` 不視為相位相容：兩位點未定相時 *1/*6 的另一種相位是 *4/*9，DRAGEN 單判 *1/*9 表示 rs2279343 呼叫不同，仍顯示不一致。
+- 以上都只把等同寫法由不一致改為一致／相位相容，`RULE_VERSION` 仍為 2，既有人工選擇不需重新確認。
 - DPYD／RYR1 多筆未定相 source variants 不當作多個完整 diplotype，也不自行推斷 cis/trans。
 - 明確 `(heterozygous)/(het)`、`(homozygous)/(hom)` 可展開成 variant/Reference 或 variant/variant；HGVS 後的 star 名稱註解（如 `c.1627A>G (*5)`）不改變同一 HGVS 位點的身分。裸變異不預設為 het。
 - G6PD 單一 allele 與相同 allele 的同型合子表示視為相同；不從這項比較推定個案核型，不修改原始 ploidy／allele 顯示，也不把真正異型合子壓成單倍體。
