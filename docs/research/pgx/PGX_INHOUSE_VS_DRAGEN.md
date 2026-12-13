@@ -441,6 +441,34 @@ CYP2B6 `*1/*9` 對 `*1/*6` 查證後不加（見上方更正）。另修正 NAT2
 - 表型方面，支持 DRAGEN 的 32 筆中有 10 筆 DRAGEN 的結論是 Indeterminate（含 *83、*87、*71、*119 等 activity `n/a` 的 allele），不是可直接採用的表型。
 - 結論：DRAGEN 個案的 CYP2D6 不一致**不能直接採用 in-house**（32/45 證據支持 DRAGEN，且 in-house 的錯幾乎都是把功能估得太高）；也不能直接採 DRAGEN（10 筆是 Indeterminate、5 筆 DRAGEN 判錯）。建議維持顯示不一致、由判讀者看證據人工確認，必要時以長讀長或 PCR 分型確認融合與拷貝數。
 
+### 2026-12-13：CYP2D6 自動證據判讀規則與第三方工具（程式完成，待伺服器執行）
+
+使用者要求：（1）把人工看 BAM 的做法寫成平台規則，對 1,926 例全部驗證（包含兩邊相同、表型相同、表型不同）；（2）表型不同的 45 筆加跑 Cyrius（最新版）、PyPGx、Aldy。
+
+**規則**（`backend/app/services/cyp2d6_evidence.py`，定義檔 `cyp2d6_definitions.json` 由 `scripts/pgx_compare/build_cyp2d6_definitions.py` 從 PharmCAT 3.2.0 `CYP2D6_translation.json`／`phenotype/CYP2D6.json` 產生：171 個 allele、156 個位置、定義版本 2026-02-09-10-28）。目前只做研究，沒有接到畫面。
+
+- 把兩邊的 diplotype 拆成每個拷貝。每個拷貝對外顯子 1、外顯子 2–8、外顯子 9 各有權重：一般 allele 都是 1；*36／*83（外顯子 9 來自 CYP2D7）外顯子 9 只算 0.25（讀數大多比對到 CYP2D7）；*13（CYP2D7 5′端）外顯子 1 算 0.15；*68 只有外顯子 1；*5 全部 0。*13 的 CYP2D6 部分有多種骨架，位點狀態不設限。
+- 觀察值：以 chr22:41.8–42.1 Mb（MAPQ≥20）的中位深度為基準，算外顯子 1、外顯子 2–8 平均、外顯子 9 的拷貝數（MAPQ≥0）；在 PharmCAT 定義的每個位置（含 indel，以 mpileup 的 `+N`/`-N` 計）數 ALT 比例。每例只跑 3 次 samtools。
+- 對每個 diplotype：預期拷貝數 × 比例係數 s（0.80–1.25，事前標準差 0.10，所以總拷貝數介於整數之間時不硬判）；每個位點的預期 ALT 比例是帶該 ALT 的拷貝佔比（定義用模稜代碼時為一個範圍）；外顯子 9 位點與拷貝數的誤差設得較大。分數＝各項 z² 加總（每個位點最多 25）。
+- 判讀：兩邊分數差 ≥5 為「偏向」、≥15 為「支持」；差距不足時看兩邊是否各自吻合（拷貝數 |z|≤3、位點 |z|≤4），分為「兩邊都吻合，無法區分」「兩邊都不符」「無法判定」。兩邊拷貝組成相同（只差順序或寫法）則為「兩邊相同，證據吻合／不符」。DRAGEN 有多個可能結果（`;`）時取最吻合的一個。同時給兩邊的活性分數與 CPIC 表型。
+
+**本機校準**（用第一、二輪上傳的證據表；這兩個表只有 10–14 個位點，伺服器上會用全部 156 個位置）：45 筆人工判讀 vs 規則：
+
+| 人工 | 規則 DRAGEN | 規則 in-house | 規則未定 |
+|---|---|---|---|
+| DRAGEN（32） | 27 | 0 | 5 |
+| in-house（10） | 0 | 8 | 2 |
+| 未定（3） | 2 | 0 | 1 |
+
+沒有方向相反的。規則未定的 7 筆：26T00754 兩邊的拷貝數與 100C>T 比例預期完全相同（*10x2+*36x2+*83 與 *36x3+*10+*39 都是 3 個轉換、4/5 帶 100C>T），人工是由「DRAGEN 偶爾把全部拷貝帶 100C>T 的情形判成 *39」推論，證據本身無法區分；26T00633、26T00689、26T01760、26T01195 只差外顯子 9 的轉換數，外顯子 9 拷貝數雜訊大（無轉換的個案外顯子 9 與外顯子 2–8 相差可到 ±0.6）；26T01217、26T01356 含 *13，總拷貝數與觀察不合，兩邊都有罰分。調整的參數：外顯子 9 轉換權重 0.35→0.25（實測每個轉換使外顯子 2–8 減外顯子 9 增加約 0.6–0.85）、*13 位點不設限（26T00841、26T01217 原本因 *13 被當成 *1 骨架而判錯方向）、偏向門檻 6→5。
+
+**程式**：
+- `scripts/pgx_compare/cyp2d6_verify_batch.py`：讀全量 `report/per_gene.tsv` 的 CYP2D6 列（DRAGEN 對 m0_flt），找 DRAGEN BAM（`~/pgx_recall_26T.tsv`，沒有再搜原始資料夾），平行收集證據並存 `obs/{ID}.json`（之後調參數用 `--rescore-only` 重算，不再讀 BAM），輸出 verdicts.tsv、summary.tsv（依組別：兩邊相同、表型相同、Indeterminate、表型不同、沒有結果）、manual_45.tsv（人工 vs 規則）。
+- `scripts/pgx_compare/cyp2d6_third_party.py`：`--setup` 建 venv 安裝 Cyrius 1.1.1、Aldy 4.8.3、PyPGx 0.28.0（＋pypgx-bundle 0.28.0），之後對 45 筆＋8 個對照在 DRAGEN BAM 上跑三個工具，輸出 compare.tsv（各工具結果、表型、與 DRAGEN／in-house 是否相同）與 summary.tsv。Cyrius 是 DRAGEN CYP2D6 呼叫的前身，與 DRAGEN 不完全獨立。
+- 測試 `tests/test_pgx_cyp2d6_rules.py`（合成資料）。
+
+伺服器結果出來後補在這一節。
+
 ## 6. 不一致原因整理（隨全量結果更新）
 
 | 基因 | 原因 | 類別 | 處理 |
@@ -506,6 +534,7 @@ CYP2B6 `*1/*9` 對 `*1/*6` 查證後不加（見上方更正）。另修正 NAT2
 9. 確認 DRAGEN 2022 panel 實際涵蓋的位點清單（目前「不在 panel」是由 DRAGEN 報 Reference 而 in-house 有呼叫推論，尚未看到 DRAGEN 的位點定義檔）。
 10. HLA：以已發布的 OptiType 結果統計 HLA-A／HLA-B 頻率與分型成功率。
 11. ~~CYP2B6 `*1/*9` 對 `*1/*6` 6 筆（26T00513、26T00850、26T01105、26T01271、26T01627、26T01640）：看 DRAGEN hard-filtered VCF 在 chr19:41009358（rs2279343）的呼叫~~（2026-12-12 完成：DRAGEN VCF 兩位點皆 0/1 PASS，是 DRAGEN star allele 判讀沒有採用，見第 5 節）。
+12. CYP2D6 自動證據判讀：伺服器跑 `cyp2d6_verify_batch.py`（1,926 例）與 `cyp2d6_third_party.py`（45＋8 例），依結果校準並決定是否接到平台畫面。
 
 ## 8. 決定紀錄
 
