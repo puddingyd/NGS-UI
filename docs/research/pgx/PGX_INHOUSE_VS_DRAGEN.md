@@ -463,7 +463,7 @@ CYP2B6 `*1/*9` 對 `*1/*6` 查證後不加（見上方更正）。另修正 NAT2
 沒有方向相反的。規則未定的 7 筆：26T00754 兩邊的拷貝數與 100C>T 比例預期完全相同（*10x2+*36x2+*83 與 *36x3+*10+*39 都是 3 個轉換、4/5 帶 100C>T），人工是由「DRAGEN 偶爾把全部拷貝帶 100C>T 的情形判成 *39」推論，證據本身無法區分；26T00633、26T00689、26T01760、26T01195 只差外顯子 9 的轉換數，外顯子 9 拷貝數雜訊大（無轉換的個案外顯子 9 與外顯子 2–8 相差可到 ±0.6）；26T01217、26T01356 含 *13，總拷貝數與觀察不合，兩邊都有罰分。調整的參數：外顯子 9 轉換權重 0.35→0.25（實測每個轉換使外顯子 2–8 減外顯子 9 增加約 0.6–0.85）、*13 位點不設限（26T00841、26T01217 原本因 *13 被當成 *1 骨架而判錯方向）、偏向門檻 6→5。
 
 **程式**：
-- `scripts/pgx_compare/cyp2d6_verify_batch.py`：讀全量 `report/per_gene.tsv` 的 CYP2D6 列（DRAGEN 對 m0_flt），找 DRAGEN BAM（`~/pgx_recall_26T.tsv`，沒有再搜原始資料夾），平行收集證據並存 `obs/{ID}.json`（之後調參數用 `--rescore-only` 重算，不再讀 BAM），輸出 verdicts.tsv、summary.tsv（依組別：兩邊相同、表型相同、Indeterminate、表型不同、沒有結果）、manual_45.tsv（人工 vs 規則）。
+- `scripts/pgx_compare/cyp2d6_verify_batch.py`：讀全量 `report/per_gene.tsv` 的 CYP2D6 列（DRAGEN 對 m0_flt），找 DRAGEN BAM（`~/pgx_recall_26T.tsv`，沒有再搜原始資料夾），平行收集證據並存 `obs/{ID}.json`（之後調參數用 `--rescore-only` 重算，不再讀 BAM），輸出 verdicts.tsv、summary.tsv（依組別：兩邊字串相同 1,401、表型相同 366、兩邊都 Indeterminate 7、表型不同 48（人工看過的 45 筆＋DRAGEN 有多個可能結果的 3 筆；Indeterminate 對有表型算不同）、沒有結果 104）、manual_45.tsv（人工 vs 規則）。
 - `scripts/pgx_compare/cyp2d6_third_party.py`：`--setup` 建 venv 安裝 Cyrius 1.1.1、Aldy 4.8.3、PyPGx 0.28.0（＋pypgx-bundle 0.28.0），之後對 45 筆＋8 個對照在 DRAGEN BAM 上跑三個工具，輸出 compare.tsv（各工具結果、表型、與 DRAGEN／in-house 是否相同）與 summary.tsv。Cyrius 是 DRAGEN CYP2D6 呼叫的前身，與 DRAGEN 不完全獨立。
 - 測試 `tests/test_pgx_cyp2d6_rules.py`（合成資料）。
 

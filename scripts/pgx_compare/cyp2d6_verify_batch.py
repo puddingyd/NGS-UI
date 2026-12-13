@@ -9,9 +9,9 @@ depth, CYP2D6 depth, one mpileup) and asks the platform rule
 Groups in the summary:
   identical      the two strings are the same (expect "兩邊相同，證據吻合")
   pheno_same     strings differ, CPIC phenotype the same
-  pheno_diff     phenotypes differ (the 45 checked by hand: 32 DRAGEN /
+  pheno_diff     phenotypes differ, Indeterminate counted as different (the 45 checked by hand: 32 DRAGEN /
                  10 in-house / 3 undecided; the summary compares)
-  indeterminate  one side has an n/a activity allele (Indeterminate)
+  indeterminate  both sides Indeterminate (n/a activity alleles)
   no_call        one side has no result (None, Unknown/Unknown)
 
 Run on the server (repo directory; does not need a git pull):
@@ -94,9 +94,9 @@ def group_of(rules, row: dict) -> str:
     if row["flag"] == "=" or d == h:
         return "identical"
     pd, ph = rules.phenotype(rules.activity(d)), rules.phenotype(rules.activity(h))
-    if "Indeterminate" in (pd, ph):
-        return "indeterminate"
-    return "pheno_same" if pd == ph else "pheno_diff"
+    if pd == ph:
+        return "indeterminate" if pd == "Indeterminate" else "pheno_same"
+    return "pheno_diff"
 
 
 def side_of(verdict: str) -> str:
