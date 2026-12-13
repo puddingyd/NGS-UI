@@ -4354,11 +4354,15 @@ function openPrioCandidatesModal() {
   document.getElementById("gene-search-filter-gnomad-label")?.classList.add("hidden");
   document.getElementById("gene-search-filter-lowvaf-label")?.classList.remove("hidden");
   if (inp) inp.style.display = "none";
-  document.querySelector("#gene-search-modal .gene-search-card")?.classList.add("prio-wide");
+  const card = modal?.querySelector(".gene-search-card");
+  card?.classList.add("prio-wide");
   _prioCandShown = PRIO_CAND_PAGE;
   renderPrioCandidates();
-  document.getElementById("gene-search-results")?.scrollTo?.(0, 0);
   showModal("gene-search-modal");
+  // Both areas can scroll. Reset after showing the modal so they have layout boxes.
+  if (card) card.scrollTop = 0;
+  const results = document.getElementById("gene-search-results");
+  if (results) results.scrollTop = 0;
 }
 
 function setupGeneSearch() {

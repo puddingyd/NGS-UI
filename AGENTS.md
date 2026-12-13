@@ -12,6 +12,8 @@
 
 ## 0. 一句話總覽
 
+**候選清單開啟時回到頂端（v10.135，2026-12-13）**。`openPrioCandidatesModal()` 顯示視窗後歸零卡片外框與結果清單的 `scrollTop`，適用於同一個案重開及切換個案後開啟。測試 `tests/frontend_prioritization.test.cjs`。
+
 **候選清單即時同步 Manual ACMG 與 GeneBe 分類配色（v10.134，2026-12-13）**。Manual ACMG 儲存成功後，`refreshAcmgSearchCard()` 更新已開啟的候選診斷與工具排名中該變異的卡片，保留清單順序與捲動位置。基因搜尋依目前查詢更新。SNV/Indel 卡片的 GeneBe 分類縮寫沿用主要 ACMG 配色，VUS 依 GeneBe 分數決定子分類配色。測試 `tests/frontend_manual_acmg.test.cjs`。
 
 **PGx 比對規則：NUDT15／SLCO1B1 舊名稱與 CYP4F2 相位（v10.133，2026-12-12）**：`pgx_concordance` 新增 `_LEGACY_ALIASES`（NAT2 原對照＋NUDT15 *2→*3、SLCO1B1 *46→*45），`_legacy_names()` 只在 DRAGEN `DRAGEN_2022_DB`（Snapshot-2022.01.01）時套用：NAT2 需日期格式且 ≥2024-03 的 definition_version（修正舊版 `v1.39.0` 字串比較會被誤用），NUDT15／SLCO1B1 需 `_VERIFIED_DEFINITIONS`（目前只有 2026-02-09-10-28；依 PharmCAT GitHub v3.0.0／v3.1.0／v3.2.0 定義檔核對：v3.2.0 刪 NUDT15 *2、*3 涵蓋 2／3 個重複，v3.1.0 起 SLCO1B1 *46 改名 *45.002）。`_het_unphased_sites()` 共用位點檢查，`_cyp4f2_phase_compatible()`：平台 `*1/*4`、DRAGEN 只有 `*2/*3`、rs2108622 與 rs3093105 未定相異型合子 → phase_compatible（*4＝*2＋*3 同一條）；`_PHASE_RULES` 在名稱比對前判斷（NUDT15 *2→*3 後 `*1/*2` 也會吻合，但原相位相容規則保留）。CYP2B6 `*1/*9` 對 `*1/*6` 查證不是相位（另一相位是 *4/*9），維持不一致。全量 m0_flt 重算：CYP4F2 257 筆 → 相位相容、NUDT15 24、SLCO1B1 3 → 一致，剩 1,316 筆。`RULE_VERSION` 維持 "2"（只把等同寫法改為一致，已存人工選擇仍有效）。更新服務重新載入即生效。測試 `tests/test_pgx_phase2.py`。研究紀錄 `docs/research/pgx/PGX_INHOUSE_VS_DRAGEN.md`。

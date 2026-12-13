@@ -1,5 +1,7 @@
 # NGS 分析平台 (NGS-UI)
 
+**v10.135** 每次開啟候選清單都從最上方顯示，包含換個案後開啟。
+
 **v10.134** 儲存 Manual ACMG 後，已開啟的候選清單立即顯示最新分類。SNV/Indel 卡片的 GeneBe 分類縮寫沿用 ACMG 配色。
 
 `scripts/acmg_engine/show_clinvar_record.py VARIATION_ID`：唯讀查某個 ClinVar 紀錄的每筆提交是否被算進 PS4（受影響個案）與原因。
