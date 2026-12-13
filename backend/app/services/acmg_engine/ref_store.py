@@ -404,7 +404,7 @@ class SqliteReferences(References):
             cases_db = self.refs_db.with_name(CASES_DB_NAME)
         self.cases_db = Path(cases_db) if cases_db else None
         self._cases = None
-        self._cases_pm3 = self._cases_v3 = self._cases_v4 = self._cases_v5 = False
+        self._cases_pm3 = self._cases_v3 = self._cases_v4 = self._cases_v5 = self._cases_v6 = False
         if self.cases_db and self.cases_db.is_file():
             self._cases = sqlite3.connect(f"file:{self.cases_db}?mode=ro", uri=True, check_same_thread=False)
             columns = {r[1] for r in self._cases.execute("PRAGMA table_info(cases)")}
@@ -415,6 +415,8 @@ class SqliteReferences(References):
             self._cases_v4 = self._cases_v3 and "pm3_independent" in columns
             # schema 5: PS4 also from P/LP submissions without affected status or citing papers
             self._cases_v5 = "ps4_detail" in columns
+            # schema 6: de novo occurrences (PM6)
+            self._cases_v6 = {"pm6_submitters", "pm6_independent", "pm6_detail"} <= columns
         # gene-specific BS1 / PM2: gnomAD AF of each gene's ClinVar P/LP (gene_af.sqlite, optional)
         if gene_af_db is None and self.refs_db is not None:
             from .gene_af import GENE_AF_DB_NAME
@@ -510,6 +512,22 @@ class SqliteReferences(References):
         return {"submitters": int(hit[0]), "hom": int(hit[1]), "comphet": int(hit[2]),
                 "trans": int(hit[4]) if self._cases_v4 else 0,
                 "independent": int(hit[5] or hit[0]) if self._cases_v4 else int(hit[0]), "detail": detail}
+
+    def clinvar_denovo(self, variation_id):
+        if self._cases is None or not self._cases_v6:
+            return None
+        if not variation_id:
+            return {}
+        hit = self._cases.execute("SELECT pm6_submitters, pm6_independent, pm6_detail FROM cases "
+                                  "WHERE variation_id=?", (str(variation_id),)).fetchone()
+        if not hit or not hit[0]:
+            return {}
+        try:
+            detail = json.loads(hit[2] or "[]")
+        except ValueError:
+            detail = []
+        return {"submitters": int(hit[0]), "independent": int(hit[1] or hit[0]),
+                "detail": [d for d in detail if isinstance(d, dict)]}
 
     def clinvar_functional(self, variation_id):
         if self._cases is None or not self._cases_v3:

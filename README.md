@@ -1,10 +1,12 @@
 # NGS 分析平台 (NGS-UI)
 
+**v10.138** In-house ACMG 新增「從 ClinVar 評 PM6（推定 de novo）」選項，預設關閉：ClinVar 提交者在樣本來源或文字描述這個變異為 de novo 時，每組（引用相同文獻者合併）0.5 分，0.5／1／2 分對應 Supporting／Moderate／Strong，最高 Strong。需重建 ClinVar 病例表；影響評估 `validate_engine.py --rule-variants pm6_on`。
+
 **v10.135** 每次開啟候選清單都從最上方顯示，包含換個案後開啟。
 
 **v10.134** 儲存 Manual ACMG 後，已開啟的候選清單立即顯示最新分類。SNV/Indel 卡片的 GeneBe 分類縮寫沿用 ACMG 配色。
 
-`scripts/acmg_engine/show_clinvar_record.py VARIATION_ID`：唯讀查某個 ClinVar 紀錄的每筆提交是否被算進 PS4（受影響個案）與原因。
+`scripts/acmg_engine/show_clinvar_record.py VARIATION_ID`：唯讀查某個 ClinVar 紀錄的每筆提交是否被算進 PS4（受影響個案）與原因，以及 PM6 會採用的 de novo 描述。
 
 v10.127：二級 WES FASTQ 搜尋新增 `/datalake_Intermediate/Other/Reanalysis`（Reanalysis 配對）；三級 DRAGEN VCF 搜尋移除 `/datalake_Intermediate/n102968`，只留 NovaSeq；其他根、既有個案與 IGV BAM 讀取不變。更新後重新整理檔案索引（主機環境變數 override 須同步調整）。
 

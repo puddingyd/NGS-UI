@@ -6,6 +6,10 @@
 
 ## 版本紀錄
 
+### v10.138 — 2026-12-13
+
+- 新增（預設關閉）：In-house ACMG 可從 ClinVar 評 PM6（推定 de novo）。ClinVar 提交者在樣本來源或說明文字寫到這個變異是 de novo 時，每一組算 0.5 分（引用同一篇文獻的提交者算同一組），0.5 分 Supporting、1 分 Moderate、2 分 Strong，最多 Strong。只用於顯性與 X 性聯基因。本個案經父母檢驗確認的 de novo（PS2）仍由判讀者評估。評估影響後才會開啟。
+
 ### v10.137 — 2026-12-13
 
 - 調整：CNV 的 IGV 軌道順序改為由上而下：各樣本的 mosdepth 深度 → 各樣本的 copy ratio →（WGS）BAF → reads。

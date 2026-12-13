@@ -32,8 +32,8 @@ from pathlib import Path
 
 from . import parse as P
 from . import runner
-from .engine import (Context, _clinvar, _primary_row, frequency_pair, _ps4, clinvar_adjust, evaluate_variant, frequency_limits,
-                     load_rulebook)
+from .engine import (Context, _clinvar, _primary_row, frequency_pair, _pm6, _ps4, clinvar_adjust, evaluate_variant,
+                     frequency_limits, load_rulebook)
 
 ENGINE_CODES = ("PVS1", "PS1", "PM1", "PM2", "PM4", "PM5", "PP2", "PP3", "BA1", "BS1", "BP3", "BP4", "BP7")
 CLASSES = ("P", "LP", "VUS", "LB", "B")
@@ -151,7 +151,13 @@ RULE_VARIANTS.update({
     # v1.20 turned af_v2_fallback on; this switches back to every source counting alike
     "af_v2_all": {"frequency": {"fallback_sources": None}},
 })
-VARIANT_CRITERIA = ("PM1", "PP2", "BS1", "PM2", "PS4")
+# PM6 (assumed de novo) from ClinVar submissions, off in the rulebook until compared
+# (v10.138, origin PTPN11 c.179G>C).  On the ClinVar labels it is circular (the de
+# novo reports come from the P/LP submitters themselves); read the in-house impact.
+RULE_VARIANTS.update({
+    "pm6_on": {"pm6": {"enabled": True}},
+})
+VARIANT_CRITERIA = ("PM1", "PP2", "BS1", "PM2", "PS4", "PM6")
 
 
 def merge_rulebook(base: dict, override: dict) -> dict:
@@ -493,7 +499,8 @@ def run(*, out_dir: Path, sample_ids=None, refs=None, recurrence=None, recurrenc
     variant_rbs = {name: merge_rulebook(rb, override) for name, override in (rule_variants or {}).items()}
     # frequency-threshold variants are also replayed on every case variant (cohort impact)
     impact_rbs = {name: book for name, book in variant_rbs.items()
-                  if book["frequency"] != rb["frequency"] or book.get("ps4") != rb.get("ps4")}
+                  if book["frequency"] != rb["frequency"] or book.get("ps4") != rb.get("ps4")
+                  or book.get("pm6") != rb.get("pm6")}
     impact = {name: _Impact() for name in impact_rbs}
     genes_seen: set[str] = set()
     t0 = load_t0_labels(t0_clinvar) if t0_clinvar else None
@@ -771,7 +778,7 @@ class _Impact:
         self.changed += 1
         before, after = class_code(old["engine_classification"]), class_code(new["engine_classification"])
         self.transitions[f"{before}→{after}"] += 1
-        for code in ("BS1", "PM2", "PS4"):
+        for code in ("BS1", "PM2", "PS4", "PM6"):
             had = (old["criteria"].get(code) or {}).get("strength") if code in old["criteria"] else None
             has = (new["criteria"].get(code) or {}).get("strength") if code in new["criteria"] else None
             if had == has:
@@ -814,13 +821,20 @@ def _ps4_strength(row, key, ctx, book):
     return evidence.strength if evidence is not None and evidence.status == "met" else None
 
 
+def _pm6_strength(row, ctx, book, too_common):
+    evidence = _pm6(row, ctx, book, too_common)
+    return evidence.strength if evidence is not None and evidence.status == "met" else None
+
+
 def _replay_frequency(impact, books, rb, rows, row, key, gene, result, ctx, *, causative) -> None:
-    """Re-evaluate a case variant under each frequency / PS4 rule variant whose
-    BS1 / PM2 decision (the thresholds alone decide that) or PS4 strength
-    (variants with PM2 met) differs from the current rules."""
+    """Re-evaluate a case variant under each frequency / PS4 / PM6 rule variant whose
+    BS1 / PM2 decision (the thresholds alone decide that), PS4 strength
+    (variants with PM2 met) or PM6 strength differs from the current rules."""
     max_af = (result.get("frequency") or {}).get("max_af")
-    pm2_met = "PM2" in (result.get("criteria") or {})
-    base = old = ps4_base = None
+    criteria = result.get("criteria") or {}
+    pm2_met = "PM2" in criteria
+    too_common = "BA1" in criteria or "BS1" in criteria
+    base = old = ps4_base = pm6_base = None
     for name, book in books.items():
         impact[name].checked += 1
         try:
@@ -839,6 +853,10 @@ def _replay_frequency(impact, books, rb, rows, row, key, gene, result, ctx, *, c
                 if ps4_base is None:
                     ps4_base = (_ps4_strength(row, key, ctx, rb),)
                 same = _ps4_strength(row, key, ctx, book) == ps4_base[0]
+            if same and book.get("pm6") != rb.get("pm6"):
+                if pm6_base is None:
+                    pm6_base = (_pm6_strength(row, ctx, rb, too_common),)
+                same = _pm6_strength(row, ctx, book, too_common) == pm6_base[0]
             if same:
                 continue
             old = old or evaluate_variant(rows, ctx, rb)
@@ -887,11 +905,11 @@ def render_cohort_impact(report: dict) -> list[str]:
     impact = report.get("cohort_impact") or {}
     if not impact:
         return []
-    lines = ["### 院內個案影響（頻率門檻與 PS4 相關規則）", "",
+    lines = ["### 院內個案影響（頻率門檻、PS4 與 PM6 相關規則）", "",
              "對每個個案的每個變異，用目前規則與調整後規則各算一次（ClinVar 沒有遮住），列出規則自算分類的改變。"
              "同一變異在多個個案各算一次；變異明細在 rule_variant_changes.tsv（沒有檢體編號），"
              "各基因門檻在 gene_thresholds.tsv。", "",
-             "| 規則 | 檢查變異數 | 改變 | 不同變異 | BS1／PM2／PS4 增減 | 分類改變（前→後） | 判讀者標為致病（狀態 1）者 |",
+             "| 規則 | 檢查變異數 | 改變 | 不同變異 | BS1／PM2／PS4／PM6 增減 | 分類改變（前→後） | 判讀者標為致病（狀態 1）者 |",
              "|---|---|---|---|---|---|---|"]
     for name, item in impact.items():
         crit = "、".join(f"{k} {v}" for k, v in sorted(item["criteria"].items())) or "—"

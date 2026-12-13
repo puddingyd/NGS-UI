@@ -88,6 +88,13 @@ class References:
         P/LP partner explicitly; ``{}`` when none."""
         return None
 
+    def clinvar_denovo(self, variation_id: str) -> dict | None:
+        """ClinVar submitters reporting this variant de novo (PM6):
+        {"submitters", "independent", "detail": [{"scv", "snippet", "origin", "text", "keys"}]};
+        ``independent`` counts submitter groups (a common PMID / author-year citation merged);
+        ``{}`` when none; None when the table (schema ≥6) is not loaded."""
+        return None
+
     def clinvar_functional(self, variation_id: str) -> dict | None:
         """ClinVar submitters whose text reports an abnormal functional study (PS3):
         {"submitters", "detail": [{"scv", "snippet", "pmids"}]}; ``{}`` when none;
@@ -120,6 +127,7 @@ class StaticReferences(References):
     clinvar_cases: dict | None = None        # variation_id -> {"submitters", "individuals"}
     biallelic: dict | None = None            # variation_id -> {"submitters", "hom", "comphet", "trans", "independent", "detail"}
     functional: dict | None = None           # variation_id -> {"submitters", "detail"}
+    denovo: dict | None = None               # variation_id -> {"submitters", "independent", "detail"}
     gene_af: dict | None = None              # gene -> [ {variant_key, stars, af, name} ] (any order)
     version: dict = field(default_factory=dict)
 
@@ -211,6 +219,13 @@ class StaticReferences(References):
         if not variation_id:
             return {}
         return dict(self.biallelic.get(str(variation_id), {}))
+
+    def clinvar_denovo(self, variation_id):
+        if self.denovo is None:
+            return None
+        if not variation_id:
+            return {}
+        return dict(self.denovo.get(str(variation_id), {}))
 
     def clinvar_functional(self, variation_id):
         if self.functional is None:
