@@ -1,5 +1,7 @@
 # NGS 分析平台 (NGS-UI)
 
+**v10.134** 儲存 Manual ACMG 後，已開啟的候選清單立即顯示最新分類。SNV/Indel 卡片的 GeneBe 分類縮寫沿用 ACMG 配色。
+
 `scripts/acmg_engine/show_clinvar_record.py VARIATION_ID`：唯讀查某個 ClinVar 紀錄的每筆提交是否被算進 PS4（受影響個案）與原因。
 
 v10.127：二級 WES FASTQ 搜尋新增 `/datalake_Intermediate/Other/Reanalysis`（Reanalysis 配對）；三級 DRAGEN VCF 搜尋移除 `/datalake_Intermediate/n102968`，只留 NovaSeq；其他根、既有個案與 IGV BAM 讀取不變。更新後重新整理檔案索引（主機環境變數 override 須同步調整）。

@@ -3315,6 +3315,8 @@ a.disease-needs-description-star:hover { background: #fff8c5; text-decoration: u
   white-space: nowrap;
 }
 
+.acmg-genebe-alt .acmg-summary-value { color: var(--fg); }
+
 .acmg-modal-card { max-width: 1040px; width: min(96vw, 1040px); }
 .observed-modal-card { max-width: 720px; }
 .acmg-modal-head {
