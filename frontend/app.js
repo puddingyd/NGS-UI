@@ -1259,6 +1259,7 @@ const IGV_CNV_WGS_ALIGNMENT_WINDOW = 200000;
 const IGV_BREAKPOINT_FLANK = 2500;
 const IGV_CNV_FLANK_FRACTION = 0.5;
 const IGV_SRY_FLANK_FRACTION = 0.2;
+const IGV_DEPTH_AUTOSCALE_GROUP = "ngs-ui-cnv-depth";
 let _igvLoaded = null;       // Promise → resolves when window.igv exists
 let _igvBrowser = null;       // current igv.js Browser instance
 const _igvBams = [];          // [{label, path, sample_id, batch}]
@@ -1270,7 +1271,8 @@ let _igvSampleId = "";
 let _igvVariant = null;
 let _igvIsSry = false;
 let _igvCoverage = [];        // CNV/SV: [{sample_id, label, bam_path, tracks}]
-let _igvShowDepth = false;    // CNV/SV: mosdepth raw depth (NCKUH WES) off by default
+let _igvShowDepth = false;    // CNV/SV: mosdepth raw depth (on by default for WES)
+let _igvShowReads = true;     // CNV/SV: alignment tracks (off by default for WES)
 let _igvInitSeq = 0;          // guards overlapping _initIgvBrowser calls
 let _igvOpenSeq = 0;          // guards late responses after reopening the modal
 const _igvCovDataCache = new Map();  // `${path}|${chr}` → Promise<features[]>
@@ -1370,10 +1372,20 @@ function _igvBreakpointLoci(v) {
   return { left: win(start), right: win(end) };
 }
 
+// CNV/SV defaults: WES shows copy ratio + mosdepth depth only (BAF from
+// a handful of exome SNVs and the reads, whose coverage mosdepth already
+// shows, add little); WGS keeps BAF and reads, depth off.
+function _igvCnvDefaults(wgs) {
+  return wgs
+    ? { showDepth: false, showReads: true, showBaf: true }
+    : { showDepth: true, showReads: false, showBaf: false };
+}
+
 // igv.js track configs for one sample's coverage files. `dataFor(track)`
 // returns inline features for the text formats (GATK / CNVkit / mosdepth);
 // bigWig files are read by igv.js itself through /api/igv/file.
-function _igvCoverageTrackConfigs(sample, dataFor, showDepth) {
+function _igvCoverageTrackConfigs(sample, dataFor, showDepth, opts = {}) {
+  const showBaf = opts.showBaf !== false;
   const label = sample.label || sample.sample_id || "";
   const src = (t, extra) => t.format === "bigwig"
     ? { format: "bigwig", url: _bamUrl(t.path), ...extra }
@@ -1402,7 +1414,9 @@ function _igvCoverageTrackConfigs(sample, dataFor, showDepth) {
     });
   }
   const baf = byRole("baf");
-  if (baf && baf.format === "baf") {
+  if (!showBaf) {
+    // WES: BAF not shown.
+  } else if (baf && baf.format === "baf") {
     // From the SNV VCF: folded BAF (het ≈ 0.5, hom ≈ 1; a deletion or LOH
     // leaves only the top band) and the share of het sites per run of
     // sites (≈0 across a deletion / LOH, and on a male chrX).
@@ -1426,9 +1440,12 @@ function _igvCoverageTrackConfigs(sample, dataFor, showDepth) {
   }
   const depth = byRole("depth");
   if (depth && showDepth) {
+    // One shared y-axis across samples so their depths compare directly
+    // (inline features only; reads are never in this group).
     out.push({
       type: "wig", name: `${label} · ${depth.label}`, graphType: "bar",
-      height: 50, autoscale: true, color: "rgb(120, 120, 120)",
+      height: 50, autoscale: true, autoscaleGroup: IGV_DEPTH_AUTOSCALE_GROUP,
+      color: "rgb(120, 120, 120)",
       ...src(depth),
     });
   }
@@ -1627,7 +1644,9 @@ async function openIgvModal(variant) {
   _igvBams.length = 0;
   _igvSiblings = [];
   _igvCoverage = [];
-  _igvShowDepth = false;
+  const cnvDefaults = _igvCnvDefaults(wgs);
+  _igvShowDepth = cnvView && cnvDefaults.showDepth;
+  _igvShowReads = !cnvView || cnvDefaults.showReads;
   _igvCovDataCache.clear();
   _renderIgvCoverage({ cnvView, wgs, loading: cnvView });
   _igvUpdateBreakpointButtons();
@@ -1737,7 +1756,8 @@ async function _initIgvBrowser() {
   const alignmentTrackHeight = variantSource === "cnv" || variantSource === "sv"
     ? (cnvView ? 150 : 50)
     : 300;
-  const tracks = _igvBams.map(b => ({
+  const showReads = !cnvView || _igvShowReads;
+  const tracks = (showReads ? _igvBams : []).map(b => ({
     name: b.label,
     type: "alignment",
     format: "bam",
@@ -1820,12 +1840,14 @@ function _igvBafData(path, chr) {
 async function _igvCoverageTracksForView() {
   const chr = _normalizeChrom(_igvVariant?.CHROM || "");
   if (!chr || !_igvCoverage.length) return [];
+  const { showBaf } = _igvCnvDefaults(isWgsTestType(currentSampleTestType()));
   const textTracks = _igvCoverage.flatMap(s => s.tracks || [])
-    .filter(t => t.format !== "bigwig" && (t.role !== "depth" || _igvShowDepth));
+    .filter(t => t.format !== "bigwig" && (t.role !== "depth" || _igvShowDepth)
+      && (t.role !== "baf" || showBaf));
   const loaded = new Map();
   await Promise.all(textTracks.map(async t => loaded.set(t.path,
     await (t.format === "baf" ? _igvBafData(t.path, chr) : _igvCovData(t.path, chr)))));
-  return _igvCoverage.flatMap(s => _igvCoverageTrackConfigs(s, t => loaded.get(t.path), _igvShowDepth));
+  return _igvCoverage.flatMap(s => _igvCoverageTrackConfigs(s, t => loaded.get(t.path), _igvShowDepth, { showBaf }));
 }
 
 async function _igvAddCoverage(bams, openSeq = _igvOpenSeq) {
@@ -1863,19 +1885,24 @@ function _renderIgvCoverage({ cnvView, wgs, loading = false } = {}) {
   document.getElementById("igv-cov-add-btn").hidden = !cnvView;
   if (!cnvView) return;
   const ul = document.getElementById("igv-cov-list");
+  const { showBaf } = _igvCnvDefaults(wgs);
   ul.innerHTML = _igvCoverage.map((c, i) => `
     <li>
       <span class="igv-bam-label">${escapeHtml(c.label + _igvSexTag(c))}</span>
-      <span class="igv-bam-path">${escapeHtml((c.tracks || []).map(t => IGV_COV_KIND_SHORT[t.kind] || t.kind).join(" · "))}</span>
+      <span class="igv-bam-path">${escapeHtml((c.tracks || []).filter(t => showBaf || t.role !== "baf")
+        .map(t => IGV_COV_KIND_SHORT[t.kind] || t.kind).join(" · "))}</span>
       <button type="button" class="igv-cov-remove" data-idx="${i}" title="移除">×</button>
     </li>`).join("");
   const hasDepth = _igvCoverage.some(c => (c.tracks || []).some(t => t.role === "depth"));
   const depthLabel = document.getElementById("igv-cov-depth-label");
   depthLabel.hidden = !hasDepth;
   document.getElementById("igv-cov-depth").checked = _igvShowDepth;
-  const reads = wgs
-    ? `reads 只在放大到 ${IGV_CNV_WGS_ALIGNMENT_WINDOW / 1000} kb 以內時載入，可按「左斷點／右斷點」直接看斷點附近。`
-    : `reads 只在放大到 ${IGV_ALIGNMENT_VISIBILITY_WINDOW / 1000000} Mb 以內時載入。`;
+  document.getElementById("igv-cov-reads").checked = _igvShowReads;
+  const reads = !_igvShowReads
+    ? "reads 預設不載入（深度已在 mosdepth 軌），需要時勾選「顯示 reads」。"
+    : wgs
+      ? `reads 只在放大到 ${IGV_CNV_WGS_ALIGNMENT_WINDOW / 1000} kb 以內時載入，可按「左斷點／右斷點」直接看斷點附近。`
+      : `reads 只在放大到 ${IGV_ALIGNMENT_VISIBILITY_WINDOW / 1000000} Mb 以內時載入。`;
   document.getElementById("igv-cov-hint").textContent = loading
     ? "查詢 coverage 檔中…"
     : (_igvCoverage.length
@@ -2127,6 +2154,11 @@ document.addEventListener("change", (ev) => {
   }
   if (ev.target.id === "igv-cov-depth") {
     _igvShowDepth = ev.target.checked;
+    if (_igvBrowser) _initIgvBrowser().catch(() => {});
+  }
+  if (ev.target.id === "igv-cov-reads") {
+    _igvShowReads = ev.target.checked;
+    _renderIgvCoverage({ cnvView: true, wgs: isWgsTestType(currentSampleTestType()) });
     if (_igvBrowser) _initIgvBrowser().catch(() => {});
   }
 });

@@ -23,9 +23,9 @@ function context() {
   });
   const code = [
     'IGV_ALIGNMENT_VISIBILITY_WINDOW', 'IGV_CNV_WGS_ALIGNMENT_WINDOW', 'IGV_BREAKPOINT_FLANK',
-    'IGV_CNV_FLANK_FRACTION', 'IGV_SRY_FLANK_FRACTION',
+    'IGV_CNV_FLANK_FRACTION', 'IGV_SRY_FLANK_FRACTION', 'IGV_DEPTH_AUTOSCALE_GROUP',
   ].map(constLine).join('\n') + '\n' + [
-    '_bamUrl', '_igvLocusFor', '_igvIsCnvSvView', '_igvAlignmentWindow',
+    '_bamUrl', '_igvCnvDefaults', '_igvLocusFor', '_igvIsCnvSvView', '_igvAlignmentWindow',
     '_igvBreakpointLoci', '_igvCoverageTrackConfigs',
   ].map(fn).join('\n') + '\nthis.W = { IGV_CNV_WGS_ALIGNMENT_WINDOW, IGV_ALIGNMENT_VISIBILITY_WINDOW };';
   vm.runInContext(code, c);
@@ -102,6 +102,23 @@ test('NCKUH text tracks use inline features; mosdepth only when asked', () => {
   const on = c._igvCoverageTrackConfigs(sample, () => feats, true);
   assert.equal(on.length, 2);
   assert.equal(on[1].graphType, 'bar');
+  assert.equal(on[1].autoscaleGroup, 'ngs-ui-cnv-depth', 'all samples share one depth axis');
+});
+
+test('WES CNV defaults: copy ratio + mosdepth, no BAF, no reads; WGS keeps BAF and reads', () => {
+  const c = context();
+  assert.equal(JSON.stringify(c._igvCnvDefaults(false)), JSON.stringify({ showDepth: true, showReads: false, showBaf: false }));
+  assert.equal(JSON.stringify(c._igvCnvDefaults(true)), JSON.stringify({ showDepth: false, showReads: true, showBaf: true }));
+  const sample = {
+    sample_id: '26W00001',
+    tracks: [
+      { kind: 'gatk_cr', role: 'signal', label: 'cr', format: 'data', path: '/n/a.denoisedCR.tsv' },
+      { kind: 'vcf_baf', role: 'baf', label: 'BAF', format: 'baf', path: '/n/a.ensemble.fixed.vcf.gz' },
+      { kind: 'mosdepth', role: 'depth', label: 'depth', format: 'data', path: '/n/a.regions.bed.gz' },
+    ],
+  };
+  const tracks = c._igvCoverageTrackConfigs(sample, () => [], true, { showBaf: false });
+  assert.equal(tracks.map(t => t.name).join('|'), '26W00001 copy ratio (log2)|26W00001 · depth');
 });
 
 test('VCF BAF becomes folded BAF points plus het-fraction bars', () => {
