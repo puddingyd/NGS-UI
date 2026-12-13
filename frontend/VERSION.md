@@ -6,6 +6,11 @@
 
 ## 版本紀錄
 
+### v10.137 — 2026-12-13
+
+- 調整：CNV 的 IGV 軌道順序改為由上而下：各樣本的 mosdepth 深度 → 各樣本的 copy ratio →（WGS）BAF → reads。
+- 調整：WES 的 CNV 預設帶入本人與號碼最接近的兩個樣本的 BAM（共三個），reads 仍預設不顯示；勾選「顯示 reads」後每個樣本只顯示 read coverage（高度 50，不顯示個別 reads），三個樣本用同一個刻度（依畫面內 mosdepth 最高深度 × 1.5 取整）。WGS 不變。
+
 ### v10.136 — 2026-12-13
 
 - 調整：WES 的 CNV 按 IGV 時，預設只顯示 copy ratio 與 mosdepth 深度。BAF 與異合子比例在 WES 位點太少，看不出東西，所以不再顯示；WGS 照舊。

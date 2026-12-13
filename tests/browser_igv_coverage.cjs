@@ -5,7 +5,9 @@
 // Checks that a large WGS CNV opens with coverage tracks only (no BAM read
 // requests), that the breakpoint button loads reads, that WES still loads
 // reads only when 顯示 reads is ticked (v10.136), with copy ratio + mosdepth
-// depth (shared y-axis across samples) and no BAF by default, that NCKUH
+// depth (shared y-axis across samples) and no BAF by default; v10.137: depth
+// tracks first, then copy ratio, WES lists all three samples' BAMs and the
+// ticked reads show coverage only on one fixed scale, that NCKUH
 // text coverage is drawn from /cnv-data, that the SNV-VCF BAF gives two
 // tracks on WGS, and that comparison samples keep the ranked order with sex.
 const {chromium}=require('playwright');
@@ -174,6 +176,7 @@ async function load(page){
     covTracks={'S1.bam':wesTracks('S1'),'S2.bam':wesTracks('S2')};
     await open(page,'WES',{...cnv,END:1005000});
     await page.waitForFunction(()=>document.querySelectorAll('#igv-cov-list li').length===2);
+    assert.equal(await page.$$eval('#igv-bam-list li',l=>l.length),2,'WES lists the sibling BAMs too');
     assert.equal(await page.isVisible('#igv-cov-depth-label'),true);
     assert.equal(await page.isChecked('#igv-cov-depth'),true,'mosdepth on by default for WES');
     assert.equal(await page.isChecked('#igv-cov-reads'),false,'reads off by default for WES');
@@ -187,6 +190,9 @@ async function load(page){
     const wesNames=await page.evaluate(()=>igvTest.browser().trackViews.map(v=>v.track.name));
     assert.ok(!wesNames.some(n=>/BAF|異合子/.test(n)));
     assert.ok(!wesNames.some(n=>/S1 \(run\)/.test(n)),'no alignment track');
+    const firstRatio=wesNames.findIndex(n=>/copy ratio/.test(n));
+    const lastDepth=wesNames.map(n=>/ · depth$/.test(n)).lastIndexOf(true);
+    assert.ok(lastDepth>=0&&firstRatio>lastDepth,`depth tracks first, then copy ratio: ${wesNames}`);
     const depthMax=await page.evaluate(()=>igvTest.browser().trackViews
       .filter(v=>/ · depth$/.test(v.track.name)).map(v=>v.track.dataRange.max));
     assert.equal(depthMax.length,2);
@@ -196,6 +202,18 @@ async function load(page){
     await page.check('#igv-cov-reads');
     await page.waitForTimeout(2500);
     assert.ok(bamBytes()>0,'WES reads load once ticked');
+    const readTracks=await page.evaluate(()=>igvTest.browser().trackViews
+      .filter(v=>v.track.type==='alignment')
+      .map(v=>({name:v.track.name,show:v.track.showAlignments,h:v.track.height,
+        max:v.track.coverageTrack?.dataRange?.max,auto:v.track.coverageTrack?.autoscale})));
+    assert.equal(readTracks.length,2,'reads for both samples');
+    assert.ok(readTracks.every(t=>t.show===false&&t.h===50&&t.auto===false),JSON.stringify(readTracks));
+    assert.equal(readTracks[0].max,readTracks[1].max,'one coverage scale for every sample');
+    assert.equal(readTracks[0].max,250,'scaled from mosdepth in view (160 × 1.5 → 250)');
+    const allNames=await page.evaluate(()=>igvTest.browser().trackViews.map(v=>v.track.name));
+    const firstRead=allNames.findIndex(n=>/\(run\)/.test(n));
+    assert.ok(firstRead>allNames.findLastIndex(n=>/copy ratio| · depth$/.test(n)),`reads at the bottom: ${allNames}`);
+    if(process.env.SHOTS)await page.screenshot({path:`${process.env.SHOTS}/igv-wes-cnv-reads.png`});
     await page.click('[data-close="igv-modal"]');
 
     // WES large CNV: coverage only at the whole-event view (no shared
