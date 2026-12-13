@@ -258,3 +258,54 @@ test('candidate list: low-VAF rows only when "顯示低 VAF" is ticked', () => {
   assert.deepEqual(Array.from(out.list.map(r => r.rank)), [1, 2, 3]);
   assert.deepEqual(Array.from(c._prioSameGeneHets('GENEA', ['a'])), ['a2']);
 });
+
+test('candidate modal starts at the top on each opening, including after switching cases', () => {
+  let hidden = true;
+  const cardClasses = new Set();
+  const scroller = initialTop => {
+    let top = initialTop;
+    return {
+      get scrollTop() { return top; },
+      set scrollTop(value) { if (!hidden) top = value; },
+      scrollTo(_left, value) { this.scrollTop = value; },
+    };
+  };
+  const card = Object.assign(scroller(50), { classList: cardClasses });
+  const results = scroller(420);
+  const modal = {
+    dataset: { rankTool: 'exomiser' },
+    querySelector: selector => selector === '.gene-search-card' ? card : null,
+    classList: {
+      remove(name) {
+        assert.equal(name, 'hidden');
+        hidden = false;
+      },
+    },
+  };
+  const state = { data: { sample_id: 'first', prioritization: { mode: 'prio' } } };
+  const rendered = [];
+  const context = vm.createContext({
+    state, _geneSearchToken: 0, _prioCandShown: 40, PRIO_CAND_PAGE: 20,
+    document: {
+      getElementById: id => ({ 'gene-search-modal': modal, 'gene-search-results': results })[id],
+      querySelector: selector => selector === '#gene-search-modal .gene-search-card' ? card : null,
+    },
+    renderPrioCandidates: () => rendered.push(state.data.sample_id),
+  });
+  vm.runInContext(fn('showModal') + fn('openPrioCandidatesModal'), context);
+
+  for (const sampleId of ['first', 'first', 'second']) {
+    state.data = { sample_id: sampleId, prioritization: { mode: 'prio' } };
+    context.openPrioCandidatesModal();
+    assert.equal(hidden, false);
+    assert.equal(card.scrollTop, 0);
+    assert.equal(results.scrollTop, 0);
+    assert.equal(cardClasses.has('prio-wide'), true);
+    assert.equal(context._prioCandShown, 20);
+    card.scrollTop = 50;
+    results.scrollTop = 420;
+    hidden = true;
+  }
+
+  assert.deepEqual(rendered, ['first', 'first', 'second']);
+});
