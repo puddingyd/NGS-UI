@@ -4,7 +4,7 @@
 //   npm pack igv@2 && tar xzf igv-*.tgz   →  IGV_JS=package/dist/igv.min.js
 // Checks that a large WGS CNV opens with coverage tracks only (no BAM read
 // requests), that the breakpoint button loads reads, that WES still loads
-// reads only when 顯示 reads is ticked (v10.127), with copy ratio + mosdepth
+// reads only when 顯示 reads is ticked (v10.136), with copy ratio + mosdepth
 // depth (shared y-axis across samples) and no BAF by default, that NCKUH
 // text coverage is drawn from /cnv-data, that the SNV-VCF BAF gives two
 // tracks on WGS, and that comparison samples keep the ranked order with sex.

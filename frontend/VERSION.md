@@ -6,11 +6,55 @@
 
 ## 版本紀錄
 
-### v10.127 — 2026-12-13
+### v10.136 — 2026-12-13
 
 - 調整：WES 的 CNV 按 IGV 時，預設只顯示 copy ratio 與 mosdepth 深度。BAF 與異合子比例在 WES 位點太少，看不出東西，所以不再顯示；WGS 照舊。
 - 調整：WES 的 CNV 預設不載入 reads（深度已在 mosdepth 軌），需要看 reads 時勾選「顯示 reads」。
 - 調整：各樣本的 mosdepth 深度軌改用同一個縱軸刻度，可以直接比較高低。
+
+### v10.135 — 2026-12-13
+
+- 每次開啟候選清單都從最上方顯示，包含換個案後開啟。
+
+### v10.134 — 2026-12-13
+
+- 儲存 Manual ACMG 後，已開啟的候選清單立即更新該變異卡片。SNV/Indel 卡片上 `GeneBe: LP` 的分類縮寫沿用 ACMG 配色。
+
+### v10.133 — 2026-12-12
+
+- PGx 與 DRAGEN 的比對再把三種其實相同的結果改為一致：NUDT15 DRAGEN 舊名稱 *2（現在併入 *3）、SLCO1B1 舊名稱 *46（現在叫 *45）、CYP4F2 `*1/*4` 對 `*2/*3`（同一組變異的兩種相位，改標「相位未定」）。全量 1,926 例共 284 筆不再顯示「結果不一致」。已存的人工採用不受影響。
+
+### v10.132 — 2026-12-11
+
+- PGx 與 DRAGEN 的比對不再把只是寫法不同的結果標成「結果不一致」：G6PD 名稱的逗號（如 Canton, Taiwan-Hakka）、CFTR 的「(heterozygous)」。已存的人工採用不受影響。
+
+### v10.131 — 2026-12-11
+
+- In-house ACMG 規則 v1.20：BA1、BS1、PM2 一律優先用 gnomAD 4.1 的頻率；只有 gnomAD 4.1 沒有資料時，才用較舊、東亞樣本較少的 gnomAD 2.1.1。不分變異類別。
+- 起因 NPHP3 c.2369T>C：gnomAD 2.1.1 東亞頻率 0.028% 使 PM2 不成立，gnomAD 4.1 為 0.011%，現在給 PM2_Moderate（與 Franklin 相同）。
+- 部分東亞較常見、只有 gnomAD 2.1.1 頻率較高的變異會失去 BS1，可能由 Likely benign 變為 VUS。
+- 隱性基因的 PM2 門檻 0.02% 不變。重算 In-house 結果後生效。
+
+### v10.130 — 2026-12-11
+
+- 依 ClinVar 與院內個案的驗證結果，隱性基因的 PM2 門檻（0.02%）維持不變：頻率在 0.02%–0.05% 的變異，ClinVar 良性變異比致病變異多。
+- 新增兩種「gnomAD 2.1.1 只作後備」的寫法供比較，仍先不啟用：只用於 PM2（BS1 仍看全部資料庫），以及依族群分開（gnomAD 4.1 有東亞頻率時才不用 2.1.1 東亞）。
+
+### v10.129 — 2026-12-11
+
+- In-house ACMG 的 BA1／BS1／PM2 說明會寫出最大 AF 來自哪個資料庫（例如「gnomAD 2.1.1 外顯子東亞」），下次重算 In-house 結果後顯示。
+- 新增兩個隱性基因 PM2 的放寬選項，先不啟用，以 ClinVar 與院內個案驗證後再決定：(1) 只在 gnomAD 4.1 沒有資料時才用較舊、樣本較少的 gnomAD 2.1.1；(2) 隱性基因頻率略高於 0.02% 時，依該基因已知致病變異的頻率給 PM2_Supporting。起因 NPHP3 c.2369T>C（最大 AF 0.028%）。
+
+### v10.128 — 2026-12-10
+
+- 加速：WES 二級分析結束後產生 QC 報表（report_summary.csv）變快。原本樣本一個接一個算，每個樣本還要依序讀三次 BAM；現在預設同時算 4 個樣本，同一樣本的三次讀取也同時進行。QC 數值與判定完全不變。
+- 需要把新版 `scripts/secondary_qc_report.py` 覆蓋到 DGX2 的 `pipeline_code/scripts/`；UI 產生的指令不用改。
+
+### v10.127 — 2026-12-10
+
+- 二級 WES FASTQ 清單新增 `/datalake_Intermediate/Other/Reanalysis`，其餘 WES／WGS 路徑不變。
+- 三級 DRAGEN VCF 清單不再搜尋 `/datalake_Intermediate/n102968`，保留 NovaSeq 與 In-house Nextflow 來源。已登錄個案、IGV BAM 讀取與分析結果不受影響。
+- 更新後重新整理 FASTQ／VCF 清單即可，不需重跑分析。
 
 ### v10.126 — 2026-12-10
 

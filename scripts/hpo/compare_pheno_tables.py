@@ -5,8 +5,8 @@ Compares phenotype_to_genes.txt with a snapshot from build_hpo_gene_table.py:
 table-level changes, each case's phenotype-related gene set, and the ranking of
 reviewer-marked SNVs.  Read-only (does not rewrite pheno_score.tsv)::
 
-    .venv/bin/python scripts/hpo/compare_pheno_tables.py --snapshot ~/NGS_UI/phenotype_data/hpo_kb/2026-09-01_2026-09-01
-    .venv/bin/python scripts/hpo/compare_pheno_tables.py --snapshot DIR --out ~/NGS_UI/acmg_validation/pheno0 --sample 26WE0142-nckuh
+    "$NGS_UI_VENV_PYTHON" scripts/hpo/compare_pheno_tables.py --snapshot ~/NGS_UI/phenotype_data/hpo_kb/2026-09-01_2026-09-01
+    "$NGS_UI_VENV_PYTHON" scripts/hpo/compare_pheno_tables.py --snapshot DIR --out ~/NGS_UI/acmg_validation/pheno0 --sample 26WE0142-nckuh
 
 report.md / summary.json / term_changes.tsv have no sample IDs;
 case_changes.tsv and marked_variants.tsv do (keep them on the server).

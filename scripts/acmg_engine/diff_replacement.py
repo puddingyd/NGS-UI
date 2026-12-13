@@ -4,8 +4,8 @@
 Simulates, for every published case, how the effective ACMG class, tier 1C
 and ranking would change if the rule engine took the pipeline ACMG's place::
 
-    .venv/bin/python scripts/acmg_engine/diff_replacement.py
-    .venv/bin/python scripts/acmg_engine/diff_replacement.py --out ~/NGS_UI/acmg_validation/diff1
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/diff_replacement.py
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/diff_replacement.py --out ~/NGS_UI/acmg_validation/diff1
 
 Read-only: no case file is changed.  Run with the ngs-ui service's Python (it
 reads reviewer edits, manual ACMG and the active phenotype scores).  Cases

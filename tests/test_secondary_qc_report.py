@@ -103,7 +103,7 @@ def test_stream_nonzero_exit_rejects_partial_stdout(tmp_path):
     tool.prefix = [sys.executable, str(program)]
     with pytest.raises(RuntimeError, match=r"failed \(7\): read error"):
         with tool.stream(["depth"]) as lines:
-            assert list(lines) == ["partial data\n"]
+            assert list(lines) == [b"partial data\n"]
 
 
 def test_samplesheet_deduplicates_lanes_and_rejects_traversal(tmp_path):
@@ -281,3 +281,56 @@ def test_container_runtime_and_resolved_config_run_same_calculation(bam_batch, m
     assert all(call[:2] == ["exec", "--cleanenv"] for call in invoked)
     assert all(f"{out}:{out}" in call and str(sif) in call for call in invoked)
     assert all("--nv" not in call for call in invoked)
+
+
+def test_depth_histogram_accepts_bytes_and_rejects_out_of_target_or_order(tmp_path):
+    targets = qc.Targets(write_bed(tmp_path))
+    lines = [b"chr1\t11\t2\n", b"chr1\t25\t7\n", b"chr1\t41\t2\n", b"chr2\t1\t0\n"]
+    assert qc.depth_histogram(lines, targets) == Counter({0: 22, 2: 2, 7: 1})
+    with pytest.raises(ValueError, match="out-of-target"):
+        qc.depth_histogram([b"chr1\t30\t1\n"], targets)  # Between the two chr1 targets.
+    with pytest.raises(ValueError, match="out-of-target"):
+        qc.depth_histogram([b"chr3\t1\t1\n"], targets)
+    with pytest.raises(ValueError, match="duplicate"):
+        qc.depth_histogram([b"chr1\t12\t1\n", b"chr1\t11\t1\n"], targets)
+    # A contig may reappear later; its position must still increase.
+    assert qc.depth_histogram([b"chr1\t11\t1\n", b"chr2\t1\t1\n", b"chr1\t41\t1\n"], targets)[1] == 3
+    with pytest.raises(ValueError, match="duplicate"):
+        qc.depth_histogram([b"chr1\t41\t1\n", b"chr2\t1\t1\n", b"chr1\t11\t1\n"], targets)
+
+
+def test_parallel_samples_match_sequential_and_keep_sheet_order(bam_batch, capsys):
+    out, _, args = bam_batch
+    src = out / "S1" / "02_alignment"
+    for sample in ("S2", "S3"):
+        dst = out / sample / "02_alignment"
+        dst.mkdir(parents=True)
+        # Same reads under another read-group sample name.
+        header = subprocess.run([shutil.which("samtools"), "view", "-H", str(src / "S1.aligned.sorted.bam")],
+                                check=True, capture_output=True, text=True).stdout.replace("SM:S1", "SM:" + sample)
+        bam = dst / (sample + ".aligned.sorted.bam")
+        (dst / "h.sam").write_text(header)
+        subprocess.run([shutil.which("samtools"), "reheader", str(dst / "h.sam"), str(src / "S1.aligned.sorted.bam")],
+                       check=True, stdout=bam.open("wb"))
+        subprocess.run([shutil.which("samtools"), "index", str(bam)], check=True)
+        shutil.copy(src / "S1.duplicate_metrics.txt", dst / (sample + ".duplicate_metrics.txt"))
+    (out / "samplesheet.csv").write_text("sample\nS3\nMISSING\nS1\nS2\n")
+    csv_path = out / "pipeline_info/report_summary.csv"
+    assert qc.main(args + ["--jobs", "1", "--force"]) == 2
+    sequential = csv_path.read_text()
+    capsys.readouterr()
+    assert qc.main(args + ["--jobs", "4", "--force"]) == 2
+    assert "4 parallel" in capsys.readouterr().out
+    assert csv_path.read_text() == sequential
+    rows = list(csv.DictReader(sequential.splitlines()))
+    assert [r["Sample ID"] for r in rows] == ["S3", "MISSING", "S1", "S2"]
+    assert [r["QC"] for r in rows] == ["FAIL", "ERROR", "FAIL", "FAIL"]
+    assert len({tuple(list(r.values())[1:]) for r in rows if r["QC"] == "FAIL"}) == 1
+    detail = json.loads((out / "pipeline_info/report_summary.details.json").read_text())
+    assert [s["row"]["Sample ID"] for s in detail["samples"]] == ["S3", "MISSING", "S1", "S2"]
+    assert "02_alignment" in detail["samples"][1]["error"] or "MISSING" in detail["samples"][1]["error"]
+
+
+def test_jobs_argument_bounds():
+    with pytest.raises(SystemExit):
+        qc.main(["--out-dir", "x", "--samplesheet", "y", "--jobs", "0"])

@@ -13,8 +13,8 @@ and a review table for people to check what was read from the free text::
 
     docs/research/acmg_vcep_specs_review.tsv
 
-    .venv/bin/python scripts/acmg_engine/update_vcep_specs.py
-    .venv/bin/python scripts/acmg_engine/update_vcep_specs.py --cache-dir /tmp/cspec   # reuse downloads
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/update_vcep_specs.py
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/update_vcep_specs.py --cache-dir /tmp/cspec   # reuse downloads
 
 Needs network access to cspec.genome.network and rest.uniprot.org.  After an
 update, recompute engine results (build_engine_results.py --all --force).

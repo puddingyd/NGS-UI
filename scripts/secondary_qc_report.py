@@ -22,13 +22,14 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 FIELDS = ["Sample ID", "Total reads", "Duplicated rate", "Mapping rate",
           "On target rate", "Mean depth", "Uniformity", "QC"]
 PRIMARY_EXCLUDE = 0x100 | 0x800
@@ -48,6 +49,9 @@ METHOD = {
     "thresholds": {"total_reads": 30000000, "mapping_rate": 0.95,
                    "on_target_rate": 0.40, "mean_depth": 50, "uniformity": 0.90},
 }
+# Each sample runs three Samtools passes with (1 + --threads) threads each,
+# so the default uses about 4 x 3 x 3 = 36 cores; NFS bandwidth is the other limit.
+DEFAULT_JOBS = 4
 SAMPLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
@@ -215,23 +219,27 @@ class Samtools:
 
     def capture(self, args):
         proc = subprocess.run(self.prefix + list(map(str, args)), stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True)
+                              stderr=subprocess.PIPE)
+        stdout = proc.stdout.decode("utf-8", "replace")
         if proc.returncode:
-            raise RuntimeError("Samtools {} failed ({}): {}".format(args[0], proc.returncode, proc.stderr[-4000:]))
-        return proc.stdout
+            raise RuntimeError("Samtools {} failed ({}): {}".format(
+                args[0], proc.returncode, proc.stderr.decode("utf-8", "replace")[-4000:]))
+        return stdout
 
     @contextmanager
     def stream(self, args):
-        # A temporary stderr file avoids pipe deadlock; large SAM/depth stdout is streamed.
-        with tempfile.TemporaryFile(mode="w+t") as errors:
+        # A temporary stderr file avoids pipe deadlock; large SAM/depth stdout is streamed
+        # as bytes (no per-line UTF-8 decoding on tens of millions of lines).
+        with tempfile.TemporaryFile(mode="w+b") as errors:
             proc = subprocess.Popen(self.prefix + list(map(str, args)), stdout=subprocess.PIPE,
-                                    stderr=errors, text=True, bufsize=1024 * 1024)
+                                    stderr=errors, bufsize=1024 * 1024)
             try:
                 yield proc.stdout
                 code = proc.wait()
                 if code:
                     errors.seek(0)
-                    raise RuntimeError("Samtools {} failed ({}): {}".format(args[0], code, errors.read()[-4000:]))
+                    raise RuntimeError("Samtools {} failed ({}): {}".format(
+                        args[0], code, errors.read().decode("utf-8", "replace")[-4000:]))
             finally:
                 proc.stdout.close()
                 if proc.poll() is None:
@@ -243,47 +251,105 @@ class Samtools:
                         proc.wait()
 
 
+CIGAR_RE = re.compile(rb"(\d+)([MIDNSHP=X])")
+
+
+def _bytes_lines(lines):
+    """Samtools streams are bytes; accept str lines too (tests, callers)."""
+    lines = iter(lines)
+    for first in lines:
+        if isinstance(first, str):
+            yield first.encode()
+            for line in lines:
+                yield line.encode()
+        else:
+            yield first
+            yield from lines
+        return
+
+
 @lru_cache(maxsize=4096)
 def aligned_blocks(cigar):
     """M/= /X consume actual aligned bases; D/N alone cannot make a read on-target."""
+    if isinstance(cigar, str):
+        cigar = cigar.encode()
     offset, blocks, consumed = 0, [], 0
-    for match in re.finditer(r"(\d+)([MIDNSHP=X])", cigar):
+    for match in CIGAR_RE.finditer(cigar):
         size, op = int(match[1]), match[2]
         consumed += len(match[0])
-        if op in "M=X":
+        if op in b"M=X":
             blocks.append((offset, offset + size))
-        if op in "MDN=X":
+        if op in b"MDN=X":
             offset += size
     if consumed != len(cigar) or not blocks:
-        if cigar == "*":
+        if cigar == b"*":
             return ()
-        raise ValueError("Invalid mapped CIGAR: " + cigar)
+        raise ValueError("Invalid mapped CIGAR: " + cigar.decode("utf-8", "replace"))
     return tuple(blocks)
 
 
 def count_target_reads(lines, targets):
     count = 0
-    for line in lines:
-        cols = line.split("\t", 6)
+    chroms = {}  # bytes contig name -> str, decoded once per contig
+    overlap = targets.overlap
+    for line in _bytes_lines(lines):
+        cols = line.split(b"\t", 6)
         if len(cols) < 6:
             raise ValueError("Malformed Samtools SAM output")
-        chrom, start, cigar = cols[2], int(cols[3]) - 1, cols[5]
-        if any(targets.overlap(chrom, start + s, start + e) for s, e in aligned_blocks(cigar)):
-            count += 1
+        raw = cols[2]
+        chrom = chroms.get(raw)
+        if chrom is None:
+            chrom = chroms[raw] = raw.decode("utf-8", "replace")
+        start = int(cols[3]) - 1
+        for s, e in aligned_blocks(cols[5]):
+            if overlap(chrom, start + s, start + e):
+                count += 1
+                break
     return count
 
 
 def depth_histogram(lines, targets):
-    hist, last_position = Counter(), {}
+    """Histogram of `samtools depth -b` output, validated against the merged targets.
+
+    Positions of one contig arrive in increasing order, so each contig walks its
+    target intervals with a pointer instead of a per-position binary search.
+    Depth values are counted as raw bytes and converted once at the end.
+    """
+    raw_hist = Counter()
+    state = {}  # contig -> [starts, ends, interval index, last position]
+    cur_raw = cur = None
     observed = 0
-    for line in lines:
-        chrom, position, value = line.rstrip().split("\t")
-        pos, depth = int(position) - 1, int(value)
-        if depth < 0 or pos <= last_position.get(chrom, -1) or not targets.overlap(chrom, pos, pos + 1):
-            raise ValueError("Invalid, duplicate or out-of-target depth position: " + line.strip())
-        last_position[chrom] = pos
-        hist[depth] += 1
+    for line in _bytes_lines(lines):
+        parts = line.split(b"\t")
+        if len(parts) != 3:
+            raise ValueError("Malformed Samtools depth output: " + line.decode("utf-8", "replace").strip())
+        raw_chrom, position, value = parts
+        if raw_chrom != cur_raw:
+            if cur is not None:
+                cur[2], cur[3] = idx, last
+            chrom = raw_chrom.decode("utf-8", "replace")
+            cur = state.get(chrom)
+            if cur is None:
+                cur = state[chrom] = [targets.starts.get(chrom, []), targets.ends.get(chrom, []), 0, -1]
+            starts, ends, idx, last = cur
+            n = len(ends)
+            cur_raw = raw_chrom
+        pos = int(position) - 1
+        if pos <= last:
+            raise ValueError("Invalid, duplicate or out-of-target depth position: " + line.decode("utf-8", "replace").strip())
+        while idx < n and pos >= ends[idx]:
+            idx += 1
+        if idx == n or pos < starts[idx]:
+            raise ValueError("Invalid, duplicate or out-of-target depth position: " + line.decode("utf-8", "replace").strip())
+        last = pos
+        raw_hist[value] += 1
         observed += 1
+    hist = Counter()
+    for value, n_bases in raw_hist.items():
+        depth = int(value)
+        if depth < 0:
+            raise ValueError("Invalid negative depth value: {}".format(depth))
+        hist[depth] += n_bases
     if observed > targets.length:
         raise ValueError("Depth output exceeds target territory")
     hist[0] += targets.length - observed  # Includes contigs/intervals with no alignments at all.
@@ -351,6 +417,39 @@ def summarize(sample, total, mapped, on_target, dup_counts, hist, territory):
                           "uniformity": float(uniformity) if uniformity is not None else None}}
 
 
+def read_counts(bam, tool, threads):
+    stats = json.loads(tool.capture(["flagstat", "-@", threads, "-O", "json", bam]))
+    total = sum(stats[k]["primary"] for k in ("QC-passed reads", "QC-failed reads"))
+    mapped = sum(stats[k]["primary mapped"] for k in ("QC-passed reads", "QC-failed reads"))
+    return total, mapped
+
+
+def target_read_count(bam, targets, merged_bed, tool, threads):
+    with tool.stream(["view", "-@", threads, "-F", PRIMARY_EXCLUDE | 0x4,
+                      "-M", "-L", merged_bed, bam]) as lines:
+        return count_target_reads(lines, targets)
+
+
+def target_depth(bam, targets, merged_bed, tool, threads):
+    with tool.stream(["depth", "-@", threads, "-b", merged_bed, "-q", DEPTH_MIN_BQ,
+                      "-Q", DEPTH_MIN_MQ, "-G", DEPTH_EXCLUDE, bam]) as lines:
+        return depth_histogram(lines, targets)
+
+
+def measure_bam(bam, targets, merged_bed, tool, threads):
+    """Run the three independent Samtools passes over one BAM at the same time.
+
+    Each pass has its own Samtools process; the sample's wall time becomes that of
+    the slowest pass instead of their sum. Results are identical to running them
+    one after another. Errors are re-raised in a fixed order (flagstat, view, depth).
+    """
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [pool.submit(read_counts, bam, tool, threads),
+                   pool.submit(target_read_count, bam, targets, merged_bed, tool, threads),
+                   pool.submit(target_depth, bam, targets, merged_bed, tool, threads)]
+        return tuple(f.result() for f in futures)
+
+
 def analyze_sample(sample, out_dir, targets, merged_bed, tool, threads, method_signature, force=False):
     alignment = out_dir / sample / "02_alignment"
     bam = alignment / (sample + ".aligned.sorted.bam")
@@ -375,21 +474,72 @@ def analyze_sample(sample, out_dir, targets, merged_bed, tool, threads, method_s
             pass
     tool.capture(["quickcheck", "-v", bam])
     targets.validate_header(tool.capture(["view", "-H", bam]), sample)
-    stats = json.loads(tool.capture(["flagstat", "-@", threads, "-O", "json", bam]))
-    total = sum(stats[k]["primary"] for k in ("QC-passed reads", "QC-failed reads"))
-    mapped = sum(stats[k]["primary mapped"] for k in ("QC-passed reads", "QC-failed reads"))
-    with tool.stream(["view", "-@", threads, "-F", PRIMARY_EXCLUDE | 0x4,
-                      "-M", "-L", merged_bed, bam]) as lines:
-        on_target = count_target_reads(lines, targets)
-    with tool.stream(["depth", "-b", merged_bed, "-q", DEPTH_MIN_BQ, "-Q", DEPTH_MIN_MQ,
-                      "-G", DEPTH_EXCLUDE, bam]) as lines:
-        hist = depth_histogram(lines, targets)
+    (total, mapped), on_target, hist = measure_bam(bam, targets, merged_bed, tool, threads)
     result = summarize(sample, total, mapped, on_target, duplication_fraction(dup), hist, targets.length)
     if any(file_signature(p) != signature[k] for k, p in (("bam", bam), ("index", index), ("duplicates", dup))):
         raise ValueError("BAM/index/metrics changed during QC; retry after analysis completes")
     result.update({"signature": signature, "computed_at": now(), "method": METHOD})
     atomic_json(cache, result)
     return result, False
+
+
+def sample_task(task):
+    """Analyze one sample; never raises, so it is safe inside a worker process."""
+    sample = task[0]
+    try:
+        result, cached = analyze_sample(*task)
+    except (OSError, ValueError, RuntimeError, KeyError) as error:
+        result = {"row": {k: "NA" for k in FIELDS}, "error": str(error)}
+        result["row"].update({"Sample ID": sample, "QC": "ERROR"})
+        return result, False
+    return result, cached
+
+
+def report_sample(done, total, sample, result, cached):
+    if result["row"]["QC"] == "ERROR":
+        print("[QC] {}/{} {}: ERROR: {}".format(done, total, sample, result["error"]),
+              file=sys.stderr, flush=True)
+        return
+    print("[QC] {}/{} {}: {}{}{}".format(done, total, sample, result["row"]["QC"],
+          " (cached)" if cached else "",
+          "; " + ", ".join(result["failed_checks"]) if result["failed_checks"] else ""), flush=True)
+
+
+def run_samples(work, jobs):
+    """Run samples (up to `jobs` at once); results keep samplesheet order."""
+    total = len(work)
+    if jobs <= 1:
+        results = []
+        for i, task in enumerate(work, 1):
+            print("[QC] {}/{} {}: started".format(i, total, task[0]), flush=True)
+            result, cached = sample_task(task)
+            report_sample(i, total, task[0], result, cached)
+            results.append(result)
+        return results
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+    from concurrent.futures.process import BrokenProcessPool
+    methods = multiprocessing.get_all_start_methods()
+    context = multiprocessing.get_context("fork" if "fork" in methods else None)
+    results = [None] * total
+    with ProcessPoolExecutor(max_workers=jobs, mp_context=context) as pool:
+        futures = {}
+        for i, task in enumerate(work):
+            futures[pool.submit(sample_task, task)] = i
+            print("[QC] queued {}/{} {}".format(i + 1, total, task[0]), flush=True)
+        for done, future in enumerate(as_completed(futures), 1):
+            i = futures[future]
+            sample = work[i][0]
+            try:
+                result, cached = future.result()
+            except BrokenProcessPool as error:  # e.g. a worker killed by the OOM killer
+                result = {"row": {k: "NA" for k in FIELDS},
+                          "error": "QC worker process died: {}".format(error or "killed")}
+                result["row"].update({"Sample ID": sample, "QC": "ERROR"})
+                cached = False
+            report_sample(done, total, sample, result, cached)
+            results[i] = result
+    return results
 
 
 def run(args):
@@ -420,25 +570,17 @@ def run(args):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("Another QC summary is running for this batch")
-        results = []
         details_path = info_dir / "report_summary.details.json"
         atomic_json(details_path, {"state": "RUNNING", "started_at": now(), "samples": samples})
         with tempfile.TemporaryDirectory(prefix=".report_qc_", dir=str(info_dir)) as tmp:
             merged_bed = Path(tmp) / "targets.bed"
             targets.write(merged_bed)
-            for i, sample in enumerate(samples, 1):
-                print("[QC] {}/{} {}".format(i, len(samples), sample), flush=True)
-                try:
-                    result, cached = analyze_sample(sample, out_dir, targets, merged_bed, tool,
-                                                    args.threads, method_signature, args.force)
-                    print("[QC] {}: {}{}{}".format(sample, result["row"]["QC"],
-                          " (cached)" if cached else "",
-                          "; " + ", ".join(result["failed_checks"]) if result["failed_checks"] else ""), flush=True)
-                except (OSError, ValueError, RuntimeError, KeyError) as error:
-                    result = {"row": {k: "NA" for k in FIELDS}, "error": str(error)}
-                    result["row"].update({"Sample ID": sample, "QC": "ERROR"})
-                    print("[QC] {}: ERROR: {}".format(sample, error), file=sys.stderr, flush=True)
-                results.append(result)
+            jobs = min(args.jobs, len(samples))
+            print("[QC] {} samples; {} parallel; {} Samtools threads per pass".format(
+                len(samples), jobs, args.threads), flush=True)
+            work = [(sample, out_dir, targets, merged_bed, tool, args.threads,
+                     method_signature, args.force) for sample in samples]
+            results = run_samples(work, jobs)
         if sha256(target_path) != method_signature["target_sha256"]:
             atomic_json(details_path, {"state": "ERROR", "completed_at": now(),
                                       "error": "Target BED changed during QC; rerun the batch"})
@@ -465,12 +607,17 @@ def main(argv=None):
     runtime = parser.add_mutually_exclusive_group()
     runtime.add_argument("--samtools", help="Use a native Samtools executable instead of a container")
     runtime.add_argument("--samtools-sif", type=Path)
-    parser.add_argument("--threads", type=int, default=2, help="Samtools additional decompression threads")
+    parser.add_argument("--threads", type=int, default=2,
+                        help="Samtools additional decompression threads for each of the three passes")
+    parser.add_argument("--jobs", type=int, default=DEFAULT_JOBS,
+                        help="Samples processed at the same time (default {})".format(DEFAULT_JOBS))
     parser.add_argument("--check-only", action="store_true", help="Check deployment/BED/runtime before Nextflow; no BAMs needed")
     parser.add_argument("--force", action="store_true", help="Recalculate even when a verified sample cache exists")
     args = parser.parse_args(argv)
     if args.threads < 1 or args.threads > 16:
         parser.error("--threads must be between 1 and 16")
+    if args.jobs < 1 or args.jobs > 32:
+        parser.error("--jobs must be between 1 and 32")
     try:
         return run(args)
     except (OSError, ValueError, RuntimeError) as error:

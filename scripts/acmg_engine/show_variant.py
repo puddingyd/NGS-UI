@@ -6,8 +6,8 @@ criterion with its status and reason, the ClinVar / ClinGen VCEP rule, the
 frequency columns the rule read, and — with ``--recompute`` — the result the
 current code and reference tables would give now::
 
-    .venv/bin/python scripts/acmg_engine/show_variant.py 26WE0142-nckuh chrX-50090678-C-T
-    .venv/bin/python scripts/acmg_engine/show_variant.py 26WE0142-nckuh chrX-50090678-C-T --recompute
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/show_variant.py 26WE0142-nckuh chrX-50090678-C-T
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/show_variant.py 26WE0142-nckuh chrX-50090678-C-T --recompute
 
 The variant may be given as chrN-pos-ref-alt (with or without "chr").
 Prints the sample ID you typed; keep the output on the server.

@@ -1,5 +1,5 @@
 {
-  "version": "ngsui-acmg-v1.19",
+  "version": "ngsui-acmg-v1.20",
   "description": "NGS-UI ACMG rule engine thresholds (plan docs/research/NGS_Integrated_Prioritization_Plan_v3.md section 5.2). Values marked provisional must be validated (section 5.2.10).",
   "points": {
     "supporting": 1,
@@ -22,6 +22,11 @@
       "GNOMAD_G_EAS_AF",
       "TG_EAS_AF"
     ],
+    "fallback_sources": [
+      "GNOMAD_E_AF_DBNSFP",
+      "GNOMAD_E_EAS_AF_DBNSFP"
+    ],
+    "fallback_sources_note": "2026-12-11 v1.20 (user decision): gnomAD 2.1.1 exomes (dbNSFP) are used only when no other large source (gnomAD 4.1 exome / genome / joint) has a value, for BA1, BS1, PM2, the ClinVar override and recurrence alike; no split by variant type. gnomAD 4.1 contains most 2.1.1 samples with a larger East Asian sample, and the maximum over overlapping small-count estimates lifted rare variants above the PM2 limit. Origin: NPHP3 c.2369T>C (max AF 0.028% = 5/17,692 from 2.1.1 East Asian; gnomAD 4.1 0.011%). Recessive-only genes, ClinVar >=2* (pm2_clinvar_check.py): newly gained PM2 65 P/LP vs 32 B/LB (LR 6.1). ClinVar labels (validate_engine.py af_v2_fallback): AUC 0.979->0.9795, P/LP >=6 73.5->74.8%, B/LB with BS1 9,645->9,537. In-house: ~14,900 changes, BS1 removed 3,423, LB->VUS 3,391 (variants whose 2.1.1 AF is above the 4.1 AF of the same population). The PM2-only scope (fallback_scope \"pm2\", BS1 unchanged) was also tested; the user chose the single rule for simplicity. The recessive PM2 limit stays 0.02% (LR 0.62 at 0.02-0.05%).",
     "ba1": 0.05,
     "bs1_ad_like": 0.001,
     "bs1_other": 0.005,

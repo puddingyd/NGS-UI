@@ -11,11 +11,11 @@ describe homozygous / compound-heterozygous patients (structured counts or
 the comment text, with quoted snippets for PM3).  Parsing takes roughly
 30–60 minutes; the old table stays in use until the new one is complete.
 
-    .venv/bin/python scripts/acmg_engine/build_clinvar_cases.py
-    .venv/bin/python scripts/acmg_engine/build_clinvar_cases.py --xml /path/ClinVarVCVRelease_00-latest.xml.gz
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/build_clinvar_cases.py
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/build_clinvar_cases.py --xml /path/ClinVarVCVRelease_00-latest.xml.gz
 
 Afterwards recompute the stored engine results:
-    .venv/bin/python scripts/acmg_engine/build_engine_results.py --all --force
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/build_engine_results.py --all --force
 """
 from __future__ import annotations
 
@@ -70,7 +70,7 @@ def main(argv=None) -> int:
           f"{stats.get('ps4_variants', 0):,} 個有受影響個案、未註明有無症狀或引用文獻的 P/LP 提交，供 PS4），"
           f"耗時 {stats['seconds'] / 60:.0f} 分鐘")
     print(f"寫入 {stats['path']}")
-    print("接著重算 In-house 結果：.venv/bin/python scripts/acmg_engine/build_engine_results.py --all --force")
+    print("接著重算 In-house 結果：$NGS_UI_VENV_PYTHON scripts/acmg_engine/build_engine_results.py --all --force")
     print("=" * 60)
     return 0
 

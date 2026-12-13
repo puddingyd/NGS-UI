@@ -9,8 +9,8 @@ counted as affected cases.  The record is cut out with awk first (only
 decompression speed, usually a few minutes); without awk it falls back to
 parsing the whole file in Python, which can take 30–60 minutes.
 
-    .venv/bin/python scripts/acmg_engine/show_clinvar_record.py 3363407
-    .venv/bin/python scripts/acmg_engine/show_clinvar_record.py 3363407 --xml /path/ClinVarVCVRelease_00-latest.xml.gz
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/show_clinvar_record.py 3363407
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/show_clinvar_record.py 3363407 --xml /path/ClinVarVCVRelease_00-latest.xml.gz
 """
 from __future__ import annotations
 

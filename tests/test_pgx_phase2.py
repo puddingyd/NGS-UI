@@ -125,7 +125,91 @@ def test_nudt15_does_not_hide_differences_without_the_validated_evidence(changed
     elif changed == "different_definition": dragen["starAlleleDatabaseSource"] = "unknown"
     elif changed == "different_candidate": dragen["genotype"] = "*2/*1;*4/*4"
     elif changed == "wrong_alleles": v["call"] = "AGGAGTC/A"
-    assert pc.compare_gene("NUDT15", payload, dragen)["status"] == "different"
+    row = pc.compare_gene("NUDT15", payload, dragen)
+    assert row["status"] != "phase_compatible"
+    if changed in {"different_version", "different_definition"}:
+        # Outside the checked definitions the legacy *2 name is not renamed either.
+        assert row["status"] == "different"
+    else:
+        # The DRAGEN 2022 *2 is now a *3 suballele, so *1/*2 names the same call;
+        # the second DRAGEN candidate still leaves the phase undetermined.
+        assert row["status"] == "same" and row["badges"] == ["相位未定"]
+
+
+@pytest.mark.parametrize("platform, target", [
+    ("*3/*3", "*2/*3"), ("*3/*3", "*2/*2"), ("*3/*5", "*2/*5"), ("*3/*6", "*2/*6"),
+])
+def test_nudt15_legacy_star2_is_the_current_star3(platform, target):
+    payload = gene(platform, definition_version="2026-02-09-10-28")
+    dragen = {"genotype": target, "starAlleleDatabaseSource": pc.DRAGEN_2022_DB}
+    row = pc.compare_gene("NUDT15", payload, dragen)
+    assert row["status"] == "same" and row["badges"] == []
+    for changed in ({"starAlleleDatabaseSource": "unknown"}, {}):
+        other = gene(platform, definition_version="2026-02-09-10-28" if changed else "2099-01-01")
+        assert pc.compare_gene("NUDT15", other, {**dragen, **changed})["status"] == "different"
+    assert pc.canonical("NUDT15", "*2/*3", legacy=True) == pc.canonical("NUDT15", "*3/*3")
+    assert pc.canonical("NUDT15", "*2/*3") != pc.canonical("NUDT15", "*3/*3")
+
+
+def test_slco1b1_legacy_star46_is_star45_002():
+    dragen = {"genotype": "*37/*46", "starAlleleDatabaseSource": pc.DRAGEN_2022_DB}
+    row = pc.compare_gene("SLCO1B1", gene("*37/*45", definition_version="2026-02-09-10-28"), dragen)
+    assert row["status"] == "same" and row["badges"] == []
+    # 388 het, 521 het, 1929 het: *15/*45.001 or *1/*45.002 (old *46/*1).
+    dragen = {"genotype": "*15/*45;*46/*1", "starAlleleDatabaseSource": pc.DRAGEN_2022_DB}
+    row = pc.compare_gene("SLCO1B1", gene("*1/*45", definition_version="2026-02-09-10-28"), dragen)
+    assert row["status"] == "same" and row["badges"] == ["相位未定"]
+    row = pc.compare_gene("SLCO1B1", gene("*37/*45", definition_version="2099-01-01"),
+                          {"genotype": "*37/*46", "starAlleleDatabaseSource": pc.DRAGEN_2022_DB})
+    assert row["status"] == "different"
+
+
+def test_nat2_legacy_names_need_a_dated_definition_version():
+    dr = {"genotype": "*4/*13", "starAlleleDatabaseSource": pc.DRAGEN_2022_DB}
+    assert pc.compare_gene("NAT2", gene("*4/*4", definition_version="2026-02-09-10-28"), dr)["status"] == "same"
+    # Old PharmCAT releases used "v1.39.0"-style versions, which sort after "2024".
+    assert pc.compare_gene("NAT2", gene("*4/*4", definition_version="v1.39.0"), dr)["status"] == "different"
+
+
+def cyp4f2(rs2108622="C/T", rs3093105="A/C"):
+    payload = gene("*1/*4", definition_source="PHARMVAR", definition_version="2026-02-09-10-28",
+                   phased=False, effectively_phased=False,
+                   comparison_variants=[
+                       {"chr": "chr19", "pos": 15879621, "rsid": "rs2108622", "reference": "C", "call": rs2108622},
+                       {"chr": "chr19", "pos": 15897578, "rsid": "rs3093105", "reference": "A", "call": rs3093105},
+                   ])
+    return payload, {"genotype": "*2/*3", "starAlleleDatabaseSource": pc.DRAGEN_2022_DB}
+
+
+def test_cyp4f2_cis_and_trans_solutions_of_two_heterozygous_sites_are_phase_compatible():
+    payload, dragen = cyp4f2()
+    original = copy.deepcopy(payload)
+    row = pc.compare_gene("CYP4F2", payload, dragen)
+    assert row["status"] == "phase_compatible" and row["badges"] == ["相位未定"]
+    assert payload == original
+
+
+@pytest.mark.parametrize("changed", ["homozygous", "phased", "missing", "different_version",
+                                     "different_definition", "other_candidate", "other_platform"])
+def test_cyp4f2_phase_rule_needs_two_unphased_heterozygous_sites(changed):
+    payload, dragen = cyp4f2(); details = payload["details"]
+    if changed == "homozygous": details["comparison_variants"][0]["call"] = "T/T"
+    elif changed == "phased": details["comparison_variants"][1].update(phased=True, call="A|C")
+    elif changed == "missing": details["comparison_variants"].pop()
+    elif changed == "different_version": details["definition_version"] = "2099-01-01"
+    elif changed == "different_definition": dragen["starAlleleDatabaseSource"] = "unknown"
+    elif changed == "other_candidate": dragen["genotype"] = "*2/*3;*1/*4"
+    elif changed == "other_platform":
+        details["label"] = "*4/*8"; details["source_diplotypes"] = [{"label": "*4/*8"}]
+    row = pc.compare_gene("CYP4F2", payload, dragen)
+    assert row["status"] == ("same" if changed == "other_candidate" else "different")
+
+
+def test_cyp2b6_single_star9_call_is_not_treated_as_a_phase_alternative_of_star6():
+    # *1/*6 with both sites heterozygous has the phase alternative *4/*9, not *1/*9.
+    row = pc.compare_gene("CYP2B6", gene("*1/*6", definition_version="2026-02-09-10-28"),
+                          {"genotype": "*1/*9", "starAlleleDatabaseSource": pc.DRAGEN_2022_DB})
+    assert row["status"] == "different"
 
 
 def test_adapter_keeps_all_comparison_evidence_even_when_display_variants_are_limited(tmp_path):

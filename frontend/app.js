@@ -4386,11 +4386,15 @@ function openPrioCandidatesModal() {
   document.getElementById("gene-search-filter-gnomad-label")?.classList.add("hidden");
   document.getElementById("gene-search-filter-lowvaf-label")?.classList.remove("hidden");
   if (inp) inp.style.display = "none";
-  document.querySelector("#gene-search-modal .gene-search-card")?.classList.add("prio-wide");
+  const card = modal?.querySelector(".gene-search-card");
+  card?.classList.add("prio-wide");
   _prioCandShown = PRIO_CAND_PAGE;
   renderPrioCandidates();
-  document.getElementById("gene-search-results")?.scrollTo?.(0, 0);
   showModal("gene-search-modal");
+  // Both areas can scroll. Reset after showing the modal so they have layout boxes.
+  if (card) card.scrollTop = 0;
+  const results = document.getElementById("gene-search-results");
+  if (results) results.scrollTop = 0;
 }
 
 function setupGeneSearch() {
@@ -6058,10 +6062,7 @@ function renderVariantCard(v, id, dropdownKind, opts = {}) {
   const acmgSource = v.effective_acmg_source
     || (getEdit(id, "ACMG_classification") ? "manual"
       : (v.ACMG_classification ? "in-house" : (v.genebe_acmg_class ? "GeneBe" : "in-house")));
-  // When the shown class is not GeneBe's, keep GeneBe visible beside the label.
-  const genebeAlt = acmgSource !== "GeneBe" && v.genebe_acmg_class
-    ? `<span class="acmg-genebe-alt" title="GeneBe：${escapeAttr(v.genebe_acmg_class)}${v.genebe_acmg_score == null || v.genebe_acmg_score === "" ? "" : ` (${escapeAttr(v.genebe_acmg_score)})`}">GeneBe: ${escapeHtml(acmgShortClass(v.genebe_acmg_class))}</span>`
-    : "";
+  const genebeAlt = acmgSource === "GeneBe" ? "" : renderGeneBeAcmgComparison(v);
   const hasErepo = !!(
     v.clingen_vcep_class || v.clingen_vcep_criteria || v.clingen_vcep_panel
   );
@@ -6273,6 +6274,17 @@ function renderVariantCard(v, id, dropdownKind, opts = {}) {
 }
 
 // ---- helpers used by renderVariantCard (Phase 4) -----------------
+
+function renderGeneBeAcmgComparison(v) {
+  const classification = v.genebe_acmg_class;
+  if (!classification) return "";
+  const score = v.genebe_acmg_score;
+  const hasScore = score != null && score !== "";
+  const displayClass = acmgDisplayClassification(classification, hasScore ? score : undefined);
+  const color = classifySignificance(displayClass) || "";
+  const title = hasScore ? `GeneBe：${classification} (${score})` : `GeneBe：${classification}`;
+  return `<span class="acmg-genebe-alt" title="${escapeAttr(title)}">GeneBe: <span class="acmg-summary-value ${color}">${escapeHtml(acmgShortClass(classification))}</span></span>`;
+}
 
 function renderGbaJointSupport(v) {
   const records = [...new Map((v.gba?.evidence || []).map(r => [r.id, r])).values()];
@@ -6914,6 +6926,28 @@ function applyAcmgSource(key) {
   }
 }
 
+async function refreshAcmgSearchCard(id) {
+  const modal = document.getElementById("gene-search-modal");
+  if (!modal || modal.classList.contains("hidden")) return;
+  if (modal.dataset.rankTool || modal.querySelector(".gene-search-card.prio-wide")) {
+    // ACMG edits leave candidate and tool rankings fixed.
+    const host = document.getElementById("gene-search-results");
+    const variant = currentSnvVariant(id);
+    if (!host || !variant) return;
+    const scroll = host.scrollTop;
+    const selector = `.variant-card[data-variant-id="${CSS.escape(id)}"]`;
+    for (const card of host.querySelectorAll(selector)) {
+      const index = Number(card.querySelector(".card-idx")?.textContent.slice(1));
+      const updated = renderVariantCard(variant, id, "candidate", { index, diseaseCheckbox: true });
+      card.replaceWith(updated);
+    }
+    host.scrollTop = scroll;
+    return;
+  }
+  const input = document.getElementById("gene-search-modal-input");
+  if (input?.value) await renderGeneSearchResults(input.dataset.kind || "snv", input.value);
+}
+
 async function saveAcmgEditor() {
   if (!_acmgEditor) return;
   const editedId = _acmgEditor.id;
@@ -6979,11 +7013,7 @@ async function saveAcmgEditor() {
     hideModal("acmg-modal");
     _acmgEditor = null;
     renderAll();
-    const geneModal = document.getElementById("gene-search-modal");
-    const geneInput = document.getElementById("gene-search-modal-input");
-    if (geneModal && !geneModal.classList.contains("hidden") && geneInput?.value) {
-      await renderGeneSearchResults(geneInput.dataset.kind || "snv", geneInput.value);
-    }
+    await refreshAcmgSearchCard(editedId);
     restoreAcmgSavedCard(editedId, origin, updatedTier);
     updateSaveHint();
   } catch (error) {

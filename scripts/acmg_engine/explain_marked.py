@@ -6,10 +6,10 @@ rows, prints the rule's met criteria (with points and reasons), the criteria it
 could not evaluate, and GeneBe's criteria and ClinVar, so the two can be
 compared side by side::
 
-    .venv/bin/python scripts/acmg_engine/explain_marked.py ~/NGS_UI/acmg_validation/diff2/marked_variants.tsv
-    .venv/bin/python scripts/acmg_engine/explain_marked.py TSV --status 1 --to VUS     # default
-    .venv/bin/python scripts/acmg_engine/explain_marked.py TSV --status 1,2 --to any
-    .venv/bin/python scripts/acmg_engine/explain_marked.py TSV --tsv ~/NGS_UI/acmg_validation/causative_vus.tsv
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/explain_marked.py ~/NGS_UI/acmg_validation/diff2/marked_variants.tsv
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/explain_marked.py TSV --status 1 --to VUS     # default
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/explain_marked.py TSV --status 1,2 --to any
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/explain_marked.py TSV --tsv ~/NGS_UI/acmg_validation/causative_vus.tsv
 
 Read-only.  Output has no sample IDs (the same variant in several cases is
 shown once with a case count) unless ``--with-sample`` is given; output with
