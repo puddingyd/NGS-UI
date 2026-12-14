@@ -43,9 +43,21 @@ block, books such as GeneReviews skipped, and "PMID: …" in the comment).
 The engine decides which of them count and drops general papers (the ACMG
 guideline etc., rulebook ``ps4.general_pmids``).
 
+PM6 (schema 6, rulebook ``pm6``, off until validated): per submitter, a de
+novo occurrence of this variant from the structured sample origin
+("de novo", a counted method, sample not marked unaffected) or from the
+comment text (sentences naming de novo in patients; negations, hedges such as
+"whether" / "unknown", generic statements about the gene and other variants
+are skipped).  The PMIDs ("PMID" / "PubMed ID") and author-year citations
+("Roti 2006", "Roti et al. 2006") quoted next to the de novo phrase are kept;
+submitters quoting a common citation describe the same published patient and
+form one group (``pm6_independent``).  Parentage confirmation cannot be read
+reliably, so the engine scores every group as an assumed de novo.
+
 Output ``clinvar_cases.sqlite`` (``cases``: variation_id, submitters,
 individuals, submitter_ids, pm3_submitters, pm3_hom, pm3_comphet, pm3_detail,
-pm3_trans, ps3_submitters, ps3_detail, pm3_independent, ps4_detail; ``meta``).  The engine
+pm3_trans, ps3_submitters, ps3_detail, pm3_independent, ps4_detail, pm6_submitters,
+pm6_independent, pm6_detail; ``meta``).  The engine
 caps PS4 from this table at Supporting, scores PM3 with the ClinGen SVI points
 (explicit in trans 1, other biallelic reports 0.5 per group, at most Strong)
 and caps PS3 at Supporting, because case details, independence and assay
@@ -324,11 +336,9 @@ def _assertion_biallelic(assertion) -> dict | None:
             "snippet": trans_snippet or snippet, "pmids": pmids[:20]}
 
 
-def independent_groups(biallelic: dict) -> tuple[int, int]:
-    """(groups, groups with an explicit in-trans report): submitters whose biallelic
-    sentences quote a common PMID describe the same published patients and count once;
-    submitters without a PMID count on their own."""
-    parent = {who: who for who in biallelic}
+def _union_groups(entries: dict, keys_of) -> dict[str, list[str]]:
+    """{root: [submitters]}: submitters sharing any key (``keys_of(info)``) join one group."""
+    parent = {who: who for who in entries}
 
     def find(x):
         while parent[x] != x:
@@ -336,18 +346,176 @@ def independent_groups(biallelic: dict) -> tuple[int, int]:
             x = parent[x]
         return x
 
-    by_pmid: dict[str, str] = {}
-    for who, info in sorted(biallelic.items()):
-        for pmid in info.get("pmids") or ():
-            if pmid in by_pmid:
-                parent[find(who)] = find(by_pmid[pmid])
+    by_key: dict[str, str] = {}
+    for who, info in sorted(entries.items()):
+        for key in keys_of(info) or ():
+            if key in by_key:
+                parent[find(who)] = find(by_key[key])
             else:
-                by_pmid[pmid] = who
-    groups: dict[str, int] = {}
-    for who, info in biallelic.items():
-        root = find(who)
-        groups[root] = max(groups.get(root, 0), int(info.get("trans") or 0))
-    return len(groups), sum(groups.values())
+                by_key[key] = who
+    groups: dict[str, list[str]] = {}
+    for who in sorted(entries):
+        groups.setdefault(find(who), []).append(who)
+    return groups
+
+
+def independent_groups(biallelic: dict) -> tuple[int, int]:
+    """(groups, groups with an explicit in-trans report): submitters whose biallelic
+    sentences quote a common PMID describe the same published patients and count once;
+    submitters without a PMID count on their own."""
+    groups = _union_groups(biallelic, lambda info: info.get("pmids"))
+    trans = sum(max(int(biallelic[w].get("trans") or 0) for w in members) for members in groups.values())
+    return len(groups), trans
+
+
+# ── PM6: de novo occurrences (schema 6) ────────────────────────────────────
+_DE_NOVO = re.compile(r"\bde[\s-]*novo\b", re.I)
+_DN_SKIP = re.compile(
+    r"\bnot\s+(?:\w+\s+){0,3}de[\s-]*novo|\bnon[\s-]*de[\s-]*novo|\bno\s+(?:\w+\s+)?de[\s-]*novo|"
+    r"\bwhether\b|\bunknown\b|\bundetermined\b|\bunclear\b|could\s+not|\bunable\b|"
+    r"not\s+(?:been\s+)?(?:determined|known|established|tested|available|performed|assessed|confirmed\s+to\s+be)\b|"
+    r"\bif\s+(?:the|this|it)\b.{0,40}de[\s-]*novo|"
+    r"de[\s-]*novo\s+(?:\w+\s+){0,2}(?:variants|mutations|alterations|changes|events|cases)\b|"
+    r"\b(?:most|majority|typically|usually|often|frequently|commonly|generally)\b[^.;]{0,60}de[\s-]*novo|"
+    r"\b(?:can|may|could)\s+(?:\w+\s+){0,2}(?:occur|arise|be)\b[^.;]{0,30}de[\s-]*novo|"
+    r"different\s+(?:amino|variant|substitution|nucleotide|missense|change|alteration)|"
+    r"another\s+(?:variant|missense|alteration|substitution|change|mutation)|"
+    r"same\s+(?:codon|residue|position|amino)", re.I)
+_DN_PERSON = re.compile(r"\b(patients?|individuals?|probands?|affected|child(?:ren)?|cases?|famil(?:y|ies)|"
+                        r"boys?|girls?|infants?|fetus(?:es)?|subjects?|sibs?|occurr\w*|arose|arisen|"
+                        r"observed|identified|detected|reported|found|confirmed|shown|assumed|presumed)\b", re.I)
+_PUBMED_ID = re.compile(r"\bPub\s*Med\s*(?:ID)?\s*[:#]?\s*(\d{5,9})", re.I)
+_AUTHOR_YEAR = re.compile(r"\b([A-Z][a-z][A-Za-z'\-]+)(?:\s+[A-Z]{1,3}\b\.?)?,?(?:\s+et\.?\s*al\.?)?"
+                          r"[,._\s]+((?:19|20)\d{2})\b")
+_NOT_AUTHOR = {"genet", "gene", "genes", "genetics", "med", "medicine", "hum", "pediatr", "clin", "nat", "biol",
+               "res", "mol", "am", "eur", "the", "this", "and", "with", "clinvar", "gnomad", "exac", "hgmd",
+               "january", "february", "march", "april", "may", "june", "july", "august", "september",
+               "october", "november", "december", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep",
+               "sept", "oct", "nov", "dec", "since", "until", "from", "before", "after", "version", "release"}
+
+
+_NO_STOP_WORDS = {"al", "e.g", "i.e", "vs", "fig", "no", "ref", "refs", "approx", "ca"}
+
+
+def _is_stop(text: str, i: int) -> bool:
+    """``text[i]`` ends a sentence; not the full stop of "et al.", "e.g." or an initial ("M.").
+    A semicolon always ends one (lists such as "…variation.;Assumed de novo…")."""
+    if text[i] == ";":
+        return True
+    if text[i] not in ".!?" or (i + 1 < len(text) and not text[i + 1].isspace()):
+        return False
+    if text[i] == ".":
+        word = text[:i].rsplit(None, 1)[-1] if text[:i].strip() else ""
+        word = word.lstrip("(")
+        if word.lower() in _NO_STOP_WORDS or (len(word) == 1 and word.isupper()):
+            return False
+    return True
+
+
+def _dn_window(text: str, start: int, end: int) -> tuple[int, int]:
+    """Sentence around ``text[start:end]``; full stops inside parentheses (citations) do not end it."""
+    left, depth = 0, 0
+    for i in range(start - 1, -1, -1):
+        c = text[i]
+        if c == ")":
+            depth += 1
+        elif c == "(":
+            depth = max(0, depth - 1)
+        elif depth == 0 and _is_stop(text, i):
+            left = i + 1
+            break
+    right, depth = len(text), 0
+    for i in range(end, len(text)):
+        c = text[i]
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0 and _is_stop(text, i):
+            right = i + 1
+            break
+    return left, right
+
+
+def citation_keys(text: str) -> list[str]:
+    """PMIDs ("PMID: 1", "PubMed ID: 1") and author-year keys ("roti2006") quoted in ``text``."""
+    out: list[str] = []
+    for p in pmids_in(text) + _PUBMED_ID.findall(text or ""):
+        if p not in out:
+            out.append(p)
+    for name, year in _AUTHOR_YEAR.findall(text or ""):
+        key = f"{name.lower()}{year}"
+        if name.lower() not in _NOT_AUTHOR and key not in out:
+            out.append(key)
+    return out
+
+
+def denovo_sentences(text: str) -> list[tuple[str, list[str]]]:
+    """[(snippet, citation keys)] for sentences reporting this variant de novo in a patient.
+
+    The keys come from the part after the de novo phrase (the citation usually
+    follows it); when that part quotes none, from the whole sentence."""
+    found, seen = [], set()
+    text = text or ""
+    for match in _DE_NOVO.finditer(text):
+        left, right = _dn_window(text, match.start(), match.end())
+        if (left, right) in seen:
+            continue
+        seen.add((left, right))
+        sentence = text[left:right]
+        if _DN_SKIP.search(sentence) or not _DN_PERSON.search(sentence):
+            continue
+        keys = citation_keys(text[match.end():right]) or citation_keys(sentence)
+        found.append((_snippet(sentence, match.start() - left, match.end() - left), keys))
+    return found
+
+
+def _structured_denovo(assertion, methods: set) -> int:
+    """Individuals reported with a de novo sample origin (counted method, not unaffected); 0 when none."""
+    best = 0
+    for observed in _descendants(assertion, "ObservedIn"):
+        samples = _children(observed, "Sample")
+        sample = samples[0] if samples else None
+        if sample is None or "de novo" not in " ".join(_text(sample, "Origin").lower().replace("-", " ").split()):
+            continue
+        if _text(sample, "AffectedStatus").lower() in ("no", "not applicable"):
+            continue
+        found = {(_text(m, "MethodType") or "").lower() for m in _descendants(observed, "Method")}
+        if found and not found & methods:
+            continue
+        number = _text(sample, "NumberOfIndividuals")
+        best = max(best, int(number) if number.isdigit() and int(number) > 0 else 1)
+    return best
+
+
+def _assertion_denovo(assertion, methods: set) -> dict | None:
+    """{"origin", "text", "snippet", "keys"} when the submission reports this variant de novo."""
+    origin = _structured_denovo(assertion, methods)
+    snippet, keys = "", []
+    for text in _texts(assertion):
+        for found, cited in denovo_sentences(text):
+            snippet = snippet or found
+            keys += [k for k in cited if k not in keys]
+    if not (origin or snippet):
+        return None
+    return {"origin": origin, "text": int(bool(snippet)),
+            "snippet": snippet or f"ClinVar 樣本來源為 de novo（{origin} 位）", "keys": keys[:20]}
+
+
+def _merge_denovo(old: dict | None, new: dict) -> dict:
+    if old is None:
+        return dict(new)
+    out = dict(old)
+    out["origin"] = max(old["origin"], new["origin"])
+    if new["text"] and not old["text"]:
+        out["text"], out["snippet"], out["scv"] = 1, new["snippet"], new.get("scv", old.get("scv"))
+    out["keys"] = old["keys"] + [k for k in new["keys"] if k not in old["keys"]]
+    return out
+
+
+def denovo_groups(denovo: dict) -> int:
+    """Independent de novo groups: submitters quoting a common citation count once."""
+    return len(_union_groups(denovo, lambda info: info.get("keys")))
 
 
 def _assertion_cases(assertion, methods: set) -> int | None:
@@ -456,13 +624,14 @@ def _merge_ps4(old: dict | None, new: dict) -> dict:
 
 def iter_records(stream, methods=DEFAULT_METHODS):
     """Yield (variation_id, {submitter: affected individuals}, {submitter: biallelic evidence},
-    {submitter: functional-study evidence}, {submitter: PS4 evidence})."""
+    {submitter: functional-study evidence}, {submitter: PS4 evidence}, {submitter: de novo evidence})."""
     methods = {m.lower() for m in methods}
     variation = ""
     found: dict[str, int] = {}
     biallelic: dict[str, dict] = {}
     functional: dict[str, dict] = {}
     ps4: dict[str, dict] = {}
+    denovo: dict[str, dict] = {}
     root = None
     for event, elem in ET.iterparse(stream, events=("start", "end")):
         name = _local(elem.tag)
@@ -471,7 +640,7 @@ def iter_records(stream, methods=DEFAULT_METHODS):
                 root = elem
             if name == "VariationArchive":
                 variation = elem.get("VariationID") or ""
-                found, biallelic, functional, ps4 = {}, {}, {}, {}
+                found, biallelic, functional, ps4, denovo = {}, {}, {}, {}, {}
             continue
         if name == "ClinicalAssertion":
             if _usable(elem):
@@ -498,10 +667,13 @@ def iter_records(stream, methods=DEFAULT_METHODS):
                 if ps3 and who not in functional:
                     ps3["scv"] = scv
                     functional[who] = ps3
+                pm6 = _assertion_denovo(elem, methods)
+                if pm6:
+                    denovo[who] = _merge_denovo(denovo.get(who), dict(pm6, scv=scv))
             elem.clear()
         elif name == "VariationArchive":
-            if variation and (found or biallelic or functional or ps4):
-                yield variation, found, biallelic, functional, ps4
+            if variation and (found or biallelic or functional or ps4 or denovo):
+                yield variation, found, biallelic, functional, ps4, denovo
             elem.clear()
             if root is not None:
                 root.clear()
@@ -548,6 +720,7 @@ def explain_record(stream, variation_id, methods=DEFAULT_METHODS) -> dict | None
                 "status": status, "classification": _classification(elem),
                 "usable": _usable(elem), "counted_individuals": _assertion_cases(elem, methods),
                 "ps4": _assertion_ps4(elem, methods) if _usable(elem) else None,
+                "denovo": _assertion_denovo(elem, methods) if _usable(elem) else None,
                 "pmids": citations(elem), "observed_in": samples,
             })
         if name == "VariationArchive":
@@ -623,13 +796,15 @@ def build(xml_path: Path, out: Path, *, release: str = "", methods=DEFAULT_METHO
                                 pm3_comphet INTEGER NOT NULL DEFAULT 0, pm3_detail TEXT NOT NULL DEFAULT '[]',
                                 pm3_trans INTEGER NOT NULL DEFAULT 0, ps3_submitters INTEGER NOT NULL DEFAULT 0,
                                 ps3_detail TEXT NOT NULL DEFAULT '[]', pm3_independent INTEGER NOT NULL DEFAULT 0,
-                                ps4_detail TEXT NOT NULL DEFAULT '[]')
+                                ps4_detail TEXT NOT NULL DEFAULT '[]',
+                                pm6_submitters INTEGER NOT NULL DEFAULT 0, pm6_independent INTEGER NOT NULL DEFAULT 0,
+                                pm6_detail TEXT NOT NULL DEFAULT '[]')
                                 WITHOUT ROWID;
         """)
         batch = []
-        pm3_variants = ps3_variants = ps4_variants = 0
-        sql = "INSERT OR REPLACE INTO cases VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
-        for variation, found, biallelic, functional, ps4 in iter_records(stream, methods):
+        pm3_variants = ps3_variants = ps4_variants = pm6_variants = 0
+        sql = "INSERT OR REPLACE INTO cases VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        for variation, found, biallelic, functional, ps4, denovo in iter_records(stream, methods):
             ordered = sorted(biallelic.items(), key=lambda kv: (-kv[1]["trans"], kv[0]))
             detail = [{"scv": b["scv"], "snippet": b["snippet"], "trans": bool(b["trans"]),
                        "pmids": b["pmids"][:5]} for _, b in ordered][:3]
@@ -643,8 +818,14 @@ def build(xml_path: Path, out: Path, *, release: str = "", methods=DEFAULT_METHO
                           len(functional), json.dumps(ps3_detail, ensure_ascii=False), groups,
                           json.dumps([{"kind": e["kind"], "n": e["n"], "scv": e["scv"], "pmids": e["pmids"][:10]}
                                       for _, e in sorted(ps4.items(), key=lambda kv: (
-                                          PS4_KIND_ORDER[kv[1]["kind"]], kv[0]))], ensure_ascii=False)))
+                                          PS4_KIND_ORDER[kv[1]["kind"]], kv[0]))], ensure_ascii=False),
+                          len(denovo), denovo_groups(denovo) if denovo else 0,
+                          json.dumps([{"scv": d.get("scv", ""), "snippet": d["snippet"], "origin": d["origin"],
+                                       "text": bool(d["text"]), "keys": d["keys"][:5]}
+                                      for _, d in sorted(denovo.items(), key=lambda kv: (-kv[1]["text"], kv[0]))][:5],
+                                     ensure_ascii=False)))
             variants += 1
+            pm6_variants += bool(denovo)
             ps4_variants += bool(ps4)
             pm3_variants += bool(biallelic)
             ps3_variants += bool(functional)
@@ -653,9 +834,10 @@ def build(xml_path: Path, out: Path, *, release: str = "", methods=DEFAULT_METHO
                 batch.clear()
                 progress(f"  ClinVar 個案資料：{variants:,} 個變異")
         conn.executemany(sql, batch)
-        meta = {"schema_version": "5", "release": release, "source": str(xml_path),
+        meta = {"schema_version": "6", "release": release, "source": str(xml_path),
                 "methods": ",".join(methods), "variants": str(variants), "pm3_variants": str(pm3_variants),
                 "ps3_variants": str(ps3_variants), "ps4_variants": str(ps4_variants),
+                "pm6_variants": str(pm6_variants),
                 "built_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
         conn.executemany("INSERT INTO meta VALUES (?,?)", sorted(meta.items()))
         conn.commit()
@@ -673,5 +855,5 @@ def build(xml_path: Path, out: Path, *, release: str = "", methods=DEFAULT_METHO
         raise RuntimeError(f"解壓縮 {xml_path} 失敗（exit {proc.returncode}）")
     os.replace(tmp, out)
     return {"variants": variants, "pm3_variants": pm3_variants, "ps3_variants": ps3_variants,
-            "ps4_variants": ps4_variants,
+            "ps4_variants": ps4_variants, "pm6_variants": pm6_variants,
             "seconds": round(time.time() - started, 1), "path": str(out)}

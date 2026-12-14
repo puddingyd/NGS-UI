@@ -263,7 +263,7 @@ XML_PM3 = """<ClinVarVariationRelease>
 def test_parser_collects_biallelic_text_and_counts(tmp_path):
     records = list(CC.iter_records(io.BytesIO(XML_PM3.encode())))
     assert len(records) == 1
-    vid, ps4_found, biallelic, functional, _ps4 = records[0]
+    vid, ps4_found, biallelic, functional, _ps4, _dn = records[0]
     assert vid == "225368" and ps4_found == {"77": 1}                 # literature-only is not a PS4 case
     assert set(biallelic) == {"500031", "77"}                          # SCV3 only negations / population text
     assert biallelic["500031"]["hom"] and biallelic["500031"]["comphet"]
@@ -403,7 +403,7 @@ XML_V15 = """<?xml version="1.0"?>
 
 
 def test_v115_case_table_keeps_unknown_and_cited_submissions(tmp_path):
-    records = {vid: ps4 for vid, _f, _b, _fn, ps4 in CC.iter_records(io.BytesIO(XML_V15.encode()))}
+    records = {vid: ps4 for vid, _f, _b, _fn, ps4, _dn in CC.iter_records(io.BytesIO(XML_V15.encode()))}
     genedx = records["3363407"]["26957"]
     assert genedx["kind"] == "unknown" and genedx["pmids"] == ["31715605", "22965468"]   # method citation skipped
     assert records["11"] == {"3": {"kind": "cited", "n": 0, "pmids": ["12345678"], "scv": "SCV11"}}  # book, VUS out
@@ -465,7 +465,7 @@ def test_v115_explain_record_marks_unknown_submission():
 def test_v119_ps4_for_xlinked_recessive_can_be_switched_off():
     from app.services.acmg_engine.validation import RULE_VARIANTS, merge_rulebook
     rb = load_rulebook()
-    assert rb["version"] == "ngsui-acmg-v1.19" and {"XL", "XLR"} <= set(rb["ps4"]["moi"])
+    assert rb["version"] >= "ngsui-acmg-v1.20" and {"XL", "XLR"} <= set(rb["ps4"]["moi"])
     off = merge_rulebook(rb, RULE_VARIANTS["ps4_xlr_off"])
     data = refs(probands={"chr1-1000-C-T": 1})
     r = evaluate_variant(missense_row(), Context(moi={"XLR"}, refs=data), off)

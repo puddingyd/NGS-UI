@@ -12,11 +12,11 @@ Building does not change scoring.  The scorer switches only after
 within a minute and each case's pheno_score.tsv is recomputed the
 next time it is opened.  ``--deactivate`` goes back to phenotype_to_genes.txt.
 
-    .venv/bin/python scripts/hpo/build_hpo_gene_table.py                 # build only
-    .venv/bin/python scripts/hpo/build_hpo_gene_table.py --activate      # build + activate
-    .venv/bin/python scripts/hpo/build_hpo_gene_table.py --activate-only hpo_kb/2026-09-01_2026-09-01
-    .venv/bin/python scripts/hpo/build_hpo_gene_table.py --deactivate
-    .venv/bin/python scripts/hpo/build_hpo_gene_table.py --status
+    "$NGS_UI_VENV_PYTHON" scripts/hpo/build_hpo_gene_table.py                 # build only
+    "$NGS_UI_VENV_PYTHON" scripts/hpo/build_hpo_gene_table.py --activate      # build + activate
+    "$NGS_UI_VENV_PYTHON" scripts/hpo/build_hpo_gene_table.py --activate-only hpo_kb/2026-09-01_2026-09-01
+    "$NGS_UI_VENV_PYTHON" scripts/hpo/build_hpo_gene_table.py --deactivate
+    "$NGS_UI_VENV_PYTHON" scripts/hpo/build_hpo_gene_table.py --status
 
 Updating HPO: ``--release v2026-09-01`` (or ``latest``) downloads hp.obo,
 phenotype.hpoa and genes_to_disease.txt of one HPO release into
@@ -24,8 +24,8 @@ phenotype.hpoa and genes_to_disease.txt of one HPO release into
 ``--activate`` it also installs that hp.obo as ``phenotype_data/hp.obo`` (the
 HPO search reads it; the old file is kept as ``hp.obo.bak-{time}``).
 
-    .venv/bin/python scripts/hpo/build_hpo_gene_table.py --release latest
-    .venv/bin/python scripts/hpo/build_hpo_gene_table.py --release 2026-09-01 --activate
+    "$NGS_UI_VENV_PYTHON" scripts/hpo/build_hpo_gene_table.py --release latest
+    "$NGS_UI_VENV_PYTHON" scripts/hpo/build_hpo_gene_table.py --release 2026-09-01 --activate
 """
 from __future__ import annotations
 

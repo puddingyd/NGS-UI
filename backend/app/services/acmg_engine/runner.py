@@ -253,6 +253,9 @@ class CaseRecurrence(References):
     def clinvar_functional(self, variation_id):
         return self._refs.clinvar_functional(variation_id)
 
+    def clinvar_denovo(self, variation_id):
+        return self._refs.clinvar_denovo(variation_id)
+
     def gene_plp_af(self, gene):
         return self._refs.gene_plp_af(gene)
 

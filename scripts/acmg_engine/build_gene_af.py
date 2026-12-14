@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build ``gene_af.sqlite``: gnomAD AF of every ClinVar ≥1★ P/LP variant (gene-specific BS1 / PM2).
 
-    .venv/bin/python scripts/acmg_engine/build_gene_af.py
-    .venv/bin/python scripts/acmg_engine/build_gene_af.py --gene G6PD --gene GJB2 --out /tmp/gene_af_test
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/build_gene_af.py
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/build_gene_af.py --gene G6PD --gene GJB2 --out /tmp/gene_af_test
 
 Inputs (defaults in brackets):
   --clinvar   ClinVar variant_summary   [<refs>/raw/variant_summary.txt.gz]

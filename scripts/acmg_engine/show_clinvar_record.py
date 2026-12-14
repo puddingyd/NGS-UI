@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Show why a ClinVar record's submissions do or do not count for PS4 (read-only).
+"""Show why a ClinVar record's submissions do or do not count for PS4 / PM6 (read-only).
 
 Streams the ClinVar VCV XML used by build_clinvar_cases.py until the given
 Variation ID and prints, per submission (SCV): record status, the
 submitter's classification, each ObservedIn sample (affected status,
 origin, number of individuals, method type) and whether the submission
-counted as affected cases.  The record is cut out with awk first (only
+counted as affected cases, and the de novo report PM6 would use (sample
+origin or the quoted sentence with its citations).  The record is cut out with awk first (only
 decompression speed, usually a few minutes); without awk it falls back to
 parsing the whole file in Python, which can take 30–60 minutes.
 
-    .venv/bin/python scripts/acmg_engine/show_clinvar_record.py 3363407
-    .venv/bin/python scripts/acmg_engine/show_clinvar_record.py 3363407 --xml /path/ClinVarVCVRelease_00-latest.xml.gz
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/show_clinvar_record.py 3363407
+    "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/show_clinvar_record.py 3363407 --xml /path/ClinVarVCVRelease_00-latest.xml.gz
 """
 from __future__ import annotations
 
@@ -50,6 +51,14 @@ def describe(record: dict | None, variation_id: str, methods) -> str:
             lines.append("    原因：提交不是 current 或分類為 B/LB")
         if sub.get("pmids"):
             lines.append(f"    引用文獻：PMID {', '.join(sub['pmids'])}")
+        denovo = sub.get("denovo")
+        if denovo:
+            src = "、".join(x for x, on in ((f"樣本來源 de novo {denovo['origin']} 位", denovo["origin"]),
+                                           ("文字", denovo["text"])) if on)
+            keys = f"；文獻 {', '.join(denovo['keys'])}（相同文獻的提交者合併為一組）" if denovo["keys"] else ""
+            lines.append(f"    de novo（PM6）：{src}{keys}")
+            if denovo["text"]:
+                lines.append(f"      「{denovo['snippet']}」")
         if not sub["observed_in"]:
             lines.append("    沒有 ObservedIn 樣本資料")
         for s in sub["observed_in"]:

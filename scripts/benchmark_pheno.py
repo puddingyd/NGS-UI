@@ -4,7 +4,7 @@
 Full report (time-split on a frozen old knowledge base, LOPO and full on the
 current one, comparators, statistics, rank-point calibration)::
 
-    .venv/bin/python scripts/benchmark_pheno.py run \\
+    "$NGS_UI_VENV_PYTHON" scripts/benchmark_pheno.py run \\
         --cases phenopacket-store/0.1.27 \\
         --old-snapshot hpo_kb_2023/2023-10-09_2023-10-09 --old-gene-map genes_to_disease_v2023-10-09.txt \\
         --current-snapshot hpo_kb/2026-09-01_2026-09-02 --current-gene-map genes_to_disease.txt \\
@@ -16,7 +16,7 @@ refuses to overwrite an existing file.
 
 Legacy quick mode (one snapshot, one list)::
 
-    .venv/bin/python scripts/benchmark_pheno.py --snapshot S --cases DIR [--case-list ids] [--gene-map g2d]
+    "$NGS_UI_VENV_PYTHON" scripts/benchmark_pheno.py --snapshot S --cases DIR [--case-list ids] [--gene-map g2d]
 """
 from __future__ import annotations
 

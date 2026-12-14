@@ -32,8 +32,8 @@ from pathlib import Path
 
 from . import parse as P
 from . import runner
-from .engine import (Context, _clinvar, _primary_row, _ps4, clinvar_adjust, evaluate_variant, frequency_limits,
-                     load_rulebook)
+from .engine import (Context, _clinvar, _primary_row, frequency_pair, _ps4, _variation_id, clinvar_adjust, evaluate_variant,
+                     frequency_limits, load_rulebook)
 
 ENGINE_CODES = ("PVS1", "PS1", "PM1", "PM2", "PM4", "PM5", "PP2", "PP3", "BA1", "BS1", "BP3", "BP4", "BP7")
 CLASSES = ("P", "LP", "VUS", "LB", "B")
@@ -45,6 +45,9 @@ MASKED_CLINVAR = {"category": None, "stars": 0, "conflict": False, "source": "ma
 
 # Candidate rule changes compared on the ClinVar labels only (section 7 of the
 # report); the in-house comparison waits until the old cases are registered.
+V2_BY_POP = {"GNOMAD_E_AF_DBNSFP": ["GNOMAD_E_AF", "GNOMAD_G_AF", "GNOMAD41_JOINT_AF"],
+             "GNOMAD_E_EAS_AF_DBNSFP": ["GNOMAD_E_EAS_AF", "GNOMAD41_JOINT_EAS_AF"]}
+
 RULE_VARIANTS = {
     "pm1_1star": {"pm1_clinvar": {"min_stars": 1}},
     "pp2_b20": {"pp2": {"max_benign_fraction": 0.2}},
@@ -116,7 +119,49 @@ RULE_VARIANTS.update({
     # v1.19 added X-linked recessive genes to PS4; this switches them back off
     "ps4_xlr_off": {"ps4": {"moi": ["AD", "XLD"]}},
 })
-VARIANT_CRITERIA = ("PM1", "PP2", "BS1", "PM2", "PS4")
+
+
+def _recessive_band(flat=None, gene_ratio=None, cap=0.001, **gene) -> dict:
+    cfg = {"enabled": True, "cap": cap}
+    if flat:
+        cfg["max"] = flat
+    if gene_ratio:
+        cfg["gene"] = dict({"enabled": True, "min_stars": 1, "rank": 2, "min_variants": 5,
+                            "ratio": gene_ratio}, **gene)
+    return {"frequency": {"recessive_supporting": cfg}}
+
+
+# Recessive-only genes: PM2_Supporting above the 0.02 % recessive limit (v10.129,
+# origin NPHP3 c.2369T>C at 0.028 %), and gnomAD 2.1.1 exomes used only when
+# gnomAD 4.1 has no value.  Off in the rulebook until these are compared.
+RULE_VARIANTS.update({
+    "pm2_rec_5e-4": _recessive_band(flat=5e-4),
+    "pm2_rec_1e-3": _recessive_band(flat=1e-3),
+    "pm2_rec_gene_x1": _recessive_band(gene_ratio=1.0),
+    "pm2_rec_gene_x0.5": _recessive_band(gene_ratio=0.5),
+    "pm2_rec_gene_x1+5e-4": _recessive_band(flat=5e-4, gene_ratio=1.0),
+    "af_v2_fallback": {"frequency": {"fallback_sources": ["GNOMAD_E_AF_DBNSFP", "GNOMAD_E_EAS_AF_DBNSFP"]}},
+    # the same for PM2 only: BA1 / BS1 still take every source (v10.130)
+    "af_v2_fallback_pm2": {"frequency": {"fallback_sources": ["GNOMAD_E_AF_DBNSFP", "GNOMAD_E_EAS_AF_DBNSFP"],
+                                         "fallback_scope": "pm2"}},
+    # population by population: 2.1.1 overall only without a 4.1 overall AF, 2.1.1 East
+    # Asian only without a 4.1 East Asian AF (genome East Asian is not a large source)
+    "af_v2_by_pop": {"frequency": {"fallback_sources": V2_BY_POP}},
+    "af_v2_by_pop_pm2": {"frequency": {"fallback_sources": V2_BY_POP, "fallback_scope": "pm2"}},
+    # v1.20 turned af_v2_fallback on; this switches back to every source counting alike
+    "af_v2_all": {"frequency": {"fallback_sources": None}},
+})
+# PM6 (assumed de novo) from ClinVar submissions (v10.138, origin PTPN11 c.179G>C), on
+# from v1.21.  On the ClinVar labels it is circular (the de novo reports come from the
+# P/LP submitters themselves); read the in-house impact.
+RULE_VARIANTS.update({
+    # PM6 from ClinVar de novo submissions (v10.138); guards v10.139
+    "pm6_on": {"pm6": {"enabled": True}},          # same as the v1.21 rulebook
+    "pm6_off": {"pm6": {"enabled": False}},
+    "pm6_on_loose": {"pm6": {"enabled": True, "requires_pm2": False, "block_recurrent": False}},
+    "pm6_on_ps4x": {"pm6": {"enabled": True, "exclusive_with_ps4": True}},
+})
+VARIANT_CRITERIA = ("PM1", "PP2", "BS1", "PM2", "PS4", "PM6")
 
 
 def merge_rulebook(base: dict, override: dict) -> dict:
@@ -458,7 +503,8 @@ def run(*, out_dir: Path, sample_ids=None, refs=None, recurrence=None, recurrenc
     variant_rbs = {name: merge_rulebook(rb, override) for name, override in (rule_variants or {}).items()}
     # frequency-threshold variants are also replayed on every case variant (cohort impact)
     impact_rbs = {name: book for name, book in variant_rbs.items()
-                  if book["frequency"] != rb["frequency"] or book.get("ps4") != rb.get("ps4")}
+                  if book["frequency"] != rb["frequency"] or book.get("ps4") != rb.get("ps4")
+                  or book.get("pm6") != rb.get("pm6")}
     impact = {name: _Impact() for name in impact_rbs}
     genes_seen: set[str] = set()
     t0 = load_t0_labels(t0_clinvar) if t0_clinvar else None
@@ -736,7 +782,7 @@ class _Impact:
         self.changed += 1
         before, after = class_code(old["engine_classification"]), class_code(new["engine_classification"])
         self.transitions[f"{before}→{after}"] += 1
-        for code in ("BS1", "PM2", "PS4"):
+        for code in ("BS1", "PM2", "PS4", "PM6"):
             had = (old["criteria"].get(code) or {}).get("strength") if code in old["criteria"] else None
             has = (new["criteria"].get(code) or {}).get("strength") if code in new["criteria"] else None
             if had == has:
@@ -765,8 +811,13 @@ class _Impact:
                 for k, v in sorted(self.variants.items(), key=lambda kv: (-kv[1]["cases"], kv[0]))]
 
 
-def _frequency_decision(limits: dict, max_af) -> tuple:
-    return (max_af is not None and max_af > limits["bs1"], (not max_af) or max_af <= limits["pm2"])
+def _frequency_decision(limits: dict, max_af, pm2_af=...) -> tuple:
+    """(BS1, PM2, PM2 Supporting band); ``pm2_af`` is the AF PM2 uses when it differs."""
+    if pm2_af is ...:
+        pm2_af = max_af
+    band = limits.get("pm2_supporting")
+    return (max_af is not None and max_af > limits["bs1"], (not pm2_af) or pm2_af <= limits["pm2"],
+            bool(band and pm2_af and limits["pm2"] < pm2_af <= band))
 
 
 def _ps4_strength(row, key, ctx, book):
@@ -774,13 +825,21 @@ def _ps4_strength(row, key, ctx, book):
     return evidence.strength if evidence is not None and evidence.status == "met" else None
 
 
+def _has_denovo(row, ctx) -> bool:
+    """ClinVar submitters report this variant de novo: only then can a PM6 rule change it
+    (its guards need the whole evaluation, so such variants are evaluated in full)."""
+    found = ctx.refs.clinvar_denovo(_variation_id(row))
+    return bool(found and found.get("submitters"))
+
+
 def _replay_frequency(impact, books, rb, rows, row, key, gene, result, ctx, *, causative) -> None:
-    """Re-evaluate a case variant under each frequency / PS4 rule variant whose
-    BS1 / PM2 decision (the thresholds alone decide that) or PS4 strength
-    (variants with PM2 met) differs from the current rules."""
+    """Re-evaluate a case variant under each frequency / PS4 / PM6 rule variant whose
+    BS1 / PM2 decision (the thresholds alone decide that), PS4 strength
+    (variants with PM2 met) or PM6 strength differs from the current rules."""
     max_af = (result.get("frequency") or {}).get("max_af")
-    pm2_met = "PM2" in (result.get("criteria") or {})
-    base = old = ps4_base = None
+    criteria = result.get("criteria") or {}
+    pm2_met = "PM2" in criteria
+    base = old = ps4_base = pm6_base = None
     for name, book in books.items():
         impact[name].checked += 1
         try:
@@ -788,11 +847,21 @@ def _replay_frequency(impact, books, rb, rows, row, key, gene, result, ctx, *, c
             if book["frequency"] != rb["frequency"]:
                 if base is None:
                     base = _frequency_decision(frequency_limits(ctx, rb, gene, key, row=row), max_af)
-                same = _frequency_decision(frequency_limits(ctx, book, gene, key, row=row), max_af) == base
+                book_af = pm2_af = max_af
+                if any(book["frequency"].get(k) != rb["frequency"].get(k)
+                       for k in ("fallback_sources", "fallback_scope", "large_sources")):
+                    f_all, f_pm2 = frequency_pair(row, book)        # the variant changes which AF counts
+                    book_af, pm2_af = f_all["max_af"], f_pm2["max_af"]
+                same = _frequency_decision(frequency_limits(ctx, book, gene, key, row=row),
+                                           book_af, pm2_af) == base
             if same and pm2_met and book.get("ps4") != rb.get("ps4"):
                 if ps4_base is None:
                     ps4_base = (_ps4_strength(row, key, ctx, rb),)
                 same = _ps4_strength(row, key, ctx, book) == ps4_base[0]
+            if same and book.get("pm6") != rb.get("pm6"):
+                if pm6_base is None:
+                    pm6_base = (_has_denovo(row, ctx),)
+                same = not pm6_base[0]
             if same:
                 continue
             old = old or evaluate_variant(rows, ctx, rb)
@@ -841,11 +910,11 @@ def render_cohort_impact(report: dict) -> list[str]:
     impact = report.get("cohort_impact") or {}
     if not impact:
         return []
-    lines = ["### 院內個案影響（頻率門檻與 PS4 相關規則）", "",
+    lines = ["### 院內個案影響（頻率門檻、PS4 與 PM6 相關規則）", "",
              "對每個個案的每個變異，用目前規則與調整後規則各算一次（ClinVar 沒有遮住），列出規則自算分類的改變。"
              "同一變異在多個個案各算一次；變異明細在 rule_variant_changes.tsv（沒有檢體編號），"
              "各基因門檻在 gene_thresholds.tsv。", "",
-             "| 規則 | 檢查變異數 | 改變 | 不同變異 | BS1／PM2／PS4 增減 | 分類改變（前→後） | 判讀者標為致病（狀態 1）者 |",
+             "| 規則 | 檢查變異數 | 改變 | 不同變異 | BS1／PM2／PS4／PM6 增減 | 分類改變（前→後） | 判讀者標為致病（狀態 1）者 |",
              "|---|---|---|---|---|---|---|"]
     for name, item in impact.items():
         crit = "、".join(f"{k} {v}" for k, v in sorted(item["criteria"].items())) or "—"
