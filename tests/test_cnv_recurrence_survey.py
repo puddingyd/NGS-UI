@@ -98,6 +98,10 @@ def test_captured_bp_weights_exon_size(tmp_path):
     assert survey.reciprocal((0, 2), [(1, 3)], closed=True) == pytest.approx(2 / 3)       # by exon count
     assert survey.captured_reciprocal(t, "chr1", a, [b]) == pytest.approx(1100 / 1200)    # by captured bp
     assert survey.captured_reciprocal(t, "chr1", (4100, 4900), [b]) is None              # no captured base
+    # "inside": share of the query's captured bp covered by the other event
+    assert survey.captured_inside(t, "chr1", (1000, 1100), [a]) == 1.0
+    assert survey.captured_inside(t, "chr1", a, [(1000, 1100)]) == pytest.approx(100 / 1200)
+    assert survey.bp_inside((1000, 1100), [(900, 1050), (1040, 1200)]) == 1.0
 
 
 def test_interval_list_is_one_based(tmp_path):
@@ -158,15 +162,21 @@ def test_survey_end_to_end(tmp_path, targets):
     summary = survey.write_outputs(out, res, since_text=SINCE, targets=targets)
     assert summary["included_cases"] == 8 and summary["patients"] == 7
     assert summary["threshold_usable"] is False
-    assert summary["primary_rule"] == "capbp_70_merged"
+    assert summary["primary_rule"] == "capin_70_merged"
     # at 50% A, B, C, D each carry it with 3 others (3/6 ≥ 2%); at 70% B (4/6 of captured bp) drops out
     assert summary["rules"]["capbp_50_merged"]["common"] == 4
     assert summary["rules"]["capbp_70_merged"]["common"] == 0
-    assert (out / "hotspots.tsv").read_text().splitlines()[1:] == []
+    # E's small deletion lies entirely inside A's, C's and D's deletion: "inside" makes it common
+    assert summary["rules"]["capin_70_merged"]["common"] == 1
+    hot = (out / "hotspots.tsv").read_text().splitlines()[1:]
+    assert len(hot) == 1 and hot[0].split("\t")[1:3] == ["3001", "4100"]
     gap_n, gap_rows = res["threshold_gap"]
     assert gap_n == 4 and len(gap_rows) == 1 and "UGT2B17" in gap_rows[0]["genes"]
+    in_n, in_rows = res["inside_only"]
+    assert in_n == 1 and in_rows[0]["event"] == "chr1:3001-4100" and in_rows[0]["loose"] == 3
     marked = (out / "marked.tsv").read_text().splitlines()
     assert len(marked) == 3              # D's status 1, plus E's reviewer P (and its own status none)
+    assert summary["marked"]["common_primary"] == 1
     report = (out / "report.md").read_text()
     assert "UGT2B17" in report and "26WE" not in report       # aggregates carry no sample IDs
     assert "26WE0001-nckuh" in (out / "inventory.tsv").read_text()
