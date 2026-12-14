@@ -188,3 +188,37 @@ def test_survey_end_to_end(tmp_path, targets):
     report = (out / "report.md").read_text()
     assert "UGT2B17" in report and "26WE" not in report       # aggregates carry no sample IDs
     assert "26WE0001-nckuh" in (out / "inventory.tsv").read_text()
+
+
+def test_reagent_group():
+    old = ["23W00106-nckuh", "23WE0050-nckuh", "24W00012", "24WE0189-nckuh", "25W00003", "25WE0196",
+           "26WE0001-nckuh", "26WE0146-nckuh", "26WE0146_2-nckuh"]
+    new = ["26WE0147-nckuh", "26WE0248-nckuh", "26W00001-nckuh", "26W00150", "27WE0001-nckuh", "27W00002"]
+    assert {survey.reagent_group(s) for s in old} == {"old"}
+    assert {survey.reagent_group(s) for s in new} == {"new"}
+    assert survey.reagent_group("26T00970-dragen") == "" and survey.reagent_group("25G00002") == ""
+
+
+def test_groups_are_counted_separately(tmp_path, targets):
+    root = tmp_path / "tertiary_output"
+    root.mkdir()
+    shared = ("chr1", 3001, 8100, "DEL", 1, {})
+    artifact = ("chr2", 2001, 2100, "DEL", 0, {"genes": "MDM2"})
+    for i, sid in enumerate(["26WE0140-nckuh", "26WE0141-nckuh", "24WE0189-nckuh"]):
+        make_case(root, sid, [shared], mrn=f"O{i}")
+    for i, sid in enumerate(["26WE0147-nckuh", "26WE0212-nckuh", "26W00001-nckuh", "26W00002-nckuh"]):
+        make_case(root, sid, [artifact], mrn=f"N{i}", batch="261111_WES-2")
+    make_case(root, "26WE0150T-nckuh", [artifact], mrn="T")
+    out = tmp_path / "out"
+    assert survey.main(["--root", str(root), "--targets", str(targets.source), "--out", str(out)]) == 0
+    old = json.loads((out / "old" / "summary.json").read_text())
+    new = json.loads((out / "new" / "summary.json").read_text())
+    assert old["group"] == "old" and old["patients"] == 3 and old["denominator"] == 2
+    assert new["group"] == "new" and new["patients"] == 4 and new["denominator"] == 3
+    # the new-reagent artifact is only compared within the new group: 3 others carry it
+    new_events = (out / "new" / "events.tsv").read_text().splitlines()[1:]
+    assert len(new_events) == 4 and all("MDM2" in line for line in new_events)
+    assert "MDM2" not in (out / "old" / "events.tsv").read_text()
+    overview = (out / "overview.md").read_text()
+    assert "舊試劑" in overview and "新試劑" in overview and "-nckuh" not in overview
+    assert "26WE0150T" not in (out / "new" / "inventory.tsv").read_text()

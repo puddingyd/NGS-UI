@@ -17,6 +17,13 @@ fix), a gCNV VCF written after that BAM, and a tertiary CNV table written after
 that gCNV VCF (so both the gCNV calls and the annotation come from the new
 BAM).  One sample per patient (latest BAM) represents the patient.
 
+Cases are split by capture reagent and each group gets its own frequency (a case
+is compared only with patients of its own group): old reagent = 23W／23WE／
+24W／24WE／25W／25WE and 26WE0001–26WE0146; new reagent = 26WE0147 onwards, all
+26W (not 26WE) samples and any later year.  The gCNV PON was built from old-
+reagent samples.  Each group is written to its own subfolder (``old``, ``new``)
+and ``overview.md`` lists both.
+
 Same event: same chromosome and direction (DEL/DUP); the other patient's
 overlapping segments are joined first; then the shared part must be at least
 X% of both sides, counted in bp inside capture targets (or in target count /
@@ -24,7 +31,8 @@ genomic bp, for comparison).  The recommended rule also counts an event as the
 same when all of its captured bp lie inside the other patient's event (as
 AnnotSV does for benign regions).
 
-Writes to ``--out`` (default ``NGS_UI_HOME/cnv_recurrence/survey_<time>/``):
+Writes to ``--out`` (default ``NGS_UI_HOME/cnv_recurrence/survey_<time>/``),
+``overview.md`` plus one subfolder per reagent group with:
 
 * ``report.md``, ``summary.json`` – aggregates only, no sample IDs (safe to paste back)
 * ``hotspots.tsv`` – common events (coordinates, genes, counts), no sample IDs
@@ -40,6 +48,7 @@ import csv
 import gzip
 import json
 import os
+import re
 import statistics
 import sys
 import time
@@ -55,6 +64,12 @@ from app.services import cnv_sv_merge, host_paths  # noqa: E402
 from app.services.acmg_engine import recurrence  # noqa: E402
 
 TAIPEI = timezone(timedelta(hours=8))
+# Capture reagent: 26WE0147 onwards and 26W… samples use the new reagent (user, 2026-12-14).
+REAGENT_NEW_YEAR = 26
+REAGENT_NEW_26WE_FROM = 147
+REAGENT_GROUPS = ("old", "new")
+REAGENT_LABEL = {"old": "舊試劑", "new": "新試劑"}
+_REAGENT_ID = re.compile(r"^(\d{2})(WE?)(\d+)")
 DEFAULT_SINCE = "2026-11-30T14:00"          # alt-aware BWA fix deployed (pipeline backups *.bak-202611301400)
 RO_LEVELS = (0.3, 0.5, 0.7, 0.8)
 # capin: capbp, or the event lies entirely inside the other patient's event (captured bp);
@@ -78,6 +93,19 @@ REFERENCE_DIRS = ("/datalake_Intermediate/pipeline/reference/hg38",
 
 
 # ── small helpers ────────────────────────────────────────────────────────
+def reagent_group(sample_id: str) -> str:
+    """``old``／``new`` capture reagent from the sample ID ("" for non-WES IDs)."""
+    match = _REAGENT_ID.match(recurrence.base_sample_id(sample_id))
+    if not match:
+        return ""
+    year, kind, number = int(match.group(1)), match.group(2), int(match.group(3))
+    if year != REAGENT_NEW_YEAR:
+        return "new" if year > REAGENT_NEW_YEAR else "old"
+    if kind == "W":
+        return "new"
+    return "new" if number >= REAGENT_NEW_26WE_FROM else "old"
+
+
 def _norm_chrom(value: str) -> str:
     text = str(value or "").strip()
     if not text:
@@ -244,6 +272,7 @@ class Case:
     source_id: str = ""
     status: str = "skip"
     reason: str = ""
+    reagent: str = ""
     patient: str = ""
     batch: str = ""
     bam_mtime: float | None = None
@@ -333,6 +362,7 @@ def inspect_case(root: Path, sample_id: str, roster, since: float) -> Case:
     if recurrence.is_test_sample(sample_id):
         case.reason = "測試檢體（T）"
         return case
+    case.reagent = reagent_group(sample_id)
     if not post.is_dir():
         case.reason = "不是個案目錄"
         return case
@@ -634,8 +664,7 @@ def af_bin(value: float | None) -> str:
 
 
 # ── main analysis ────────────────────────────────────────────────────────
-def analyse(root: Path, *, since: float, targets: Targets | None, roster, samples=None,
-            progress=None) -> dict:
+def scan_cases(root: Path, *, since: float, roster, samples=None, progress=None) -> list[Case]:
     ids = list(samples) if samples else sorted(
         p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith((".", "_")))
     cases = []
@@ -643,7 +672,18 @@ def analyse(root: Path, *, since: float, targets: Targets | None, roster, sample
         if progress and (i % 100 == 0 or i == len(ids)):
             progress(f"盤點 {i}/{len(ids)}")
         cases.append(inspect_case(root, sid, roster, since))
+    return cases
 
+
+def analyse(root: Path, *, since: float, targets: Targets | None, roster, samples=None,
+            progress=None, group: str | None = None) -> dict:
+    cases = scan_cases(root, since=since, roster=roster, samples=samples, progress=progress)
+    return analyse_cases(cases, targets, group=group)
+
+
+def analyse_cases(all_cases: list[Case], targets: Targets | None, *, group: str | None = None) -> dict:
+    """Frequencies within one reagent group (``None``: every case together)."""
+    cases = [c for c in all_cases if group is None or c.reagent == group]
     included = [c for c in cases if c.status == "ok"]
     by_patient: dict[str, list[Case]] = defaultdict(list)
     for case in included:
@@ -671,7 +711,7 @@ def analyse(root: Path, *, since: float, targets: Targets | None, roster, sample
         if merge == PRIMARY[2]:
             results["primary_evaluated"] = evaluated
     results.update(cases=cases, included=included, reps=reps, cohort=cohort,
-                   denominator=denominator, rule_order=rules)
+                   denominator=denominator, rule_order=rules, group=group)
     return results
 
 
@@ -895,6 +935,7 @@ def write_outputs(out: Path, res: dict, *, since_text: str, targets: Targets | N
 
     summary = {
         "generated_at": _iso(time.time()),
+        "group": res.get("group"),
         "since": since_text,
         "targets": {"source": targets.source if targets else None, "intervals": targets.count if targets else 0},
         "cases_scanned": len(cases),
@@ -927,12 +968,13 @@ def write_outputs(out: Path, res: dict, *, since_text: str, targets: Targets | N
 
     with open(out / "inventory.tsv", "w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t")
-        writer.writerow(["sample_id", "source_id", "status", "reason", "patient_is_mrn", "representative",
-                         "batch", "bam_mtime", "gcnv_mtime", "tertiary_mtime", "events", "cnv_tsv"])
+        writer.writerow(["sample_id", "source_id", "reagent", "status", "reason", "patient_is_mrn",
+                         "representative", "batch", "bam_mtime", "gcnv_mtime", "tertiary_mtime", "events", "cnv_tsv"])
         for c in cases:
             if not c.cnv_tsv and c.reason.startswith(("檢體編號", "測試", "不是個案")):
                 continue
-            writer.writerow([c.sample_id, c.source_id, c.status, c.reason, c.patient.startswith("mrn:"),
+            writer.writerow([c.sample_id, c.source_id, c.reagent, c.status, c.reason,
+                             c.patient.startswith("mrn:"),
                              c.sample_id in rep_ids, c.batch, _iso(c.bam_mtime), _iso(c.gcnv_mtime),
                              _iso(c.tertiary_mtime),
                              len(c.segments), c.cnv_tsv or ""])
@@ -967,13 +1009,17 @@ def write_outputs(out: Path, res: dict, *, since_text: str, targets: Targets | N
 
 
 def render_report(summary: dict, res: dict, spots: list[dict], marked: list[dict], batch_rows) -> str:
-    lines = ["# CNV 院內頻率盤點（NCKUH WES gCNV，唯讀）", "",
+    group = summary.get("group")
+    title = "# CNV 院內頻率盤點（NCKUH WES gCNV，唯讀）"
+    if group:
+        title = f"# CNV 院內頻率盤點：{REAGENT_LABEL.get(group, group)}（NCKUH WES gCNV，唯讀）"
+    lines = [title, "",
              f"產生時間 {summary['generated_at']}；納入二級 BAM 日期 ≥ {summary['since']}（台北時間），且 gCNV 與三級 CNV 註解都在 BAM 之後重跑。", "",
              "## 1. 個案", "",
              f"- 掃描資料夾 {summary['cases_scanned']}，有 gCNV CNV 檔的 WES 個案 {summary['wes_cnv_cases']}，"
              f"納入 {summary['included_cases']}（{summary['patients']} 位病人），母數（扣本人）{summary['denominator']}。",
              f"- 母數{'已' if summary['threshold_usable'] else '未'}達 {MIN_PATIENTS} 人"
-             + ("" if summary["threshold_usable"] else "，上線後會只顯示 k/N、不標院內常見") + "。",
+             + ("" if summary["threshold_usable"] else "，上線後這一群先不顯示院內頻率") + "。",
              f"- 沒有 BAM、改用 gCNV VCF 日期判斷：{summary['bam_missing_used_gcnv_date']} 例。",
              f"- 每位病人事件數：中位數 {summary['events_per_patient']['median']}、最多 "
              f"{summary['events_per_patient']['max']}、共 {summary['events_per_patient']['total']}。",
@@ -1054,6 +1100,36 @@ def render_report(summary: dict, res: dict, spots: list[dict], marked: list[dict
     return "\n".join(lines)
 
 
+def render_overview(cases: list[Case], summaries: dict, since_text: str) -> str:
+    """Both reagent groups side by side (aggregates only)."""
+    lines = ["# CNV 院內頻率盤點：舊試劑／新試劑", "",
+             f"納入二級 BAM 日期 ≥ {since_text}（台北時間），且 gCNV 與三級 CNV 註解都在 BAM 之後重跑。"
+             f"兩群各自計算頻率，母數各自要達 {MIN_PATIENTS} 人才顯示。", "",
+             "舊試劑：23W／23WE／24W／24WE／25W／25WE、26WE0001–26WE0146；"
+             "新試劑：26WE0147 以後、26W 開頭（不含 26WE）與之後年份。目前 gCNV PON 用舊試劑建立。", "",
+             "| | 有 CNV 檔 | 納入 | 病人 | 母數 | 達 " + str(MIN_PATIENTS) + " 人 | 院內常見事件 | 每人事件中位數 | 每人常見中位數 |",
+             "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+    for group, summary in summaries.items():
+        primary = summary["rules"][summary["primary_rule"]]
+        lines.append(
+            f"| {REAGENT_LABEL[group]} | {summary['wes_cnv_cases']} | {summary['included_cases']} | "
+            f"{summary['patients']} | {summary['denominator']} | {'是' if summary['threshold_usable'] else '否'} | "
+            f"{primary['common']}/{primary['events']}（{_pct(primary['common_fraction'])}） | "
+            f"{summary['events_per_patient']['median']} | {primary['per_case_common_median']} |")
+    waiting = Counter()
+    for c in cases:
+        if c.reagent and c.cnv_tsv and c.status != "ok":
+            waiting[(c.reagent, c.reason)] += 1
+    if waiting:
+        lines += ["", "有 CNV 檔但未納入（等重跑）：", "", "| 試劑 | 原因 | 個案數 |", "| --- | --- | --- |"]
+        for (group, reason), n in sorted(waiting.items(), key=lambda x: (x[0][0] != "old", -x[1])):
+            lines.append(f"| {REAGENT_LABEL[group]} | {reason} | {n} |")
+    other = Counter(c.reason for c in cases if not c.reagent)
+    if other:
+        lines += ["", "不在兩群內：" + "、".join(f"{k} {v}" for k, v in other.most_common())]
+    return "\n".join(lines) + "\n"
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--root", type=Path, default=None, help="tertiary output root (default: service setting)")
@@ -1080,16 +1156,22 @@ def main(argv=None) -> int:
     since = _parse_since(args.since)
 
     started = time.time()
-    res = analyse(root, since=since, targets=targets, roster=roster, samples=args.sample or None,
-                  progress=lambda text: print(f"\r{text}", end="", file=sys.stderr, flush=True))
+    cases = scan_cases(root, since=since, roster=roster, samples=args.sample or None,
+                       progress=lambda text: print(f"\r{text}", end="", file=sys.stderr, flush=True))
     print(file=sys.stderr)
-    summary = write_outputs(out, res, since_text=args.since, targets=targets)
-    primary = summary["rules"][summary["primary_rule"]]
-    print(f"納入 {summary['included_cases']} 例、{summary['patients']} 位病人（母數 {summary['denominator']}）；"
-          f"建議規則下院內常見事件 {primary['common']}/{primary['events']}（{_pct(primary['common_fraction'])}），"
-          f"每人中位數 {primary['per_case_common_median']}；判讀者標記被標常見 {summary['marked']['common_primary']} 個。")
-    print(f"報告：{out / 'report.md'}（可貼回對話）；含檢體編號的明細：inventory.tsv、events.tsv、marked.tsv。"
-          f" 耗時 {time.time() - started:.0f} 秒。")
+    summaries = {}
+    for group in REAGENT_GROUPS:
+        res = analyse_cases(cases, targets, group=group)
+        summary = write_outputs(out / group, res, since_text=args.since, targets=targets)
+        summaries[group] = summary
+        primary = summary["rules"][summary["primary_rule"]]
+        print(f"{REAGENT_LABEL[group]}：納入 {summary['included_cases']} 例、{summary['patients']} 位病人"
+              f"（母數 {summary['denominator']}）；建議規則下院內常見事件 {primary['common']}/{primary['events']}"
+              f"（{_pct(primary['common_fraction'])}），每人中位數 {primary['per_case_common_median']}；"
+              f"判讀者標記被標常見 {summary['marked']['common_primary']} 個。")
+    (out / "overview.md").write_text(render_overview(cases, summaries, args.since), encoding="utf-8")
+    print(f"報告：{out / 'overview.md'}、{out}/old/report.md、{out}/new/report.md（可貼回對話）；"
+          f"含檢體編號的明細在各資料夾的 inventory.tsv、events.tsv、marked.tsv。 耗時 {time.time() - started:.0f} 秒。")
     return 0
 
 
