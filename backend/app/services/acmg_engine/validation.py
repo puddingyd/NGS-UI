@@ -151,12 +151,13 @@ RULE_VARIANTS.update({
     # v1.20 turned af_v2_fallback on; this switches back to every source counting alike
     "af_v2_all": {"frequency": {"fallback_sources": None}},
 })
-# PM6 (assumed de novo) from ClinVar submissions, off in the rulebook until compared
-# (v10.138, origin PTPN11 c.179G>C).  On the ClinVar labels it is circular (the de
-# novo reports come from the P/LP submitters themselves); read the in-house impact.
+# PM6 (assumed de novo) from ClinVar submissions (v10.138, origin PTPN11 c.179G>C), on
+# from v1.21.  On the ClinVar labels it is circular (the de novo reports come from the
+# P/LP submitters themselves); read the in-house impact.
 RULE_VARIANTS.update({
     # PM6 from ClinVar de novo submissions (v10.138); guards v10.139
-    "pm6_on": {"pm6": {"enabled": True}},
+    "pm6_on": {"pm6": {"enabled": True}},          # same as the v1.21 rulebook
+    "pm6_off": {"pm6": {"enabled": False}},
     "pm6_on_loose": {"pm6": {"enabled": True, "requires_pm2": False, "block_recurrent": False}},
     "pm6_on_ps4x": {"pm6": {"enabled": True, "exclusive_with_ps4": True}},
 })

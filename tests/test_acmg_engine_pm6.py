@@ -103,10 +103,17 @@ def _dn(groups, submitters=None):
                       "detail": [{"scv": "SCV1", "snippet": "occurred de novo in a patient", "text": True}]}}
 
 
-def test_pm6_off_by_default():
-    assert load_rulebook()["pm6"]["enabled"] is False
-    r = evaluate_variant(missense_row(CLINVAR_VARIATION_ID="40493"), Context(moi={"AD"}, refs=refs(denovo=_dn(5))))
-    assert not by_code(r, "PM6")
+def test_pm6_on_in_rulebook():
+    """v1.21 (user decision): on, both guards on, PS4 and PM6 may both be given."""
+    rb = load_rulebook()
+    assert rb["version"] == "ngsui-acmg-v1.21"
+    assert rb["pm6"]["enabled"] is True and rb["pm6"]["requires_pm2"] and rb["pm6"]["block_recurrent"]
+    assert rb["pm6"]["exclusive_with_ps4"] is False
+    variant = missense_row(CLINVAR_VARIATION_ID="40493")
+    r = evaluate_variant(variant, Context(moi={"AD"}, refs=refs(denovo=_dn(5))))
+    assert met(r, "PM6")[0]["strength"] == "strong"
+    off = validation.merge_rulebook(rb, validation.RULE_VARIANTS["pm6_off"])
+    assert not by_code(evaluate_variant(variant, Context(moi={"AD"}, refs=refs(denovo=_dn(5))), off), "PM6")
 
 
 def test_pm6_points_and_strengths():
