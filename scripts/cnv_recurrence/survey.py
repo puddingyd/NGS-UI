@@ -13,7 +13,9 @@ seen in other patients under several "same event" rules, so the rule and the
 Cases counted: sample ID YYW／YYWE (not a ``…T`` test sample), test type WES,
 NCKUH pipeline, a ``06_cnv_sv/*.cnv.annotated.tsv`` (gCNV) present, and a
 secondary BAM written on/after ``--since`` (default: the 2026-11-30 alt-aware
-fix).  One sample per patient (latest BAM) represents the patient.
+fix), a gCNV VCF written after that BAM, and a tertiary CNV table written after
+that gCNV VCF (so both the gCNV calls and the annotation come from the new
+BAM).  One sample per patient (latest BAM) represents the patient.
 
 Same event: same chromosome and direction (DEL/DUP); the other patient's
 overlapping segments are joined first; then the shared part must be at least
@@ -246,6 +248,7 @@ class Case:
     batch: str = ""
     bam_mtime: float | None = None
     gcnv_mtime: float | None = None
+    tertiary_mtime: float | None = None
     cnv_tsv: Path | None = None
     segments: list[Segment] = field(default_factory=list)
     filters: Counter = field(default_factory=Counter)
@@ -385,6 +388,19 @@ def inspect_case(root: Path, sample_id: str, roster, since: float) -> Case:
         return case
     if case.analyzed < since:
         case.reason = "二級分析早於截止日（alt-aware 修正前）"
+        return case
+    # The gCNV calls and the tertiary annotation must both come from this BAM:
+    # a resumed batch can leave a new BAM next to an old gCNV VCF, and the
+    # tertiary CNV table may still be the one built from the old gCNV.
+    if case.gcnv_mtime is None:
+        case.reason = "找不到二級 gCNV VCF"
+        return case
+    if case.bam_mtime is not None and case.gcnv_mtime < case.bam_mtime:
+        case.reason = "gCNV 早於 BAM（gCNV 還沒用新的 BAM 重跑）"
+        return case
+    case.tertiary_mtime = _mtime(case.cnv_tsv)
+    if case.tertiary_mtime is None or case.tertiary_mtime < case.gcnv_mtime:
+        case.reason = "三級 CNV 註解早於二級 gCNV（三級還沒重跑）"
         return case
     try:
         case.segments, case.filters = read_cnv_tsv(case.cnv_tsv)
@@ -912,12 +928,13 @@ def write_outputs(out: Path, res: dict, *, since_text: str, targets: Targets | N
     with open(out / "inventory.tsv", "w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t")
         writer.writerow(["sample_id", "source_id", "status", "reason", "patient_is_mrn", "representative",
-                         "batch", "bam_mtime", "gcnv_mtime", "events", "cnv_tsv"])
+                         "batch", "bam_mtime", "gcnv_mtime", "tertiary_mtime", "events", "cnv_tsv"])
         for c in cases:
             if not c.cnv_tsv and c.reason.startswith(("檢體編號", "測試", "不是個案")):
                 continue
             writer.writerow([c.sample_id, c.source_id, c.status, c.reason, c.patient.startswith("mrn:"),
                              c.sample_id in rep_ids, c.batch, _iso(c.bam_mtime), _iso(c.gcnv_mtime),
+                             _iso(c.tertiary_mtime),
                              len(c.segments), c.cnv_tsv or ""])
 
     with open(out / "events.tsv", "w", encoding="utf-8", newline="") as handle:
@@ -951,7 +968,7 @@ def write_outputs(out: Path, res: dict, *, since_text: str, targets: Targets | N
 
 def render_report(summary: dict, res: dict, spots: list[dict], marked: list[dict], batch_rows) -> str:
     lines = ["# CNV 院內頻率盤點（NCKUH WES gCNV，唯讀）", "",
-             f"產生時間 {summary['generated_at']}；納入二級分析日期 ≥ {summary['since']}（台北時間）。", "",
+             f"產生時間 {summary['generated_at']}；納入二級 BAM 日期 ≥ {summary['since']}（台北時間），且 gCNV 與三級 CNV 註解都在 BAM 之後重跑。", "",
              "## 1. 個案", "",
              f"- 掃描資料夾 {summary['cases_scanned']}，有 gCNV CNV 檔的 WES 個案 {summary['wes_cnv_cases']}，"
              f"納入 {summary['included_cases']}（{summary['patients']} 位病人），母數（扣本人）{summary['denominator']}。",
@@ -1030,7 +1047,7 @@ def render_report(summary: dict, res: dict, spots: list[dict], marked: list[dict
                          f"{'是' if r['manual_plp'] else ''} | {r['primary']}{'（常見）' if r['primary_common'] else ''} | "
                          f"{r['capbp50']}／{r['capbp70']}／{r['capbp80']}／{r['bp50']} |")
     lines += ["", "## 6. 限制", "",
-              "- 只看 NCKUH WES gCNV；分析日期以二級 BAM（沒有時用 gCNV VCF）的修改時間判斷。",
+              "- 只看 NCKUH WES gCNV；分析日期以二級 BAM 的修改時間判斷，gCNV VCF 須晚於 BAM、三級 CNV 檔須晚於 gCNV VCF。",
               "- 同一病人多個檢體只取最新一個；沒有 MRN 的個案以檢體編號合併。",
               "- 性染色體未依性別分開計算。",
               f"- 熱點把建議規則下的常見事件中，capture 範圍內相互重疊 ≥{COMPARE_RO:.0%} 者歸為一群，座標為中位數。", ""]

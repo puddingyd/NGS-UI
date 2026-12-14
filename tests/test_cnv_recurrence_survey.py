@@ -26,7 +26,8 @@ def _ts(text):
 
 
 def make_case(root: Path, sid: str, events, *, mrn="", batch="261201_WES", when="2026-12-05T10:00",
-              status=None, edits=None, pipeline="nckuh", with_bam=True):
+              status=None, edits=None, pipeline="nckuh", with_bam=True, gcnv_when=None,
+              tertiary_when=None):
     """events: (chrom, start, end, type, cn, extra dict) – start/end 1-based like AnnotSV."""
     src = sid.rsplit("-", 1)[0]
     sample = root / sid
@@ -45,7 +46,8 @@ def make_case(root: Path, sid: str, events, *, mrn="", batch="261201_WES", when=
     gcnv = second / "05_cnv_sv" / f"{src}.gcnv.vcf.gz"
     gcnv.parent.mkdir(parents=True)
     gcnv.write_text("")
-    os.utime(gcnv, (stamp, stamp))
+    gstamp = _ts(gcnv_when) if gcnv_when else stamp
+    os.utime(gcnv, (gstamp, gstamp))
     (post / f"{sid}.pipeline_source.json").write_text(json.dumps({
         "source_sample_id": src, "source_vcf_path": str(vcf), "pipeline_type": pipeline, "seq_type": "WES"}))
     (post / f"{sid}.sample_metadata.json").write_text(json.dumps({
@@ -65,6 +67,8 @@ def make_case(root: Path, sid: str, events, *, mrn="", batch="261201_WES", when=
     cnv = sample / "06_cnv_sv" / f"{src}.cnv.annotated.tsv"
     cnv.parent.mkdir(parents=True)
     cnv.write_text("\n".join(rows) + "\n")
+    if tertiary_when:
+        os.utime(cnv, (_ts(tertiary_when), _ts(tertiary_when)))
     return sample
 
 
@@ -135,6 +139,8 @@ def test_survey_end_to_end(tmp_path, targets):
     make_case(root, "26WE0009T-nckuh", [common], mrn="I")
     make_case(root, "25G00001-nckuh", [common], mrn="J")
     make_case(root, "26WE0010-nckuh", [], mrn="K", with_bam=False)
+    make_case(root, "26WE0011-nckuh", [common], mrn="L", gcnv_when="2026-11-08T10:00")
+    make_case(root, "26WE0012-nckuh", [common], mrn="M", tertiary_when="2026-12-01T10:00")
 
     res = survey.analyse(root, since=_ts(SINCE), targets=targets, roster=None)
     reasons = {c.sample_id: c.reason for c in res["cases"]}
@@ -142,6 +148,8 @@ def test_survey_end_to_end(tmp_path, targets):
     assert reasons["26WE0008-dragen"].startswith("DRAGEN")
     assert reasons["26WE0009T-nckuh"].startswith("測試檢體")
     assert reasons["25G00001-nckuh"].startswith("檢體編號")
+    assert reasons["26WE0011-nckuh"].startswith("gCNV 早於 BAM")
+    assert reasons["26WE0012-nckuh"].startswith("三級 CNV 註解早於")
     assert reasons["26WE0010-nckuh"] == "納入"            # gCNV date used, 0 events still in the denominator
     # patients A–F and K; D represented once by its latest sample
     assert len(res["reps"]) == 7 and res["denominator"] == 6
