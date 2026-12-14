@@ -2,7 +2,7 @@
 import io
 
 from app.services.acmg_engine import Context, evaluate_variant
-from app.services.acmg_engine import clinvar_cases as CC, ref_store, validation
+from app.services.acmg_engine import clinvar_cases as CC, parse as P, ref_store, validation
 from app.services.acmg_engine.engine import load_rulebook
 
 from test_acmg_engine import by_code, met, missense_row, refs
@@ -149,7 +149,51 @@ def test_pm6_follows_vcep_specification():
     assert by_code(run([], 4), "PM6")[0]["status"] == "not_met"                             # not used by the panel
 
 
+def test_pm6_needs_pm2_and_no_inhouse_recurrence():
+    # v10.139: not rare enough for PM2 (above the dominant 5e-6 limit, below BS1)
+    rare_ish = missense_row(CLINVAR_VARIATION_ID="40493", GNOMAD_E_AF="0.0001")
+    ctx = Context(moi={"AD"}, refs=refs(denovo=_dn(4)))
+    guarded = by_code(evaluate_variant(rare_ish, ctx, _on()), "PM6")[0]
+    assert guarded["status"] == "not_met" and "PM2" in guarded["reason"]
+    assert met(evaluate_variant(rare_ish, ctx, _on(requires_pm2=False)), "PM6")
+    # seen in many of our WES patients: ClinVar P/LP lifts the recurrence guard for PVS1 / PM2, not for PM6
+    variant = missense_row(CLINVAR_VARIATION_ID="40493", CLINVAR_SIG="Pathogenic", CLINVAR_STARS="2")
+    key = P.variant_key(variant)
+    wes = Context(test_type="WES", moi={"AD"},
+                  refs=refs(denovo=_dn(4), recurrence={key: 220}, recurrence_patients=250))
+    result = evaluate_variant(variant, wes, _on())
+    assert met(result, "PM2") and not result["flags"]
+    blocked = by_code(result, "PM6")[0]
+    assert blocked["status"] == "not_met" and "院內重複出現" in blocked["reason"]
+    assert met(evaluate_variant(variant, wes, _on(block_recurrent=False)), "PM6")
+    rare = Context(test_type="WES", moi={"AD"},
+                   refs=refs(denovo=_dn(4), recurrence={key: 2}, recurrence_patients=250))
+    assert met(evaluate_variant(variant, rare, _on()), "PM6")
+
+
+def test_pm6_exclusive_with_ps4_keeps_the_stronger():
+    variant = missense_row(CLINVAR_VARIATION_ID="40493")
+
+    def run(groups, **cfg):
+        ctx = Context(moi={"AD"}, refs=refs(denovo=_dn(groups), clinvar_cases={"40493": {"submitters": 6}},
+                                            probands={}))
+        return evaluate_variant(variant, ctx, _on(**cfg))
+
+    both = run(1)
+    assert met(both, "PS4")[0]["strength"] == "strong" and met(both, "PM6")[0]["strength"] == "supporting"
+    weaker = run(1, exclusive_with_ps4=True)
+    assert met(weaker, "PS4") and not met(weaker, "PM6")
+    assert "只計較強者" in by_code(weaker, "PM6")[0]["reason"]
+    tie = run(4, exclusive_with_ps4=True)                         # Strong and Strong: PS4 stays
+    assert met(tie, "PS4") and not met(tie, "PM6")
+
+
 def test_validation_variant():
     book = validation.merge_rulebook(load_rulebook(), validation.RULE_VARIANTS["pm6_on"])
     assert book["pm6"]["enabled"] is True and book["pm6"]["points_per_group"] == 0.5
+    assert book["pm6"]["requires_pm2"] and book["pm6"]["block_recurrent"]
+    loose = validation.merge_rulebook(load_rulebook(), validation.RULE_VARIANTS["pm6_on_loose"])
+    assert not loose["pm6"]["requires_pm2"] and not loose["pm6"]["block_recurrent"]
+    ps4x = validation.merge_rulebook(load_rulebook(), validation.RULE_VARIANTS["pm6_on_ps4x"])
+    assert ps4x["pm6"]["exclusive_with_ps4"]
     assert "PM6" in validation.VARIANT_CRITERIA

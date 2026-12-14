@@ -1123,7 +1123,8 @@ def pm6_points(groups: int, cfg: dict) -> tuple[float, str | None]:
     return points, strength
 
 
-def _pm6(row: dict, ctx: Context, rb: dict, too_common: bool) -> Evidence | None:
+def _pm6(row: dict, ctx: Context, rb: dict, too_common: bool, *, pm2_met: bool = True,
+         recurrent: str | None = None) -> Evidence | None:
     """PM6 (assumed de novo) from ClinVar submissions reporting this variant de novo.
 
     Rulebook ``pm6`` (off until validated).  Dominant and X-linked genes
@@ -1133,7 +1134,12 @@ def _pm6(row: dict, ctx: Context, rb: dict, too_common: bool) -> Evidence | None
     consistent phenotype (``points_per_group`` 0.5); submitters quoting a common
     PMID / author-year citation form one group.  0.5 Supporting, 1 Moderate,
     2 Strong, at most Strong.  A confirmed de novo in this patient (PS2) is the
-    reviewer's call."""
+    reviewer's call.
+
+    Guards (v10.139): ``requires_pm2`` (as PS4: a pathogenic de novo dominant
+    variant is very rare) and ``block_recurrent`` (seen in many of our patients,
+    so not a de novo event; the in-house recurrence rule without the ClinVar
+    P/LP exemption)."""
     cfg = rb.get("pm6")
     if not cfg or not cfg.get("enabled"):
         return None
@@ -1143,6 +1149,10 @@ def _pm6(row: dict, ctx: Context, rb: dict, too_common: bool) -> Evidence | None
         return None                                   # recessive-only genes: de novo is not evidence here
     if too_common:
         return Evidence("PM6", "not_met", reason="族群頻率過高（BA1／BS1）")
+    if cfg.get("requires_pm2", True) and not pm2_met:
+        return Evidence("PM6", "not_met", reason="PM2 不成立（族群資料庫中不夠罕見，de novo 致病變異應極罕見）")
+    if cfg.get("block_recurrent", True) and recurrent:
+        return Evidence("PM6", "not_met", reason=f"院內重複出現，不像 de novo：{recurrent}")
     found = ctx.refs.clinvar_denovo(_variation_id(row))
     if found is None:
         return Evidence("PM6", "not_evaluated", reason="ClinVar 病例資料未載入（或為舊版，未含 de novo）")
@@ -1389,11 +1399,17 @@ def evaluate_variant(rows, context: Context | None = None, rulebook: dict | None
     if ps3 is not None:
         _apply_vcep([ps3], spec, rb)
         evidence.append(ps3)
-    pm6 = _pm6(row, ctx, rb, ba1 or bs1)
+    pm6_recurrent = recurrent or (_recurrence(row, key, ctx, rb, freq, False)[0] if protected else None)
+    pm6 = _pm6(row, ctx, rb, ba1 or bs1, pm2_met=pm2_met, recurrent=pm6_recurrent)
     if pm6 is not None:
         _apply_vcep([pm6], spec, rb)
         _vcep_floor(pm6, spec)
         evidence.append(pm6)
+        if (rb["pm6"].get("exclusive_with_ps4") and ps4 is not None
+                and ps4.status == "met" and pm6.status == "met"):
+            weaker = min((ps4, pm6), key=lambda e: (e.points, e.code != "PM6"))
+            weaker.reason += "（PS4 與 PM6 可能來自同一批 ClinVar 提交者，只計較強者）"
+            weaker.status, weaker.points = "not_met", 0
 
     # double counting
     met = [e for e in evidence if e.status == "met"]

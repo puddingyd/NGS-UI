@@ -344,6 +344,9 @@
       "XL",
       "XLR"
     ],
+    "requires_pm2": true,
+    "block_recurrent": true,
+    "exclusive_with_ps4": false,
     "points_per_group": 0.5,
     "strength_points": [
       [
@@ -363,6 +366,6 @@
       "enabled",
       "points_per_group"
     ],
-    "note": "2026-12-13 v10.138 (user decision, off until validated; origin PTPN11 c.179G>C, ClinVar 40493, Franklin PS2 Strong): PM6 (assumed de novo) from ClinVar submissions that report this variant de novo (clinvar_cases.sqlite schema 6): structured sample origin 'de novo' (counted methods, not unaffected) or comment sentences naming de novo in a patient (negations, 'whether' / 'unknown', generic statements about the gene and other variants skipped). Submitters quoting a common PMID or author-year citation ('Roti 2006') form one group. ClinGen SVI de novo points (Supporting 0.5, Moderate 1, Strong 2, Very strong 4): parentage confirmation and phenotype specificity cannot be read from ClinVar, so every group counts as an assumed de novo with a consistent but not highly specific phenotype (0.5); capped at Strong because the groups may still describe the same patient (a citation given without PMID or year cannot be merged). Dominant and X-linked genes only; not with BA1/BS1; VCEP specifications cap it and drop it when the panel defines PM6 only at a stronger level. Submitters' own criteria codes (PS2:Supporting, PM6_Strong) are not used. PS2 (confirmed de novo in this patient) stays with the reviewer. The same ClinVar submitters may also count for PS4; check the in-house impact before turning it on."
+    "note": "2026-12-13 v10.138 (user decision, off until validated; origin PTPN11 c.179G>C, ClinVar 40493, Franklin PS2 Strong): PM6 (assumed de novo) from ClinVar submissions that report this variant de novo (clinvar_cases.sqlite schema 6): structured sample origin 'de novo' (counted methods, not unaffected) or comment sentences naming de novo in a patient (negations, 'whether' / 'unknown', generic statements about the gene and other variants skipped). Submitters quoting a common PMID or author-year citation ('Roti 2006') form one group. ClinGen SVI de novo points (Supporting 0.5, Moderate 1, Strong 2, Very strong 4): parentage confirmation and phenotype specificity cannot be read from ClinVar, so every group counts as an assumed de novo with a consistent but not highly specific phenotype (0.5); capped at Strong because the groups may still describe the same patient (a citation given without PMID or year cannot be merged). Dominant and X-linked genes only; not with BA1/BS1; VCEP specifications cap it and drop it when the panel defines PM6 only at a stronger level. Submitters' own criteria codes (PS2:Supporting, PM6_Strong) are not used. PS2 (confirmed de novo in this patient) stays with the reviewer. The same ClinVar submitters may also count for PS4; check the in-house impact before turning it on. 2026-12-14 v10.139 (first in-house replay: 618 changes on 156 variants, many recurrent in our patients such as CHD2 c.3734dup in 60 cases with AF 0.44 %, CFTR F508del, and LB variants with a VUS submitter mentioning de novo): requires_pm2 (as PS4) and block_recurrent (in-house recurrence rule without the ClinVar P/LP exemption) on; exclusive_with_ps4 (keep the stronger of PS4 / PM6) off, compared with the pm6_on_ps4x validation variant."
   }
 }

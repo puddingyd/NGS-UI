@@ -1,5 +1,7 @@
 # NGS 分析平台 (NGS-UI)
 
+**v10.139** PM6 選項（仍預設關閉）加兩個條件：PM2 要成立（同 PS4），院內重複出現的變異不給（即使 ClinVar 為 P/LP）。另有「PS4 與 PM6 只計較強者」選項。比較 `validate_engine.py --rule-variants pm6_on,pm6_on_loose,pm6_on_ps4x`。
+
 **v10.138** In-house ACMG 新增「從 ClinVar 評 PM6（推定 de novo）」選項，預設關閉：ClinVar 提交者在樣本來源或文字描述這個變異為 de novo 時，每組（引用相同文獻者合併）0.5 分，0.5／1／2 分對應 Supporting／Moderate／Strong，最高 Strong。需重建 ClinVar 病例表；影響評估 `validate_engine.py --rule-variants pm6_on`。
 
 **v10.135** 每次開啟候選清單都從最上方顯示，包含換個案後開啟。

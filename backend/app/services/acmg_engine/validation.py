@@ -32,7 +32,7 @@ from pathlib import Path
 
 from . import parse as P
 from . import runner
-from .engine import (Context, _clinvar, _primary_row, frequency_pair, _pm6, _ps4, clinvar_adjust, evaluate_variant,
+from .engine import (Context, _clinvar, _primary_row, frequency_pair, _ps4, _variation_id, clinvar_adjust, evaluate_variant,
                      frequency_limits, load_rulebook)
 
 ENGINE_CODES = ("PVS1", "PS1", "PM1", "PM2", "PM4", "PM5", "PP2", "PP3", "BA1", "BS1", "BP3", "BP4", "BP7")
@@ -155,7 +155,10 @@ RULE_VARIANTS.update({
 # (v10.138, origin PTPN11 c.179G>C).  On the ClinVar labels it is circular (the de
 # novo reports come from the P/LP submitters themselves); read the in-house impact.
 RULE_VARIANTS.update({
+    # PM6 from ClinVar de novo submissions (v10.138); guards v10.139
     "pm6_on": {"pm6": {"enabled": True}},
+    "pm6_on_loose": {"pm6": {"enabled": True, "requires_pm2": False, "block_recurrent": False}},
+    "pm6_on_ps4x": {"pm6": {"enabled": True, "exclusive_with_ps4": True}},
 })
 VARIANT_CRITERIA = ("PM1", "PP2", "BS1", "PM2", "PS4", "PM6")
 
@@ -821,9 +824,11 @@ def _ps4_strength(row, key, ctx, book):
     return evidence.strength if evidence is not None and evidence.status == "met" else None
 
 
-def _pm6_strength(row, ctx, book, too_common):
-    evidence = _pm6(row, ctx, book, too_common)
-    return evidence.strength if evidence is not None and evidence.status == "met" else None
+def _has_denovo(row, ctx) -> bool:
+    """ClinVar submitters report this variant de novo: only then can a PM6 rule change it
+    (its guards need the whole evaluation, so such variants are evaluated in full)."""
+    found = ctx.refs.clinvar_denovo(_variation_id(row))
+    return bool(found and found.get("submitters"))
 
 
 def _replay_frequency(impact, books, rb, rows, row, key, gene, result, ctx, *, causative) -> None:
@@ -833,7 +838,6 @@ def _replay_frequency(impact, books, rb, rows, row, key, gene, result, ctx, *, c
     max_af = (result.get("frequency") or {}).get("max_af")
     criteria = result.get("criteria") or {}
     pm2_met = "PM2" in criteria
-    too_common = "BA1" in criteria or "BS1" in criteria
     base = old = ps4_base = pm6_base = None
     for name, book in books.items():
         impact[name].checked += 1
@@ -855,8 +859,8 @@ def _replay_frequency(impact, books, rb, rows, row, key, gene, result, ctx, *, c
                 same = _ps4_strength(row, key, ctx, book) == ps4_base[0]
             if same and book.get("pm6") != rb.get("pm6"):
                 if pm6_base is None:
-                    pm6_base = (_pm6_strength(row, ctx, rb, too_common),)
-                same = _pm6_strength(row, ctx, book, too_common) == pm6_base[0]
+                    pm6_base = (_has_denovo(row, ctx),)
+                same = not pm6_base[0]
             if same:
                 continue
             old = old or evaluate_variant(rows, ctx, rb)
