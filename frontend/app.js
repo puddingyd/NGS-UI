@@ -1465,6 +1465,13 @@ function _igvOrderCoverageTracks(perSample) {
   return flat.map(x => x.cfg);
 }
 
+// igv.js takes a key that is present in a track config even when its value
+// is undefined (config.hasOwnProperty(key) ? config[key] : default), so an
+// `showAlignments: undefined` hides every read. Drop undefined keys.
+function _igvDefinedOnly(config) {
+  return Object.fromEntries(Object.entries(config).filter(([, v]) => v !== undefined));
+}
+
 // A round y-axis maximum just above `value`.
 function _igvNiceMax(value) {
   if (!(value > 0)) return undefined;
@@ -1803,7 +1810,7 @@ async function _initIgvBrowser() {
   const coverageOnly = cnvView && !wgs;
   const readsMax = coverageOnly && showReads ? await _igvReadsCoverageMax() : undefined;
   if (seq !== _igvInitSeq) return;
-  const tracks = (showReads ? _igvBams : []).map(b => ({
+  const tracks = (showReads ? _igvBams : []).map(b => _igvDefinedOnly({
     name: b.label,
     type: "alignment",
     format: "bam",
