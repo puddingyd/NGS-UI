@@ -6,6 +6,33 @@
 
 ## 版本紀錄
 
+### v10.141 — 2026-12-14
+
+- 修正：v10.137 之後 SNV／粒線體的 IGV 只剩空白軌道、看不到 reads。原因是 reads 軌設定多帶了值為空的欄位，IGV 會把它當成「不顯示 reads」。現在只送有值的設定，SNV、粒線體與 CNV 的 reads 顯示恢復正常。
+
+### v10.140 — 2026-12-14
+
+- 調整：In-house ACMG 開啟 PM6（從 ClinVar 推定 de novo，規則 v1.21）。只在 PM2 成立、院內沒有重複出現時給；同一批 ClinVar 提交者也拿到 PS4 時，兩條都算。院內有 70 個變異的分類點數因此增加，其中 20 次由 VUS 升為 LP、14 次由 LP 升為 P。
+
+### v10.139 — 2026-12-14
+
+- 調整（仍預設關閉）：PM6（從 ClinVar 推定 de novo）只在 PM2 成立時給，院內多位病人都帶有的變異也不給，因為 de novo 致病變異應該非常罕見。另可選擇 PS4 與 PM6 只計較強者，評估後再決定。
+
+### v10.138 — 2026-12-13
+
+- 新增（預設關閉）：In-house ACMG 可從 ClinVar 評 PM6（推定 de novo）。ClinVar 提交者在樣本來源或說明文字寫到這個變異是 de novo 時，每一組算 0.5 分（引用同一篇文獻的提交者算同一組），0.5 分 Supporting、1 分 Moderate、2 分 Strong，最多 Strong。只用於顯性與 X 性聯基因。本個案經父母檢驗確認的 de novo（PS2）仍由判讀者評估。評估影響後才會開啟。
+
+### v10.137 — 2026-12-13
+
+- 調整：CNV 的 IGV 軌道順序改為由上而下：各樣本的 mosdepth 深度 → 各樣本的 copy ratio →（WGS）BAF → reads。
+- 調整：WES 的 CNV 預設帶入本人與號碼最接近的兩個樣本的 BAM（共三個），reads 仍預設不顯示；勾選「顯示 reads」後每個樣本只顯示 read coverage（高度 50，不顯示個別 reads），三個樣本用同一個刻度（依畫面內 mosdepth 最高深度 × 1.5 取整）。WGS 不變。
+
+### v10.136 — 2026-12-13
+
+- 調整：WES 的 CNV 按 IGV 時，預設只顯示 copy ratio 與 mosdepth 深度。BAF 與異合子比例在 WES 位點太少，看不出東西，所以不再顯示；WGS 照舊。
+- 調整：WES 的 CNV 預設不載入 reads（深度已在 mosdepth 軌），需要看 reads 時勾選「顯示 reads」。
+- 調整：各樣本的 mosdepth 深度軌改用同一個縱軸刻度，可以直接比較高低。
+
 ### v10.135 — 2026-12-13
 
 - 每次開啟候選清單都從最上方顯示，包含換個案後開啟。

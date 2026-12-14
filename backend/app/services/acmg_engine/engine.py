@@ -1115,6 +1115,81 @@ def _ps3(row: dict, ctx: Context, rb: dict, pvs1_met: bool, too_common: bool) ->
     return _met("PS3", cfg.get("clinvar_strength", "supporting"), reason, rb)
 
 
+def pm6_points(groups: int, cfg: dict) -> tuple[float, str | None]:
+    """(points, strength or None) for ``groups`` independent assumed de novo reports."""
+    points = groups * float(cfg["points_per_group"])
+    strength = next((st for k, st in sorted(cfg["strength_points"], key=lambda x: -float(x[0]))
+                     if points >= float(k) - 1e-9), None)
+    return points, strength
+
+
+def _pm6(row: dict, ctx: Context, rb: dict, too_common: bool, *, pm2_met: bool = True,
+         recurrent: str | None = None) -> Evidence | None:
+    """PM6 (assumed de novo) from ClinVar submissions reporting this variant de novo.
+
+    Rulebook ``pm6`` (off until validated).  Dominant and X-linked genes
+    (``pm6.moi``).  ClinGen SVI de novo points: whether parentage was confirmed
+    and how specific the phenotype is cannot be read from ClinVar, so each
+    independent submitter group counts as one assumed de novo proband with a
+    consistent phenotype (``points_per_group`` 0.5); submitters quoting a common
+    PMID / author-year citation form one group.  0.5 Supporting, 1 Moderate,
+    2 Strong, at most Strong.  A confirmed de novo in this patient (PS2) is the
+    reviewer's call.
+
+    Guards (v10.139): ``requires_pm2`` (as PS4: a pathogenic de novo dominant
+    variant is very rare) and ``block_recurrent`` (seen in many of our patients,
+    so not a de novo event; the in-house recurrence rule without the ClinVar
+    P/LP exemption)."""
+    cfg = rb.get("pm6")
+    if not cfg or not cfg.get("enabled"):
+        return None
+    if not ctx.moi:
+        return Evidence("PM6", "not_evaluated", reason="遺傳模式未知")
+    if not P.moi_codes(ctx.moi) & set(cfg["moi"]):
+        return None                                   # recessive-only genes: de novo is not evidence here
+    if too_common:
+        return Evidence("PM6", "not_met", reason="族群頻率過高（BA1／BS1）")
+    if cfg.get("requires_pm2", True) and not pm2_met:
+        return Evidence("PM6", "not_met", reason="PM2 不成立（族群資料庫中不夠罕見，de novo 致病變異應極罕見）")
+    if cfg.get("block_recurrent", True) and recurrent:
+        return Evidence("PM6", "not_met", reason=f"院內重複出現，不像 de novo：{recurrent}")
+    found = ctx.refs.clinvar_denovo(_variation_id(row))
+    if found is None:
+        return Evidence("PM6", "not_evaluated", reason="ClinVar 病例資料未載入（或為舊版，未含 de novo）")
+    n = int(found.get("submitters") or 0)
+    if not n:
+        return Evidence("PM6", "not_met", reason="ClinVar 沒有提交者描述這個變異為 de novo")
+    groups = max(1, min(n, int(found.get("independent") or n)))
+    points, strength = pm6_points(groups, cfg)
+    per = float(cfg["points_per_group"])
+    reason = (f"ClinVar {groups} 組提交者描述 de novo（親子關係無法確認，各以推定 de novo {per:g} 分計），"
+              f"共 {points:g} 分")
+    if groups < n:
+        reason += f"（{n} 個提交者中引用相同文獻者合併，算 {groups} 組）"
+    reason += ("；ClinGen 0.5 分 Supporting、1 分 Moderate、2 分 Strong，無法確認是否為不同病人，最高 Strong；"
+               "本個案經父母檢驗確認的 de novo（PS2）由判讀者評估")
+    detail = found.get("detail") or []
+    quotes = "；".join(f"{d.get('scv') or 'SCV'}：「{d.get('snippet')}」" for d in detail[:2])
+    if quotes:
+        reason += f"；{quotes}"
+    if not strength:
+        return Evidence("PM6", "not_met", reason=reason)
+    return _met("PM6", strength, reason, rb)
+
+
+def _vcep_floor(e: Evidence, spec: dict) -> None:
+    """A VCEP that defines only stronger levels of a criterion (PM6 Moderate only):
+    a weaker result is not met."""
+    allowed = ((spec or {}).get("criteria") or {}).get(e.code)
+    if e.status != "met" or not allowed:
+        return
+    rank = {"supporting": 1, "moderate": 2, "strong": 3, "very_strong": 4, "stand_alone": 5}
+    low = min(allowed, key=lambda k: rank.get(k, 9))
+    if rank.get(e.strength, 0) < rank.get(low, 0):
+        e.reason += f"（{_vcep_label(spec)} 規格 {e.code} 最低 {STRENGTH_LABEL[low]}）"
+        e.status, e.points = "not_met", 0
+
+
 def _rank_points(evidence: list, row: dict, rb: dict, engine_points: int) -> float:
     """Ranking points: the P-KNN PP3/BP4 strength is replaced by the P-KNN LLR itself.
 
@@ -1324,6 +1399,17 @@ def evaluate_variant(rows, context: Context | None = None, rulebook: dict | None
     if ps3 is not None:
         _apply_vcep([ps3], spec, rb)
         evidence.append(ps3)
+    pm6_recurrent = recurrent or (_recurrence(row, key, ctx, rb, freq, False)[0] if protected else None)
+    pm6 = _pm6(row, ctx, rb, ba1 or bs1, pm2_met=pm2_met, recurrent=pm6_recurrent)
+    if pm6 is not None:
+        _apply_vcep([pm6], spec, rb)
+        _vcep_floor(pm6, spec)
+        evidence.append(pm6)
+        if (rb["pm6"].get("exclusive_with_ps4") and ps4 is not None
+                and ps4.status == "met" and pm6.status == "met"):
+            weaker = min((ps4, pm6), key=lambda e: (e.points, e.code != "PM6"))
+            weaker.reason += "（PS4 與 PM6 可能來自同一批 ClinVar 提交者，只計較強者）"
+            weaker.status, weaker.points = "not_met", 0
 
     # double counting
     met = [e for e in evidence if e.status == "met"]

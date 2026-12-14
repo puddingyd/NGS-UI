@@ -5,8 +5,9 @@
     "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/pm2_clinvar_check.py --min-stars 1 --limit 3e-6
     "$NGS_UI_VENV_PYTHON" scripts/acmg_engine/pm2_clinvar_check.py --inheritance recessive
 
-"$NGS_UI_VENV_PYTHON" is the service Python (hosts/<host>.env); load it first:
-    set -a; . "$NGS_UI_HOME/hosts/dgm.env"; set +a
+"$NGS_UI_VENV_PYTHON" is the service Python; load the service's env file first
+(NGS_UI_HOME is not set in a login shell):
+    set -a; . "$(systemctl show -p EnvironmentFiles --value ngs-ui | cut -d' ' -f1)"; set +a
 
 --inheritance recessive checks the recessive-only genes (OMIM AR only) with the
 pm2_rec_* rule variants (a PM2_Supporting band above 0.02 %) and the af_v2_* variants

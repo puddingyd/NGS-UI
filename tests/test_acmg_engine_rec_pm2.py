@@ -199,7 +199,7 @@ def test_v120_rulebook_uses_gnomad_41_first_for_every_frequency_rule():
     """v1.20 (user decision): BA1 / BS1 / PM2 all use gnomAD 4.1 first, no PM2-only scope."""
     rb = load_rulebook()
     freq = rb["frequency"]
-    assert rb["version"] == "ngsui-acmg-v1.20"
+    assert rb["version"] >= "ngsui-acmg-v1.20"
     assert freq["fallback_sources"] == ["GNOMAD_E_AF_DBNSFP", "GNOMAD_E_EAS_AF_DBNSFP"]
     assert (freq.get("fallback_scope") or "all") == "all"
     # NPHP3 c.2369T>C: gnomAD 4.1 East Asian 0.011 % -> PM2_Moderate

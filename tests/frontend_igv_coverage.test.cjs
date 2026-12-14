@@ -23,10 +23,12 @@ function context() {
   });
   const code = [
     'IGV_ALIGNMENT_VISIBILITY_WINDOW', 'IGV_CNV_WGS_ALIGNMENT_WINDOW', 'IGV_BREAKPOINT_FLANK',
-    'IGV_CNV_FLANK_FRACTION', 'IGV_SRY_FLANK_FRACTION',
+    'IGV_CNV_FLANK_FRACTION', 'IGV_SRY_FLANK_FRACTION', 'IGV_DEPTH_AUTOSCALE_GROUP',
+    'IGV_COVERAGE_GROUP_ORDER',
   ].map(constLine).join('\n') + '\n' + [
-    '_bamUrl', '_igvLocusFor', '_igvIsCnvSvView', '_igvAlignmentWindow',
-    '_igvBreakpointLoci', '_igvCoverageTrackConfigs',
+    '_bamUrl', '_igvCnvDefaults', '_igvLocusFor', '_igvIsCnvSvView', '_igvAlignmentWindow',
+    '_igvBreakpointLoci', '_igvCoverageTrackConfigs', '_igvOrderCoverageTracks', '_igvNiceMax',
+    '_igvMaxDepthIn', '_igvLocusRange', '_igvDefinedOnly',
   ].map(fn).join('\n') + '\nthis.W = { IGV_CNV_WGS_ALIGNMENT_WINDOW, IGV_ALIGNMENT_VISIBILITY_WINDOW };';
   vm.runInContext(code, c);
   return c;
@@ -102,6 +104,23 @@ test('NCKUH text tracks use inline features; mosdepth only when asked', () => {
   const on = c._igvCoverageTrackConfigs(sample, () => feats, true);
   assert.equal(on.length, 2);
   assert.equal(on[1].graphType, 'bar');
+  assert.equal(on[1].autoscaleGroup, 'ngs-ui-cnv-depth', 'all samples share one depth axis');
+});
+
+test('WES CNV defaults: copy ratio + mosdepth, no BAF, no reads; WGS keeps BAF and reads', () => {
+  const c = context();
+  assert.equal(JSON.stringify(c._igvCnvDefaults(false)), JSON.stringify({ showDepth: true, showReads: false, showBaf: false }));
+  assert.equal(JSON.stringify(c._igvCnvDefaults(true)), JSON.stringify({ showDepth: false, showReads: true, showBaf: true }));
+  const sample = {
+    sample_id: '26W00001',
+    tracks: [
+      { kind: 'gatk_cr', role: 'signal', label: 'cr', format: 'data', path: '/n/a.denoisedCR.tsv' },
+      { kind: 'vcf_baf', role: 'baf', label: 'BAF', format: 'baf', path: '/n/a.ensemble.fixed.vcf.gz' },
+      { kind: 'mosdepth', role: 'depth', label: 'depth', format: 'data', path: '/n/a.regions.bed.gz' },
+    ],
+  };
+  const tracks = c._igvCoverageTrackConfigs(sample, () => [], true, { showBaf: false });
+  assert.equal(tracks.map(t => t.name).join('|'), '26W00001 copy ratio (log2)|26W00001 · depth');
 });
 
 test('VCF BAF becomes folded BAF points plus het-fraction bars', () => {
@@ -123,4 +142,48 @@ test('VCF BAF becomes folded BAF points plus het-fraction bars', () => {
   assert.equal(tracks[1].name, 'S1 · 異合子比例');
   assert.equal(tracks[1].graphType, 'bar');
   assert.equal(tracks[1].features, data.het);
+});
+
+test('coverage tracks run depth (all samples), then copy ratio, then BAF', () => {
+  const c = context();
+  const sample = (id) => ({
+    sample_id: id,
+    tracks: [
+      { kind: 'gatk_cr', role: 'signal', label: 'cr', format: 'data', path: `/r/${id}.cr` },
+      { kind: 'vcf_baf', role: 'baf', label: 'baf', format: 'baf', path: `/r/${id}.vcf.gz` },
+      { kind: 'mosdepth', role: 'depth', label: 'depth', format: 'data', path: `/r/${id}.bed.gz` },
+    ],
+  });
+  const data = () => [{ chr: 'chr1', start: 0, end: 10, value: 1 }];
+  const baf = () => ({ points: [], het: [] });
+  const per = ['A', 'B', 'C'].map(id => c._igvCoverageTrackConfigs(sample(id),
+    (t) => (t.format === 'baf' ? baf() : data()), true));
+  const names = c._igvOrderCoverageTracks(per).map(t => t.ngsGroup + ':' + t.name.split(' ')[0]);
+  assert.deepEqual(names.slice(0, 6), [
+    'depth:A', 'depth:B', 'depth:C', 'ratio:A', 'ratio:B', 'ratio:C',
+  ]);
+  assert.ok(names.slice(6).every(n => n.startsWith('baf:')));
+});
+
+test('shared read-coverage scale comes from mosdepth inside the view', () => {
+  const c = context();
+  assert.deepEqual({ ...c._igvLocusRange('chr1:1,001-5,000') }, { chr: 'chr1', start: 1000, end: 5000 });
+  assert.equal(c._igvLocusRange('bad'), null);
+  const lists = [
+    [{ start: 0, end: 900, value: 500 }, { start: 1000, end: 2000, value: 80 }],
+    [{ start: 2000, end: 3000, value: 160 }, { start: 6000, end: 7000, value: 999 }],
+  ];
+  assert.equal(c._igvMaxDepthIn(lists, 1000, 5000), 160);
+  assert.equal(c._igvNiceMax(160 * 1.5), 250);
+  assert.equal(c._igvNiceMax(150), 150);
+  assert.equal(c._igvNiceMax(41), 50);
+  assert.equal(c._igvNiceMax(1000), 1000);
+  assert.equal(c._igvNiceMax(0), undefined);
+});
+
+test('alignment configs drop undefined keys (igv.js would take them over its defaults)', () => {
+  const c = context();
+  const cfg = c._igvDefinedOnly({ showAlignments: undefined, coverageTrackHeight: undefined, height: 300, autoscale: false });
+  assert.deepEqual(Object.keys(cfg).sort(), ['autoscale', 'height']);
+  assert.equal(cfg.autoscale, false);
 });
