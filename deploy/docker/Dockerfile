@@ -9,8 +9,9 @@
 
 FROM ubuntu:24.04
 
-ARG APPTAINER_VERSION=1.3.6
-ARG NEXTFLOW_VERSION=24.10.4
+# Same versions as DGM (scripts/runtime_inventory.sh, 2026-12-15).
+ARG APPTAINER_VERSION=1.5.5
+ARG NEXTFLOW_VERSION=25.04.3
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
@@ -26,7 +27,7 @@ RUN apt-get update \
         python3 python3-venv \
         tmux openssh-client rsync git gzip pigz gawk sqlite3 \
         bcftools samtools tabix \
-        openjdk-17-jre-headless \
+        openjdk-21-jre-headless \
         redis-server \
         squashfuse fuse2fs uidmap \
  && curl -fsSL -o /tmp/apptainer.deb \
@@ -41,23 +42,22 @@ RUN mkdir -p /opt/nextflow \
         "https://github.com/nextflow-io/nextflow/releases/download/v${NEXTFLOW_VERSION}/nextflow-${NEXTFLOW_VERSION}-dist" \
  && chmod 755 /opt/nextflow/nextflow
 
-# Platform Python packages. Replace requirements.txt with the pip freeze of
-# DGM (scripts/runtime_inventory.sh prints it) to pin every dependency.
-COPY backend/requirements.txt /opt/ngs_ui/requirements.txt
+# Platform Python packages, pinned to the DGM venv (requirements.lock).
+COPY deploy/docker/requirements.lock /opt/ngs_ui/requirements.lock
 RUN python3 -m venv /opt/ngs_ui/venv \
  && /opt/ngs_ui/venv/bin/pip install --no-cache-dir --upgrade pip \
- && /opt/ngs_ui/venv/bin/pip install --no-cache-dir -r /opt/ngs_ui/requirements.txt
+ && /opt/ngs_ui/venv/bin/pip install --no-cache-dir -r /opt/ngs_ui/requirements.lock
 
 COPY deploy/docker/entrypoint.sh /opt/ngs_ui/entrypoint.sh
 RUN chmod 755 /opt/ngs_ui/entrypoint.sh
 
 # The run user must exist in /etc/passwd: apptainer refuses an unknown uid.
 # Same uid as DGM/DGX (n102968 = 1006); set NGS_GID to the gid of the shared
-# group (dgm_nckuh) on B200 so datalake files stay group-writable.
+# group dgm_nckuh (1002 on DGM and DGX) so datalake files stay group-writable.
 ARG NGS_USER=n102968
 ARG NGS_UID=1006
 ARG NGS_GROUP=dgm_nckuh
-ARG NGS_GID=1006
+ARG NGS_GID=1002
 RUN (getent group "${NGS_GID}" >/dev/null || groupadd -g "${NGS_GID}" "${NGS_GROUP}") \
  && (getent passwd "${NGS_UID}" >/dev/null || useradd -u "${NGS_UID}" -g "${NGS_GID}" -m -s /bin/bash "${NGS_USER}")
 USER ${NGS_UID}:${NGS_GID}

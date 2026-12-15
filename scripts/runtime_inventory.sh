@@ -26,21 +26,28 @@ HOME_DIR="${NGS_UI_HOME:-$(dirname "$REPO")}"
 if [ -z "$ENV_FILE" ] && command -v systemctl >/dev/null 2>&1; then
     ENV_FILE="$(systemctl show -p EnvironmentFiles --value ngs-ui 2>/dev/null | cut -d' ' -f1)"
 fi
-VENV_PY=""
-HOST_PATH=""
-if [ -n "$ENV_FILE" ] && [ -r "$ENV_FILE" ]; then
-    # Only these two keys; the file also holds secrets we never print.
-    VENV_PY="$(grep -E '^NGS_UI_VENV_PYTHON=' "$ENV_FILE" | tail -1 | cut -d= -f2-)"
-    HOST_PATH="$(grep -E '^PATH=' "$ENV_FILE" | tail -1 | cut -d= -f2-)"
-fi
+# Only these path keys are read; the file also holds secrets we never print.
+env_value() {
+    [ -n "$ENV_FILE" ] && [ -r "$ENV_FILE" ] || return 0
+    grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- | sed -e 's/^["'\'']//' -e 's/["'\'']$//'
+}
+VENV_PY="$(env_value NGS_UI_VENV_PYTHON)"
+HOST_PATH="$(env_value PATH)"
 [ -n "$HOST_PATH" ] && export PATH="$HOST_PATH:$PATH"
+export NGS_UI_HOME="$HOME_DIR"
+for key in NGS_UI_HOST NGS_UI_REF_DIR NGS_UI_BIOTOOLS_DIR; do
+    value="$(env_value "$key")"
+    [ -n "$value" ] && export "$key=$value"
+done
+ENV_SCRIPT="$(env_value NGS_UI_TERTIARY_ENV_SCRIPT)"
+: "${ENV_SCRIPT:=/home/pipeline/pipeline_code/NGS2ndAnalysis_env.sh}"
 
 section() { printf '\n===== %s =====\n' "$1"; }
 ver() {   # ver LABEL CMD... : first line of the command's output, or MISSING
     local label="$1"; shift
     if command -v "$1" >/dev/null 2>&1; then
         local out
-        out="$("$@" 2>&1 | grep -avE '^\s*$|^Picked up ' | head -1)"
+        out="$("$@" 2>&1 | grep -avE '^\s*$|^Picked up |WARNING|Downloading|curl: ' | head -1)"
         printf '%-14s %-45s %s\n' "$label" "$out" "$(command -v "$1")"
     else
         printf '%-14s MISSING\n' "$label"
@@ -93,33 +100,58 @@ ver samtools    samtools --version
 ver tabix       tabix --version
 ver bgzip       bgzip --version
 ver java        java -version
-ver nextflow    nextflow -version
 ver apptainer   apptainer --version
 ver singularity singularity --version
 ver redis       redis-server --version
 ver nvidia-smi  nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
 
-section "nextflow details"
-if command -v nextflow >/dev/null 2>&1; then
-    nextflow -version 2>&1 | grep -iE 'version|build' | head -3
-    echo "NXF_HOME=${NXF_HOME:-$HOME/.nextflow}"
-    ls -1 "${NXF_HOME:-$HOME/.nextflow}/assets" 2>/dev/null | sed 's/^/  asset: /'
-fi
+section "nextflow (after the tertiary env script, as the pipeline runs it)"
+# Subshell: the env script only sets variables for this check; offline, so
+# Nextflow must not try to download anything.
+(
+    if [ -r "$ENV_SCRIPT" ]; then
+        echo "env script $ENV_SCRIPT"
+        # shellcheck disable=SC1090
+        . "$ENV_SCRIPT" >/dev/null 2>&1 || echo "  (env script returned an error)"
+    else
+        echo "env script $ENV_SCRIPT (not found)"
+    fi
+    nxf_home="${NXF_HOME:-$HOME/.nextflow}"
+    echo "nextflow   $(command -v nextflow || echo MISSING)"
+    echo "NXF_HOME   $nxf_home"
+    echo "NXF_VER    ${NXF_VER:-unset}"
+    echo "java       $(java -version 2>&1 | grep -avE '^Picked up ' | head -1)"
+    ls -1 "$nxf_home/framework" 2>/dev/null | sed 's/^/  framework: /'
+    find "$nxf_home/assets" -mindepth 2 -maxdepth 2 -type d 2>/dev/null | sed "s#^$nxf_home/assets/#  asset: #"
+    ls -1 "$nxf_home/plugins" 2>/dev/null | sed 's/^/  plugin: /'
+    if command -v nextflow >/dev/null 2>&1; then
+        NXF_OFFLINE=true timeout 120 nextflow -version 2>&1 | grep -aiE '^\s*version|build' | head -2 \
+            || echo "  nextflow -version failed offline"
+    fi
+)
 
-section "container images"
-for dir in "$HOME_DIR/containers" \
-           "${NGS_UI_BIOTOOLS_DIR:-/home/pipeline/reference/hg38/ngs_ui}/containers" \
+# Platform reference of this host, from the settings page (same code as the
+# service), else the env file, else the default.
+BIOTOOLS=""
+[ -n "$PY" ] && [ -x "$PY" ] && BIOTOOLS="$("$PY" "$REPO/backend/app/default_paths.py" biotools_dir 2>/dev/null)"
+: "${BIOTOOLS:=${NGS_UI_BIOTOOLS_DIR:-/home/pipeline/reference/hg38/ngs_ui}}"
+
+section "container images (MB = file size)"
+echo "biotools   $BIOTOOLS"
+for dir in "$HOME_DIR/containers" "$BIOTOOLS/containers" "$BIOTOOLS" \
            /datalake_Intermediate/pipeline/nextflow_containers \
            /home/pipeline/nextflow_containers; do
     [ -d "$dir" ] || continue
     echo "[$dir]"
-    find "$dir" -maxdepth 1 \( -name '*.sif' -o -name '*.img' \) -printf '  %-60f %8kK  %TY-%Tm-%Td\n' 2>/dev/null | sort
+    find "$dir" -maxdepth 1 \( -name '*.sif' -o -name '*.img' \) -printf '%f %s %TY-%Tm-%Td\n' 2>/dev/null \
+        | awk '{printf "  %-50s %8.0f MB  %s\n", $1, $2/1048576, $3}' | sort
 done
 
 section "java tools (Exomiser / LIRICAL / PharmCAT)"
-for d in "${NGS_UI_BIOTOOLS_DIR:-/home/pipeline/reference/hg38/ngs_ui}" "$HOME_DIR/biotools"; do
+for d in "$BIOTOOLS" "$HOME_DIR/biotools"; do
     [ -d "$d" ] || continue
-    find "$d" -maxdepth 2 -name '*.jar' -printf '  %p  %kK\n' 2>/dev/null | sort
+    find "$d" -maxdepth 2 -name '*.jar' -printf '  %p\n' 2>/dev/null | sort
+    find "$d" -maxdepth 3 -type d -path '*exomiser*/data/*' -printf '  exomiser data: %f\n' 2>/dev/null | sort
 done
 
 section "services"
