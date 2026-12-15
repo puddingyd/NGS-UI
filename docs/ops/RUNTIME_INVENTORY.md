@@ -60,30 +60,14 @@ pip 安裝用的完整清單在附錄 B。
 | gawk | 5.2.1 | 5.1.0 | 5.2.1 | S | 擷取 ClinVar 資料 |
 | git | 2.43.0 | 2.34.1 | 2.43.0 | S | 讀取程式版本 |
 | tmux | 3.4 | 3.2a | 3.4 | S | 網頁啟動二級分析 |
-| apptainer | 1.5.5 | 1.4.5 | 1.5.5 | S | 執行第 5 節的容器 |
+| apptainer | 1.5.5 | 1.4.5 | 1.5.5 | S | 執行 pipeline 的容器（VEP、GATK、AnnotSV 等） |
 | Java | 21.0.7 | 17.0.17 | 21 | S／N | Exomiser、LIRICAL |
 | bcftools／samtools／htslib（tabix、bgzip） | 1.19／1.19.2／1.19 | 1.23.1（以容器包裝） | 1.19 | S（DGM）／N（DGX） | 院內頻率、GIAB、SpliceAI 查表、IGV、ACMG 參考表 |
 | redis-server | 7.0.15 | 7.4（以容器執行） | 7.0.15 | S（DGM）／N（DGX） | 背景工作佇列 |
 
-## 5. 平台呼叫的容器與 Java 工具
+## 5. 對映像內容的需求
 
-這些都放在 datalake 或平台 reference 目錄，**不用放進 image**，只要掛載進容器，平台會用 image 裡的 apptainer 或 Java 執行。
-
-| 名稱 | 類別 | 用途 |
-|---|---|---|
-| `vep_115.sif` | P | Somatic 分析的變異註解 |
-| `annotsv_3.5.10.sif` | P | DRAGEN CNV 註解 |
-| `automap_1.3.sif` | P | Research-only 時補算 ROH |
-| `bcftools_1.23.1.sif`、`samtools_1.23.1.sif` | P | flank rescue、IGV、Somatic |
-| `gatk_4.6.2.0.sif` | P | flank rescue、Somatic |
-| `pharmcat_3.2.0.sif` | P | PGx |
-| `deepvariant_1.6.1.sif` | N | flank rescue |
-| Exomiser 14.1.0（資料 2508） | N | 依表型排序變異 |
-| LIRICAL 2.2.1 | N | 依表型排序變異 |
-
-## 6. 對映像內容的需求
-
-### 6.1 要裝進 image 的東西
+### 5.1 要裝進 image 的東西
 
 | 項目 | 需求 | 說明 |
 |---|---|---|
@@ -92,13 +76,11 @@ pip 安裝用的完整清單在附錄 B。
 | 系統程式 | 第 4 節「B200 建議」欄 | bash、flock（util-linux）、gzip、pigz、gawk、git、tmux、bcftools、samtools、tabix、bgzip |
 | Java | 21（只要 JRE） | Exomiser、LIRICAL 使用 |
 | Redis | redis-server 7 | 平台背景工作的佇列，只在容器內使用 |
-| apptainer | 1.5.5（與 DGM 相同） | 平台要在容器裡執行第 5 節的容器；需一併裝 squashfuse、fuse2fs、uidmap |
+| apptainer | 1.5.5（與 DGM 相同） | 平台要在容器裡執行 pipeline 的容器；需一併裝 squashfuse、fuse2fs、uidmap |
 | init 程式 | tini 或同類 | 當 PID 1，回收平台背景工作結束的程序，並把停止訊號傳給所有程序 |
 | 時區、語系 | Asia/Taipei、UTF-8 | 報告與紀錄的時間 |
 
-**不用放進 image**：平台程式碼、資料、reference、第 5 節的容器、Exomiser／LIRICAL。這些都從 datalake 或主機掛載。
-
-### 6.2 執行帳號
+### 5.2 執行帳號
 
 - image 內要建立使用者 n102968（uid 1006）與群組 dgm_nckuh（gid 1002），容器以這個身分執行（Dockerfile 的 `USER 1006:1002` 或 `docker run --user 1006:1002`）。
   - 理由一：apptainer 拒絕執行 `/etc/passwd` 裡沒有的 uid，只用 `--user` 給號碼而沒有建帳號，平台的容器會跑不起來。
@@ -106,7 +88,7 @@ pip 安裝用的完整清單在附錄 B。
   - B200 上這個帳號的號碼若不同，請用 B200 實際的號碼。
 - 這個帳號的 HOME 要可寫（沒有的話啟動時給一個暫存目錄）。
 
-## 7. 容器啟動時要做的事（啟動平台）
+## 6. 容器啟動時要做的事（啟動平台）
 
 在 DGM、DGX 上，平台是三個 systemd 服務：Redis、背景工作、網頁。在容器裡，改由啟動腳本（entrypoint）依序做下面的事。附錄 A 是我們寫好並在測試機上驗證過的腳本，可以直接放進 image 當 entrypoint。
 
@@ -130,7 +112,7 @@ pip 安裝用的完整清單在附錄 B。
 
 三級分析、Somatic 等長時間工作是網頁另外開的程序，也在這個容器裡。
 
-## 8. 執行容器時的需求
+## 7. 執行容器時的需求
 
 參考指令：
 
@@ -163,14 +145,14 @@ docker run -d --name ngs-ui --hostname b200 --restart unless-stopped \
 - 平台程式更新只要更新 datalake 上的程式碼再重開容器，不必重做 image；只有套件版本改變時才要重做 image。
 - 網頁的部分元件（IGV、PDF 匯出、字型）由使用者的瀏覽器從 cdn.jsdelivr.net 下載。B200 本身不需要連網，但使用者的電腦要能連到這個網址。
 
-### 8.1 實測結果（2026-12-15，雲端測試機）
+### 7.1 實測結果（2026-12-15，雲端測試機）
 
 我們用附錄的三個檔案試做過：
 - image 約 1.35 GB。以 uid 1006、gid 1002 啟動後，網頁、Redis、背景工作都正常，`/api/healthz` 正常回應。
 - Docker 預設權限下 apptainer 無法執行；加上上面三個 `--security-opt` 後可以，讀取 `.sif` 映像還需要 `--device /dev/fuse`。
 - 未測試：GPU 與二級、三級 pipeline。
 
-## 9. 需要 B200 管理者協助的事項
+## 8. 需要 B200 管理者協助的事項
 
 平台帳號沒有 sudo，下列事情要請管理者處理：
 
@@ -180,8 +162,8 @@ docker run -d --name ngs-ui --hostname b200 --restart unless-stopped \
 2. **把 datalake 掛在 `/datalake_Intermediate` 與 `/datalake_Raw`（和 DGX 相同位置）。**
    理由：平台在個案紀錄裡存的是這個路徑。掛在別處的話，B200 會找不到這些檔案。
 
-3. **用第 8 節的參數啟動容器，並允許容器使用 `/dev/fuse` 與放寬 seccomp、apparmor。**
-   理由：啟動 Docker 需要管理者權限；放寬的原因見第 8 節。主機上的 `/dev/fuse` 要讓一般使用者可讀寫（Ubuntu 預設就是）。
+3. **用第 7 節的參數啟動容器，並允許容器使用 `/dev/fuse` 與放寬 seccomp、apparmor。**
+   理由：啟動 Docker 需要管理者權限；放寬的原因見第 7 節。主機上的 `/dev/fuse` 要讓一般使用者可讀寫（Ubuntu 預設就是）。
 
 4. **讓容器開機自動啟動（`--restart unless-stopped`），並固定主機名稱為 b200。**
    理由：平台帳號沒辦法自己設定開機啟動，需要由 Docker 負責。用一般 Docker 時不需要另外開 linger；若用的是 rootless Docker 或 Podman，則仍要開 linger（見下方）。
@@ -190,12 +172,12 @@ docker run -d --name ngs-ui --hostname b200 --restart unless-stopped \
    理由：使用者用瀏覽器連這個埠進平台。
 
 **如果不用 Docker**，而是直接在 B200 主機上執行（和 DGX 一樣），需要管理者的事情改成下面兩項：
-- **主機裝好 apptainer**，平台要用它執行第 5 節的容器。
+- **主機裝好 apptainer**，平台要用它執行 pipeline 的容器。
 - **對 n102968 執行一次 `sudo loginctl enable-linger n102968`**。理由：平台帳號可以自己設定服務，但沒有開 linger 的話，帳號登出後服務就會被關掉，主機重開機後也不會自己啟動。開了以後，服務才會一直在背景執行。
 
 ## 附錄：我們試做成功的檔案
 
-以下三個檔案放在同一個資料夾，執行 `docker build -t ngs-ui-runtime:1 .` 即可建置。啟動腳本（附錄 A）建議直接使用；Dockerfile（附錄 C）供參考，可依你們的習慣改寫，只要符合第 6、7 節的需求。
+以下三個檔案放在同一個資料夾，執行 `docker build -t ngs-ui-runtime:1 .` 即可建置。啟動腳本（附錄 A）建議直接使用；Dockerfile（附錄 C）供參考，可依你們的習慣改寫，只要符合第 5、6 節的需求。
 
 ### 附錄 A：啟動腳本 entrypoint.sh
 
