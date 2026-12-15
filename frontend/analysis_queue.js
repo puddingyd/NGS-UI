@@ -18,12 +18,11 @@ export const SAMPLE_TYPES = [
   {key: 'selfpay', label: '自費', title: 'YYWE 開頭（自費檢體）'},
 ];
 
+// 二級未完成＝沒有 SNV VCF、沒有 gCNV 或 gCNV 早於 BAM（後端已合併成同一個原因）。
 export const SECONDARY_REASONS = [
-  {key: 'no_secondary', label: '未跑二級', reason: '有 FASTQ，還沒有二級結果'},
-  {key: 'incomplete', label: '未完成', reason: '二級沒有完成（沒有 SNV VCF）'},
-  {key: 'before_fix', label: '修正前', reason: '二級早於 alt-aware 修正'},
-  {key: 'no_gcnv', label: '無 gCNV', reason: '二級沒有 gCNV'},
-  {key: 'gcnv_old', label: 'gCNV 舊', reason: 'gCNV 早於 BAM'},
+  {key: 'not_done', label: '二級未跑／未完成', title: '有 FASTQ 還沒跑二級，或二級未完成（沒有 SNV VCF、沒有 gCNV、gCNV 早於 BAM）',
+    reasons: ['有 FASTQ，還沒有二級結果', '二級未完成']},
+  {key: 'before_fix', label: '修正前', title: '二級早於 alt-aware 修正', reasons: ['二級早於 alt-aware 修正']},
 ];
 
 export function sampleType(sampleId) {
@@ -33,7 +32,7 @@ export function sampleType(sampleId) {
 }
 
 export function reasonKey(reason) {
-  return SECONDARY_REASONS.find(r => r.reason === reason)?.key || '';
+  return SECONDARY_REASONS.find(r => r.reasons.includes(reason))?.key || '';
 }
 
 // types / reasons: Set of keys to keep; null = no filter. Rows whose type or
@@ -153,7 +152,7 @@ export function setupAnalysisQueue(deps) {
       query: $('analysis-queue-search')?.value, hideRunning: $('analysis-queue-hide-running')?.checked,
       types: state.types, reasons: state.reasons,
     });
-    const chip = (group, item, n, on) => `<label class="filter-toggle aq-filter" title="${esc(item.title || item.reason)}">`
+    const chip = (group, item, n, on) => `<label class="filter-toggle aq-filter" title="${esc(item.title)}">`
       + `<input type="checkbox" data-filter="${group}" value="${item.key}" ${on ? 'checked' : ''}>`
       + `<span>${esc(item.label)} <span class="muted">${n}</span></span></label>`;
     box.innerHTML = SAMPLE_TYPES.map(t => chip('types', t, counts.types[t.key] || 0, state.types.has(t.key))).join('')
@@ -185,7 +184,7 @@ export function setupAnalysisQueue(deps) {
     $('analysis-queue-title').textContent = kind === 'secondary' ? '待分析清單：二級' : '待分析清單：三級';
     $('analysis-queue-col-source').textContent = kind === 'secondary' ? 'FASTQ 批次' : '二級批次 → 三級 ID';
     $('analysis-queue-note').textContent = kind === 'secondary'
-      ? `YYW／YYWE 檢體（不含 T）：有 FASTQ 還沒跑二級，或二級要重跑（${state.data?.since || '2026-11-30'} alt-aware 修正前、沒有 gCNV、gCNV 早於 BAM）。帶入的是最新一次 FASTQ。`
+      ? `YYW／YYWE 檢體（不含 T）：有 FASTQ 還沒跑二級，或二級要重跑（${state.data?.since || '2026-11-30'} alt-aware 修正前，或二級未完成：沒有 SNV VCF、沒有 gCNV、gCNV 早於 BAM）。帶入的是最新一次 FASTQ。`
       : 'YYW／YYWE 檢體（不含 T）：二級已是新版、但還沒跑三級，或三級早於二級。二級還要重跑的檢體列在二級清單。';
     $('analysis-queue-meta').textContent = meta();
     renderFilters();

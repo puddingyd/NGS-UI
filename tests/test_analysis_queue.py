@@ -102,8 +102,8 @@ def test_scan_reasons(env):
     assert sec_reasons == {
         "26WE0200": "有 FASTQ，還沒有二級結果",
         "25WE0001": "二級早於 alt-aware 修正",
-        "26WE0300": "二級沒有 gCNV",
-        "26WE0301": "gCNV 早於 BAM",
+        "26WE0300": "二級未完成",
+        "26WE0301": "二級未完成",
     }
     ter_reasons = {r["sample_id"]: r["reason"] for r in data["tertiary"]}
     assert ter_reasons == {
@@ -182,6 +182,14 @@ def test_cache_roundtrip(env):
     assert not aq.stale(data)
     view = aq.view(data)
     assert view["refreshing"] is False
+
+
+def test_view_maps_old_reasons():
+    data = {"secondary": [{"sample_id": "26WE1", "reason": "二級沒有 gCNV"},
+                          {"sample_id": "26WE2", "reason": "gCNV 早於 BAM"},
+                          {"sample_id": "26WE3", "reason": "二級早於 alt-aware 修正"}], "tertiary": []}
+    reasons = [r["reason"] for r in aq.view(data)["secondary"]]
+    assert reasons == ["二級未完成", "二級未完成", "二級早於 alt-aware 修正"]
 
 
 def test_secondary_finish_refreshes_queue_once_per_attempt(tmp_path, monkeypatch):

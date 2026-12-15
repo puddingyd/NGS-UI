@@ -8,7 +8,7 @@ const mod = import('data:text/javascript;base64,' + Buffer.from(source).toString
 const secondary = [
   {sample_id: '26WE0200', reason: '有 FASTQ，還沒有二級結果', reagent: 'new', fastq: {fastq_1: '/r/a_R1.fastq.gz', run: '261201_RUN'}, times: {}},
   {sample_id: '25WE0100', reason: '二級早於 alt-aware 修正', reagent: 'old', fastq: null, batch: 'WES_25', times: {bam: '2026-10-01 10:00'}},
-  {sample_id: '26WE0201', reason: '二級沒有 gCNV', reagent: 'new', fastq: {fastq_1: '/r/b_R1.fastq.gz', run: 'R'}, running: true, times: {}},
+  {sample_id: '26WE0201', reason: '二級未完成', reagent: 'new', fastq: {fastq_1: '/r/b_R1.fastq.gz', run: 'R'}, running: true, times: {}},
 ];
 
 test('filter by text and hide running rows', async () => {
@@ -60,14 +60,15 @@ test('secondary filters: 研究 (YYW) / 自費 (YYWE) and each reason', async ()
   assert.equal(sampleType('26WE0200'), 'selfpay');
   assert.equal(sampleType('26W0003'), 'research');
   assert.equal(sampleType('26WA0001'), '');
-  const rows = [...secondary, {sample_id: '26W0003', reason: 'gCNV 早於 BAM', times: {}}];
+  const rows = [...secondary, {sample_id: '26W0003', reason: '二級未完成', times: {}}];
   const ids = opts => filterRows(rows, opts).map(r => r.sample_id);
   assert.deepEqual(ids({types: new Set(['research'])}), ['26W0003']);
   assert.deepEqual(ids({types: new Set(['selfpay'])}), ['26WE0200', '25WE0100', '26WE0201']);
-  assert.deepEqual(ids({reasons: new Set(['before_fix', 'gcnv_old'])}), ['25WE0100', '26W0003']);
+  assert.deepEqual(ids({reasons: new Set(['before_fix'])}), ['25WE0100']);
+  assert.deepEqual(ids({reasons: new Set(['not_done'])}), ['26WE0200', '26WE0201', '26W0003']);
   assert.deepEqual(ids({types: new Set(), reasons: new Set(SECONDARY_REASONS.map(r => r.key))}), []);
   // every reason the backend writes has a filter
-  for (const r of ['有 FASTQ，還沒有二級結果', '二級沒有完成（沒有 SNV VCF）', '二級早於 alt-aware 修正', '二級沒有 gCNV', 'gCNV 早於 BAM']) {
+  for (const r of ['有 FASTQ，還沒有二級結果', '二級未完成', '二級早於 alt-aware 修正']) {
     assert.ok(reasonKey(r), r);
   }
   // unknown reasons are never hidden
@@ -76,21 +77,20 @@ test('secondary filters: 研究 (YYW) / 自費 (YYWE) and each reason', async ()
 
 test('filter counts follow the other checkboxes', async () => {
   const {filterCounts, SECONDARY_REASONS} = await mod;
-  const rows = [...secondary, {sample_id: '26W0003', reason: 'gCNV 早於 BAM', times: {}}];
+  const rows = [...secondary, {sample_id: '26W0003', reason: '二級未完成', times: {}}];
   const all = new Set(SECONDARY_REASONS.map(r => r.key));
   let c = filterCounts(rows, {types: new Set(['research', 'selfpay']), reasons: all});
   assert.deepEqual(c.types, {selfpay: 3, research: 1});
-  assert.equal(c.reasons.no_secondary, 1);
-  // 取消「未跑二級」：自費少 1；原因的數字不受自己這組影響
-  c = filterCounts(rows, {types: new Set(['research', 'selfpay']), reasons: new Set([...all].filter(k => k !== 'no_secondary'))});
-  assert.equal(c.types.selfpay, 2);
-  assert.equal(c.reasons.no_secondary, 1);
-  // 只看研究：自費的原因都變 0
+  assert.deepEqual(c.reasons, {not_done: 3, before_fix: 1});
+  // 取消「二級未跑／未完成」：自費少 2；原因的數字不受自己這組影響
+  c = filterCounts(rows, {types: new Set(['research', 'selfpay']), reasons: new Set([...all].filter(k => k !== 'not_done'))});
+  assert.equal(c.types.selfpay, 1);
+  assert.equal(c.reasons.not_done, 3);
+  // 只看研究：自費的原因不算
   c = filterCounts(rows, {types: new Set(['research']), reasons: all});
-  assert.equal(c.reasons.no_secondary || 0, 0);
-  assert.equal(c.reasons.gcnv_old, 1);
-  // 隱藏分析中與搜尋也算
+  assert.deepEqual(c.reasons, {not_done: 1});
+  // 隱藏分析中也算
   c = filterCounts(rows, {hideRunning: true, types: new Set(['research', 'selfpay']), reasons: all});
   assert.equal(c.types.selfpay, 2);
-  assert.equal(c.reasons.no_gcnv || 0, 0);
+  assert.equal(c.reasons.not_done, 2);
 });

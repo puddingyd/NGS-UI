@@ -183,17 +183,29 @@ def _tertiary_records() -> list[dict]:
 
 
 # ── scan ─────────────────────────────────────────────────────────────────
+REASON_NO_SECONDARY = "有 FASTQ，還沒有二級結果"
+REASON_INCOMPLETE = "二級未完成"
+REASON_BEFORE_FIX = "二級早於 alt-aware 修正"
+# Reason texts written by earlier versions (still in an old cache file).
+_OLD_REASONS = {
+    "二級沒有完成（沒有 SNV VCF）": REASON_INCOMPLETE,
+    "二級沒有 gCNV": REASON_INCOMPLETE,
+    "gCNV 早於 BAM": REASON_INCOMPLETE,
+}
+
+
 def _secondary_reason(latest: dict | None, since: float) -> str:
+    """No SNV VCF, no gCNV, or a gCNV older than the BAM all count as 二級未完成."""
     if latest is None:
-        return "有 FASTQ，還沒有二級結果"
+        return REASON_NO_SECONDARY
     if latest["vcf_mtime"] is None:
-        return "二級沒有完成（沒有 SNV VCF）"
+        return REASON_INCOMPLETE
     if (latest["analyzed"] or 0) < since:
-        return "二級早於 alt-aware 修正"
+        return REASON_BEFORE_FIX
     if latest["gcnv_mtime"] is None:
-        return "二級沒有 gCNV"
+        return REASON_INCOMPLETE
     if latest["bam_mtime"] is not None and latest["gcnv_mtime"] < latest["bam_mtime"]:
-        return "gCNV 早於 BAM"
+        return REASON_INCOMPLETE
     return ""
 
 
@@ -458,7 +470,8 @@ def view(data: dict) -> dict:
     secondary_running = _running_secondary()
     tertiary_running = _running_tertiary()
     out = dict(data)
-    out["secondary"] = [{**row, "running": row["sample_id"] in secondary_running}
+    out["secondary"] = [{**row, "reason": _OLD_REASONS.get(row.get("reason"), row.get("reason")),
+                         "running": row["sample_id"] in secondary_running}
                         for row in data.get("secondary") or []]
     out["tertiary"] = [{**row, "running": bool({row["sample_id"], row["ui_sample_id"]} & tertiary_running)}
                        for row in data.get("tertiary") or []]
