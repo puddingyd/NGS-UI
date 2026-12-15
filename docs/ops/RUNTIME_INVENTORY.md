@@ -1,6 +1,6 @@
 # NGS-UI 執行環境盤點與 B200 容器（2026-12-15）
 
-這份文件整理三級分析網頁、三級後處理與其他平台功能用到的套件、外部工具、容器和資料，並標示每一項的來源。另外說明 B200 的 Dockerfile 草稿，以及不用 sudo 啟動平台的做法。
+這份文件整理三級分析網頁、三級後處理與其他平台功能用到的套件、外部工具、容器和資料，並標示每一項的來源。B200 不跑 PRS，所以 PRS 用的工具與資料不列入。另外說明 B200 的 Dockerfile 草稿，以及不用 sudo 啟動平台的做法。
 
 版本依 2026-12-15 在 DGM（server）與 DGX（dgx2）執行 `scripts/runtime_inventory.sh` 的結果。這支腳本唯讀，不寫任何檔案。之後版本有變時，重跑一次更新本文件即可：
 
@@ -38,7 +38,6 @@ host env 檔裡有秘密，腳本只讀其中的路徑類設定：`PATH`、`NGS_
 | **P：原本二級／三級 pipeline** | Nextflow pipeline（`tertiary_code`、`pipeline_code`）本來就在用，平台直接呼叫或沿用。 |
 | **S：系統原本就有** | 作業系統或管理者已安裝，平台只是呼叫。 |
 | **N：做平台時新裝** | 為平台（含三級後處理）另外安裝的套件、容器或工具。 |
-| **R：研究專案帶來** | 原本是獨立的研究專案（INTERVENE PRS），後來搬進平台。 |
 
 ## 2. Python 套件（N）
 
@@ -64,7 +63,7 @@ host env 檔裡有秘密，腳本只讀其中的路徑類設定：`PATH`、`NGS_
 | openpyxl / et_xmlfile | 3.1.5 / 2.0.0 | OMIM.xlsx、個案清單 xlsx |
 | Pillow | 10.4.0 | Documents 圖片預覽 |
 | polars / polars-runtime-32 | 1.42.1 | GPN-Star 分數查詢（Research-only） |
-| numpy | 2.5.5 | 表型知識庫與引擎 |
+| numpy | 2.5.5 | 表型引擎：建 HPO 知識庫（「更新 HPO」）、HPO 預測按鈕、In-house prioritization 的表型分數 |
 
 Python 內建的 SQLite 版本：DGM 3.45.1、DGX 3.54.1。
 
@@ -87,14 +86,18 @@ Python 內建的 SQLite 版本：DGM 3.45.1、DGX 3.54.1。
 | rsync | 3.2.8 | 3.2.3 | S | reference 母本同步（只在 DGM） |
 | apptainer（singularity） | 1.5.5 | 1.4.5 | S | 平台大部分工具都以容器執行（見第 4 節） |
 | Java | Temurin 21.0.7（`/opt/java/21.0.7-tem`） | 17.0.17（`/opt/java/jdk-17.0.17+10`） | S／N | Exomiser、LIRICAL、Nextflow |
-| Nextflow | 25.04.3（`/usr/local/bin/nextflow`） | 待確認（`/opt/nextflow/nextflow`） | P | 三級分析、PRS |
+| Nextflow | 25.04.3（`/usr/local/bin/nextflow`） | 待確認（`/opt/nextflow/nextflow`） | P | 二級、三級分析（見下方說明） |
 | bcftools／samtools／htslib（tabix、bgzip） | 1.19／1.19.2／1.19（Ubuntu 套件） | 1.23.1／1.23.1／1.23（`~/bin` 包裝容器） | S（DGM）／N（DGX） | 院內 AF、GIAB、SpliceAI 查表、IGV BAF、規則引擎參考表 |
 | redis-server | 7.0.15（系統） | `redis_7.4.sif`（容器） | S（DGM）／N（DGX） | 工作佇列 |
 | NVIDIA driver | 580.196.07 | 535.54.03 | S | Pangolin、Parabricks（pipeline 的 GPU 步驟） |
 
 **DGX 的 Nextflow 版本還不知道**：DGX 直接執行 `nextflow -version` 時會試著上網下載而失敗。三級分析是先載入 pipeline 的環境腳本（`NGS2ndAnalysis_env.sh`）再跑 Nextflow，環境腳本應該會指定 `NXF_HOME` 或版本。新版盤點腳本會先載入環境腳本、以離線模式讀版本，並列出 framework 與 assets；請在 DGX 再跑一次確認。
 
-DGM 的 `NXF_HOME` 裡有 `pgscatalog/pgsc_calc`（PRS 用）。離線的主機（DGX、B200）也要有這份 assets，Nextflow 才不會去下載。
+**Nextflow 在平台上只用來跑二級、三級 pipeline**：
+- 網頁的「三級分析」：主流程，以及 Research-only 時 flank rescue 補跑的那次三級註解（用的是同一份三級程式）。
+- 網頁的「二級分析」：在 DGX 上用 tmux 啟動二級 pipeline。
+
+平台自己的後處理、規則引擎和報告都不用 Nextflow。
 
 ## 4. 容器映像
 
@@ -112,7 +115,6 @@ DGM 的 `NXF_HOME` 裡有 `pgscatalog/pgsc_calc`（PRS 用）。離線的主機�
 | `genebe.sif` | N | GeneBe 線上 API，放在平台 reference 根目錄；離線主機不使用 |
 | `redis_7.4.sif` | N | DGX 的 Redis，放在 `NGS_UI/containers` |
 | `glnexus.sif` | N | 院內 AF 資料庫建置工具（研究用） |
-| `pgscatalog-plink2-2.00a5.10.img`、`pgscatalog-utils-2.0.4.img` | R | PRS（pgsc_calc v2.3.0） |
 
 前 7 個 P 類映像由 `ngs_ui_reference.py import-containers` 複製到 DGM 的 `/home/pipeline/reference/hg38/ngs_ui/containers/`；找不到時改用 `nextflow_containers`。
 
@@ -152,7 +154,7 @@ DGM 本機另有一份 `/home/pipeline/nextflow_containers`。
 | 變異註解 | GeneBe DB 與 SQLite、GPN-MSA、GPN-Star M／V、SpliceAI、LitVar2、ClinVar latest 與名稱表、ClinVar chrM、院內 AF |
 | ACMG 規則引擎 | acmg_refs、clinvar_cases、gene_af |
 | 其他註解來源 | GIAB stratification、MANE、`cds_combined.bed` |
-| 工具資料與模型 | Exomiser／LIRICAL 資料、PRS 模型 |
+| 工具資料 | Exomiser／LIRICAL 資料 |
 
 **放在 `NGS_UI_HOME`（datalake）**：HPO／Orphanet／MONDO 知識庫、OMIM 資料庫、個案資料、帳號資料庫。
 
@@ -230,10 +232,10 @@ docker run -d --name ngs-ui --hostname b200 --restart unless-stopped \
 
 2. **使用者與群組**：uid、gid 必須與 datalake 上的檔案擁有者一致。DGM、DGX 都是 n102968＝1006、dgm_nckuh＝1002，image 預設也是這兩個值；B200 不同時，建置時改 `NGS_UID`、`NGS_GID`。**uid 一定要寫進 image**，apptainer 遇到 `/etc/passwd` 沒有的 uid 會直接拒絕執行（已實測）。
 3. **`--hostname b200` 要固定**：平台依主機名稱記錄「哪一台在服務」。每次重開都換名字的話，會被誤認成另一台機器。
-4. **重開容器會中斷執行中的三級分析**：三級分析、PRS、Somatic 的工作程序都在同一個容器內。停止或重開容器前，要先確認沒有工作在跑。
+4. **重開容器會中斷執行中的三級分析**：三級分析、Somatic 的工作程序都在同一個容器內。停止或重開容器前，要先確認沒有工作在跑。
 5. **離線**：
    - Nextflow 用的是自帶完整檔案的 `-dist` 版，不必連網下載本體。
-   - PRS 用的 `pgscatalog/pgsc_calc` assets，以及 pipeline 用到的 Nextflow plugin，要先從 DGM 的 `~/.nextflow` 複製到 B200 可讀的位置，再設 `NXF_HOME`（或由三級環境腳本指定），並設 `NXF_OFFLINE=true`。
+   - pipeline 若用到 Nextflow plugin，要先從 DGX 的 `NXF_HOME` 複製到 B200 可讀的位置，再設 `NXF_HOME`（或由三級環境腳本指定），並設 `NXF_OFFLINE=true`。
    - b200.env 要設 `NGS_UI_OFFLINE=1`（同 DGX）。
 6. **版本固定**：Python 套件已鎖定在 `requirements.lock`（DGM 的 `pip freeze`）。DGM 的套件改版後，要重新產生這個檔案。Nextflow 與 apptainer 用 build-arg 對齊；若 pipeline 在 DGX 用的 Nextflow 版本與 DGM 不同，以實際跑 pipeline 的版本為準。
 7. **bcftools 等工具版本**：image 和 DGM 一樣是 Ubuntu 的 1.19，DGX 則用 1.23.1 容器包裝，兩台都正常運作。平台在 PATH 上用到 view、norm、index、sort、query、annotate、merge、depth 等子指令。

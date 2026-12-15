@@ -36,7 +36,7 @@ RUN apt-get update \
  && rm -f /tmp/apptainer.deb \
  && rm -rf /var/lib/apt/lists/*
 
-# Nextflow (self-contained dist; tertiary pipeline and PRS pgsc_calc).
+# Nextflow (self-contained dist; secondary and tertiary pipelines).
 RUN mkdir -p /opt/nextflow \
  && curl -fsSL -o /opt/nextflow/nextflow \
         "https://github.com/nextflow-io/nextflow/releases/download/v${NEXTFLOW_VERSION}/nextflow-${NEXTFLOW_VERSION}-dist" \
