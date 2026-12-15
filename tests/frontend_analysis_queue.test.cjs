@@ -73,3 +73,24 @@ test('secondary filters: 研究 (YYW) / 自費 (YYWE) and each reason', async ()
   // unknown reasons are never hidden
   assert.equal(filterRows([{sample_id: '26WE1', reason: '新原因'}], {reasons: new Set()}).length, 1);
 });
+
+test('filter counts follow the other checkboxes', async () => {
+  const {filterCounts, SECONDARY_REASONS} = await mod;
+  const rows = [...secondary, {sample_id: '26W0003', reason: 'gCNV 早於 BAM', times: {}}];
+  const all = new Set(SECONDARY_REASONS.map(r => r.key));
+  let c = filterCounts(rows, {types: new Set(['research', 'selfpay']), reasons: all});
+  assert.deepEqual(c.types, {selfpay: 3, research: 1});
+  assert.equal(c.reasons.no_secondary, 1);
+  // 取消「未跑二級」：自費少 1；原因的數字不受自己這組影響
+  c = filterCounts(rows, {types: new Set(['research', 'selfpay']), reasons: new Set([...all].filter(k => k !== 'no_secondary'))});
+  assert.equal(c.types.selfpay, 2);
+  assert.equal(c.reasons.no_secondary, 1);
+  // 只看研究：自費的原因都變 0
+  c = filterCounts(rows, {types: new Set(['research']), reasons: all});
+  assert.equal(c.reasons.no_secondary || 0, 0);
+  assert.equal(c.reasons.gcnv_old, 1);
+  // 隱藏分析中與搜尋也算
+  c = filterCounts(rows, {hideRunning: true, types: new Set(['research', 'selfpay']), reasons: all});
+  assert.equal(c.types.selfpay, 2);
+  assert.equal(c.reasons.no_gcnv || 0, 0);
+});

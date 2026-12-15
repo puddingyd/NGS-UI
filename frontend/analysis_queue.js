@@ -51,6 +51,18 @@ export function filterRows(rows, {query = '', hideRunning = false, types = null,
   });
 }
 
+// 每個勾選項旁的數字：套用其他篩選（搜尋、隱藏分析中、另一組勾選）之後，
+// 屬於該項的檢體數。同一組內的勾選不影響自己這組的數字，所以取消勾選的項目
+// 仍看得到勾回來會多出幾個。
+export function filterCounts(rows, {query = '', hideRunning = false, types = null, reasons = null} = {}) {
+  const byType = filterRows(rows, {query, hideRunning, reasons});
+  const byReason = filterRows(rows, {query, hideRunning, types});
+  const tally = (list, keyOf) => list.reduce((acc, row) => {
+    const k = keyOf(row); if (k) acc[k] = (acc[k] || 0) + 1; return acc;
+  }, {});
+  return {types: tally(byType, r => sampleType(r.sample_id)), reasons: tally(byReason, r => reasonKey(r.reason))};
+}
+
 export function canImport(kind, row) {
   if (!row || row.running) return false;
   return kind === 'secondary' ? !!(row.fastq && row.fastq.fastq_1) : !!(row.vcf && row.vcf.path);
@@ -131,20 +143,22 @@ export function setupAnalysisQueue(deps) {
     ...(state.kind === 'secondary' ? {types: state.types, reasons: state.reasons} : {}),
   });
 
-  // 勾選篩選（只有二級）：每項後面是該類別的檢體數。
+  // 勾選篩選（只有二級）：每項後面是套用其他篩選後該類別的檢體數。
   function renderFilters() {
     const box = $('analysis-queue-filters');
     if (!box) return;
     box.hidden = state.kind !== 'secondary';
     if (box.hidden) { box.innerHTML = ''; return; }
-    const rows = state.data?.secondary || [];
-    const count = (fn) => rows.filter(fn).length;
+    const counts = filterCounts(state.data?.secondary || [], {
+      query: $('analysis-queue-search')?.value, hideRunning: $('analysis-queue-hide-running')?.checked,
+      types: state.types, reasons: state.reasons,
+    });
     const chip = (group, item, n, on) => `<label class="filter-toggle aq-filter" title="${esc(item.title || item.reason)}">`
       + `<input type="checkbox" data-filter="${group}" value="${item.key}" ${on ? 'checked' : ''}>`
       + `<span>${esc(item.label)} <span class="muted">${n}</span></span></label>`;
-    box.innerHTML = SAMPLE_TYPES.map(t => chip('types', t, count(r => sampleType(r.sample_id) === t.key), state.types.has(t.key))).join('')
+    box.innerHTML = SAMPLE_TYPES.map(t => chip('types', t, counts.types[t.key] || 0, state.types.has(t.key))).join('')
       + '<span class="aq-filter-sep" aria-hidden="true"></span>'
-      + SECONDARY_REASONS.map(r => chip('reasons', r, count(x => x.reason === r.reason), state.reasons.has(r.key))).join('');
+      + SECONDARY_REASONS.map(r => chip('reasons', r, counts.reasons[r.key] || 0, state.reasons.has(r.key))).join('');
   }
 
   function meta() {

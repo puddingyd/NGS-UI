@@ -85,8 +85,11 @@ const server=http.createServer((req,res)=>{
     assert.equal(await page.$eval('#analysis-queue-rows input[data-key="25WE0100"]',e=>e.disabled),true);
     // 篩選：取消「未跑二級」後 26WE0200 隱藏，再勾回來.
     assert.equal(await page.isVisible('#analysis-queue-filters'),true);
+    const selfpayCount = () => page.textContent('#analysis-queue-filters input[value="selfpay"] + span .muted');
+    const before = Number(await selfpayCount());
     await page.uncheck('#analysis-queue-filters input[value="no_secondary"]');
     assert.equal(await page.$('#analysis-queue-rows input[data-key="26WE0200"]'),null);
+    assert.equal(Number(await selfpayCount()), before - 1);
     await page.screenshot({path:'/tmp/aq_filters.png'});
     await page.check('#analysis-queue-filters input[value="no_secondary"]');
     await page.waitForSelector('#analysis-queue-rows input[data-key="26WE0200"]');
