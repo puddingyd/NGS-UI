@@ -455,6 +455,7 @@ def sync_cases(store: CnvRecurrence, root: Path, sample_ids=None, *, force: bool
                             if p.is_dir() and not p.name.startswith((".", "_")))
     summary = {"added": [], "updated": [], "unchanged": [], "skipped": {}, "removed": []}
     seen = set()
+    seen_info: dict[str, tuple[str, str]] = {}
     for index, sid in enumerate(sample_ids, 1):
         if progress:
             progress(index, len(sample_ids), sid)
@@ -467,6 +468,7 @@ def sync_cases(store: CnvRecurrence, root: Path, sample_ids=None, *, force: bool
                 summary["removed"].append(sid)
             continue
         seen.add(sid)
+        seen_info[sid] = (info["reagent"], info["patient"])
         old = store.stored_signature(sid)
         if old == info["signature"] and not force:
             summary["unchanged"].append(sid)
@@ -480,8 +482,23 @@ def sync_cases(store: CnvRecurrence, root: Path, sample_ids=None, *, force: bool
             if not dry_run:
                 store.remove_sample(sid)
             summary["removed"].append(sid)
-    summary["patients"] = store.group_patients()
+    if dry_run:
+        summary["patients"] = _projected_patients(store, summary, seen_info)
+    else:
+        summary["patients"] = store.group_patients()
     return summary
+
+
+def _projected_patients(store: CnvRecurrence, summary: dict, seen_info: dict) -> dict[str, int]:
+    """Patients per group the table would have after this (dry) run."""
+    removed = set(summary["removed"])
+    rows = {sid: (reagent, patient) for sid, reagent, patient in store.conn.execute(
+        "SELECT sample_id, reagent, patient_key FROM samples") if sid not in removed}
+    rows.update(seen_info)
+    out = {g: set() for g in REAGENT_GROUPS}
+    for reagent, patient in rows.values():
+        out.setdefault(reagent, set()).add(patient)
+    return {g: len(v) for g, v in out.items()}
 
 
 def update_locked(sample_ids=None, *, remove=(), db: Path | None = None, root: Path | None = None,

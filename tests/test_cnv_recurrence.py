@@ -184,3 +184,15 @@ def test_no_table_yet(tmp_path):
     make_case(root, "25WE0001-nckuh", [])
     info = cr.annotate("25WE0001-nckuh", {}, db=tmp_path / "none.sqlite", sample_dir=root / "25WE0001-nckuh")
     assert not info["enabled"] and "尚未建立" in info["reason"]
+
+
+def test_dry_run_reports_projected_patients(tmp_path):
+    root = tmp_path / "tertiary_output"
+    root.mkdir()
+    db = tmp_path / "cnv.sqlite"
+    make_case(root, "25WE0001-nckuh", [("chr1", 3001, 8100, "DEL", 1)], mrn="A")
+    make_case(root, "26WE0150-nckuh", [], mrn="B")
+    make_case(root, "26WE0151-nckuh", [], mrn="B")       # same patient
+    dry = cr.update_locked(None, db=db, root=root, prune=True, dry_run=True, roster={})
+    assert len(dry["added"]) == 3 and dry["patients"] == {"old": 1, "new": 1}
+    assert cr.status(db)["patients"] == {"old": 0, "new": 0}

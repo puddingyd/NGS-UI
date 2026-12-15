@@ -92,7 +92,7 @@ def main(argv=None) -> int:
         state = "畫面會顯示" if n >= cr.MIN_PATIENTS + 1 else f"未滿 {cr.MIN_PATIENTS} 人，畫面不顯示"
         print(f"{cr.REAGENT_LABEL[group]}：{n} 位病人（{state}）", file=sys.stderr)
     if args.dry_run:
-        print("（dry run：沒有寫入；上面的人數是目前表內人數）", file=sys.stderr)
+        print("（dry run：沒有寫入；上面是寫入後會有的人數）", file=sys.stderr)
     return 0
 
 
