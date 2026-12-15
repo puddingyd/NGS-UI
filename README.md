@@ -1,6 +1,6 @@
 # NGS 分析平台 (NGS-UI)
 
-**v10.143** CNV 院內頻率（NCKUH WES gCNV）：只計 2026-11-30 alt-aware 修正後二級＋三級都重跑的 YYW／YYWE 個案，依新／舊試劑分兩群各自計算，同群滿 100 人才顯示；≥2% 且 ≥3 人標「院內常見」並預設隱藏（判讀者 1/2/C 或手動 P/LP 照常顯示）。三級發布後自動更新，部署後以 `scripts/update_cnv_recurrence.py --all` 補算。
+**v10.143** CNV 院內頻率（NCKUH WES gCNV）：只計 2026-11-30 alt-aware 修正後二級＋三級都重跑的 YYW／YYWE 個案，依新／舊試劑分兩群各自計算，同群滿 100 人才顯示；≥2% 且 ≥3 人標「院內常見」並預設隱藏（本個案判讀者 1/2/C 或手動 P/LP 照常顯示；其他個案把同一事件標為 1 也照常顯示）。三級發布後自動更新，部署後以 `scripts/update_cnv_recurrence.py --all` 補算。
 
 **v10.140** In-house ACMG 規則升 `ngsui-acmg-v1.21`：開啟 PM6（從 ClinVar 推定 de novo），PS4 與 PM6 可同時給（ClinGen SVI de novo 建議原文沒有限制兩者同時使用）。部署後需 `build_engine_results.py --all --force` 重算。
 

@@ -263,6 +263,11 @@ def save(sample_id: str, payload: dict, *, user: dict | None = None) -> dict:
     except Exception as e:
         print(f"[manual-acmg] observation sync failed for {sample_id}: {e}", flush=True)
     try:
+        from . import cnv_recurrence
+        cnv_recurrence.sync_marked(sample_id, meta.get("status") or {})
+    except Exception as e:
+        print(f"[cnv-recurrence] causative sync failed for {sample_id}: {e}", flush=True)
+    try:
         from . import sample_loader
         sample_loader.update_case_table_row(sample_id)
     except Exception as e:

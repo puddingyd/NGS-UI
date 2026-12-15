@@ -77,6 +77,12 @@ def _warm_caches() -> None:
         manual_acmg.backfill_observations_from_samples()
     except Exception:
         pass
+    try:
+        from .services import cnv_recurrence
+        changed = cnv_recurrence.backfill_marked()
+        logger.info("cnv recurrence causative backfill: changed=%d", changed)
+    except Exception:
+        logger.exception("cnv recurrence causative backfill failed")
     # Parse hp.obo (~17 k terms) and load phenotype_to_genes.txt (~1 M
     # rows) once so subsequent requests don't pay the I/O cost.
     hpo_ontology.load()

@@ -104,6 +104,11 @@ def _delete(lis_id: str, *, delete_pipeline_output: bool = False) -> dict:
         manual_acmg.remove_sample_observations(lis_id)
     except Exception:
         pass
+    try:
+        from . import cnv_recurrence
+        cnv_recurrence.forget_marked(lis_id)
+    except Exception:
+        pass
 
     if delete_pipeline_output:
         from . import dragen_jobs

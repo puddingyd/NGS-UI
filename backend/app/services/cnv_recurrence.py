@@ -17,6 +17,9 @@ the rules the user chose after the 2026-12-14 surveys
   the other patient's segments (AnnotSV does the same for benign regions).
   Without captured bases the genomic bp are used instead.
 * Common = ≥2% of the group's patients and ≥3 patients.
+* A common event stays visible in a case when another case marked the same
+  event as Causative (status 1); :func:`sync_marked` keeps that list from the
+  saved reports (user, 2026-12-15).
 
 The table is updated after tertiary publication and pruned when pipeline
 output is deleted; ``scripts/update_cnv_recurrence.py --all`` backfills.
@@ -392,6 +395,12 @@ class CnvRecurrence:
                 sample_id TEXT NOT NULL, chrom TEXT NOT NULL, sv_type TEXT NOT NULL,
                 start INTEGER NOT NULL, end INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS segments_sample ON segments(sample_id);
+            CREATE TABLE IF NOT EXISTS marked (
+                sample_id TEXT PRIMARY KEY, signature TEXT NOT NULL, updated_at TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS marked_events (
+                sample_id TEXT NOT NULL, event_id TEXT NOT NULL, chrom TEXT NOT NULL,
+                sv_type TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS marked_events_sample ON marked_events(sample_id);
             """
         )
 
@@ -439,6 +448,31 @@ class CnvRecurrence:
                 "SELECT reagent, COUNT(DISTINCT patient_key) FROM samples GROUP BY reagent"):
             out[reagent] = n
         return out
+
+    def marked_signature(self, sample_id: str) -> str | None:
+        row = self.conn.execute("SELECT signature FROM marked WHERE sample_id=?", (sample_id,)).fetchone()
+        return row[0] if row else None
+
+    def set_marked(self, sample_id: str, signature: str, events) -> None:
+        now = datetime.now(TAIPEI).strftime("%Y-%m-%dT%H:%M:%S%z")
+        with self.conn:
+            self.conn.execute("DELETE FROM marked_events WHERE sample_id=?", (sample_id,))
+            self.conn.executemany("INSERT INTO marked_events VALUES (?,?,?,?,?,?)",
+                                  [(sample_id, *event) for event in events])
+            self.conn.execute("INSERT OR REPLACE INTO marked VALUES (?,?,?)", (sample_id, signature, now))
+
+    def remove_marked(self, sample_id: str) -> bool:
+        with self.conn:
+            self.conn.execute("DELETE FROM marked_events WHERE sample_id=?", (sample_id,))
+            cur = self.conn.execute("DELETE FROM marked WHERE sample_id=?", (sample_id,))
+        return cur.rowcount > 0
+
+    def marked_rows(self):
+        try:
+            return list(self.conn.execute(
+                "SELECT sample_id, chrom, sv_type, start, end FROM marked_events"))
+        except sqlite3.OperationalError:  # table from before marked events existed (read-only open)
+            return []
 
     def cohort_rows(self):
         """Segments of one sample per patient and group (latest secondary analysis)."""
@@ -541,6 +575,119 @@ def update_locked(sample_ids=None, *, remove=(), db: Path | None = None, root: P
     return summary
 
 
+# ── events marked Causative (status 1) in saved reports ──────────────────
+_MERGED_CNV = re.compile(r"^MERGED-CNV-(.+)-(\d+)-(\d+)-(DEL|DUP)$")
+_SNV_ID = re.compile(r"^(chr)?[0-9A-Za-z]+-\d+-[^-]+-[^-]+$")
+
+
+def causative_ids(statuses) -> list[str]:
+    """Report keys whose status includes 1 (Causative)."""
+    out = []
+    for key, value in (statuses or {}).items():
+        if "1" in [part.strip() for part in str(value or "").split(",")]:
+            out.append(str(key))
+    return sorted(out)
+
+
+def read_events(path: Path) -> dict[str, tuple[str, str, int, int]]:
+    """DEL/DUP full rows of an AnnotSV CNV table by AnnotSV_ID: (chrom, type, start0, end)."""
+    out = {}
+    with open(path, encoding="utf-8", errors="replace", newline="") as handle:
+        reader = csv.reader(handle, delimiter="\t")
+        header = next(reader, None) or []
+        col = {name: i for i, name in enumerate(header)}
+
+        def get(row, name):
+            i = col.get(name)
+            return row[i] if i is not None and i < len(row) else ""
+
+        for row in reader:
+            if not row or get(row, "Annotation_mode").strip().lower() != "full":
+                continue
+            sv_type = get(row, "SV_type").strip().upper()
+            start, end = _int(get(row, "SV_start")), _int(get(row, "SV_end"))
+            chrom = norm_chrom(get(row, "SV_chrom"))
+            event_id = get(row, "AnnotSV_ID").strip()
+            if sv_type in ("DEL", "DUP") and event_id and chrom and start is not None and end is not None:
+                out[event_id] = (chrom, sv_type, start - 1, end)
+    return out
+
+
+def _marked_plan(sample_id: str, keys: list[str], cnv_tsv: Path | None):
+    """(signature, events) for the Causative keys of one case."""
+    events, others = [], []
+    for key in keys:
+        match = _MERGED_CNV.match(key)
+        if match:
+            chrom, start, end, sv_type = match.groups()
+            events.append((key, norm_chrom(chrom), sv_type, int(start) - 1, int(end)))
+        else:
+            others.append(key)
+    tsv_stat = None
+    if others and cnv_tsv is not None:
+        st = _stat(cnv_tsv)
+        if st:
+            tsv_stat = [str(cnv_tsv), st.st_size, st.st_mtime_ns]
+    signature = json.dumps({"keys": keys, "tsv": tsv_stat}, sort_keys=True)
+
+    def load():
+        found = list(events)
+        if tsv_stat:
+            table = read_events(cnv_tsv)
+            found += [(key, *table[key]) for key in others if key in table]
+        return found
+    return signature, load
+
+
+def sync_marked(sample_id: str, statuses, *, db: Path | None = None,
+                cnv_tsv: Path | None = None) -> bool:
+    """Record the case's CNV events marked Causative; returns whether the table changed."""
+    from .. import config
+    db = Path(db or config.CNV_RECURRENCE_DB)
+    keys = [key for key in causative_ids(statuses) if not _SNV_ID.match(key)]
+    if not keys and not db.is_file():
+        return False
+    if cnv_tsv is None and keys:
+        from . import sample_layout
+        try:
+            cnv_tsv = sample_layout.cnv_tsv(sample_id)
+        except Exception:
+            cnv_tsv = None
+    signature, load = _marked_plan(sample_id, keys, cnv_tsv)
+    db.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(db) + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        store = CnvRecurrence(db)
+        try:
+            if not keys:
+                return store.remove_marked(sample_id)
+            if store.marked_signature(sample_id) == signature:
+                return False
+            store.set_marked(sample_id, signature, load())
+            return True
+        finally:
+            store.close()
+
+
+def forget_marked(sample_id: str, *, db: Path | None = None) -> bool:
+    return sync_marked(sample_id, {}, db=db)
+
+
+def backfill_marked(*, db: Path | None = None) -> int:
+    """Sync every registered case's Causative CNV events (startup; only changed cases are read)."""
+    from . import sample_layout
+    changed = 0
+    for sample_id in sample_layout.iter_sample_ids():
+        try:
+            meta = json.loads(sample_layout.state_file(sample_id, "sample_metadata.json")
+                              .read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(meta, dict) and sync_marked(sample_id, meta.get("status") or {}, db=db):
+            changed += 1
+    return changed
+
+
 # ── matching ─────────────────────────────────────────────────────────────
 def _union(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
     merged: list[list[int]] = []
@@ -598,6 +745,20 @@ class Cohort:
             items.sort()
             self.index[key] = (items, [x[0] for x in items], max(x[1] - x[0] for x in items))
 
+    def set_marked(self, rows) -> None:
+        self.marked: dict[tuple[str, str], list[tuple[int, int, str]]] = defaultdict(list)
+        for sample_id, chrom, sv_type, start, end in rows:
+            self.marked[(chrom, sv_type)].append((int(start), int(end), sample_id))
+
+    def marked_by(self, chrom: str, sv_type: str, start: int, end: int, exclude_sample: str) -> list[str]:
+        """Other cases that marked the same event Causative."""
+        out = set()
+        for s, e, sample_id in getattr(self, "marked", {}).get((chrom, sv_type), ()):
+            if sample_id != exclude_sample and e > start and s < end \
+                    and same_event(self.targets, chrom, (start, end), [(s, e)]):
+                out.add(sample_id)
+        return sorted(out)
+
     def add_patients(self, reagent: str, patients) -> None:
         self.patients.setdefault(reagent, set()).update(patients)
 
@@ -652,6 +813,7 @@ def shared_cohort(db: Path | None = None) -> Cohort | None:
             for reagent, patient in store.conn.execute("SELECT DISTINCT reagent, patient_key FROM samples"):
                 cohort.add_patients(reagent, [patient])
             patients = {sid: p for sid, p in store.conn.execute("SELECT sample_id, patient_key FROM samples")}
+            cohort.set_marked(store.marked_rows())
         finally:
             store.close()
         cohort.sample_patient = patients
@@ -668,11 +830,14 @@ def _case_patient(sample_id: str, cohort: Cohort, post: Path) -> str:
 
 
 def _value(cohort: Cohort, reagent: str, chrom: str, sv_type: str, start: int, end: int,
-           patient: str, denominator: int) -> dict:
+           patient: str, denominator: int, sample_id: str = "") -> dict:
     count = cohort.carriers(reagent, chrom, sv_type, start, end, patient)
     fraction = count / denominator if denominator else 0.0
-    return {"count": count, "patients": denominator, "fraction": round(fraction, 6),
-            "common": bool(count >= COMMON_MIN_CARRIERS and fraction >= COMMON_FRACTION - 1e-12)}
+    common = bool(count >= COMMON_MIN_CARRIERS and fraction >= COMMON_FRACTION - 1e-12)
+    value = {"count": count, "patients": denominator, "fraction": round(fraction, 6), "common": common}
+    if common:
+        value["marked"] = cohort.marked_by(chrom, sv_type, start, end, sample_id)
+    return value
 
 
 def annotate(sample_id: str, variants: dict, *, db: Path | None = None,
@@ -714,7 +879,7 @@ def annotate(sample_id: str, variants: dict, *, db: Path | None = None,
         if sv_type not in ("DEL", "DUP") or start is None or end is None or not chrom:
             continue
         variant["cnv_recurrence"] = _value(cohort, reagent, chrom, sv_type, start - 1, end,
-                                           patient, denominator)
+                                           patient, denominator, sample_id)
     from . import cnv_sv_merge
     for merge in cnv_sv_merge.automatic_merges(variants, "cnv"):
         members = [variants[m] for m in merge.get("member_ids") or [] if m in variants]
@@ -729,7 +894,7 @@ def annotate(sample_id: str, variants: dict, *, db: Path | None = None,
             continue
         info["merges"][merge["id"]] = _value(
             cohort, reagent, norm_chrom(members[0].get("CHROM")), sv_type,
-            min(starts) - 1, max(ends), patient, denominator)
+            min(starts) - 1, max(ends), patient, denominator, sample_id)
     return info
 
 

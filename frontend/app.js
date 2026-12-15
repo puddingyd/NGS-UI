@@ -7979,8 +7979,9 @@ function _cnvSvMergeRecurrence(id, source, segments) {
   if (!recs.length || recs.some(r => !r)) return undefined;
   const count = Math.min(...recs.map(r => Number(r.count) || 0));
   const patients = Number(recs[0].patients) || 0;
+  const marked = [...new Set(recs.flatMap(r => r.marked || []))].sort();
   return { count, patients, fraction: patients ? count / patients : 0,
-    common: recs.every(r => r.common), approximate: true };
+    common: recs.every(r => r.common), approximate: true, marked };
 }
 
 let _cnvSvMergeViewCache = null;
@@ -8110,9 +8111,16 @@ function _cnvSvIsCommon(v) {
   return !!(state.data?.cnv_recurrence?.enabled && v?.cnv_recurrence?.common);
 }
 
+function _cnvSvMarkedElsewhere(v) {
+  // Other cases that marked the same event Causative (status 1).
+  return v?.cnv_recurrence?.marked || [];
+}
+
 function _cnvSvCommonProtected(v) {
   // In-house common CNVs stay visible when the reviewer marked them (1/2/C) or
-  // called them P/LP; AnnotSV's own class 4/5 does not count (many are false).
+  // called them P/LP in this case, or another case marked the same event 1;
+  // AnnotSV's own class 4/5 does not count (many are false).
+  if (_cnvSvMarkedElsewhere(v).length) return true;
   return _cnvSvReviewMembers(v).some(s =>
     _statusValues(state.reports?.status?.[s.id]).some(x => ["1", "2", "C"].includes(x))
     || ["4", "5"].includes(String(getEdit(s.id, "ACMG_class_sv") ?? "")));
@@ -8125,7 +8133,10 @@ function _cnvSvPassesCommon(v, tier) {
 
 function _cnvSvRecurrenceText(rec) {
   const pct = (100 * (Number(rec.fraction) || 0)).toFixed(1);
-  return `${rec.count}/${rec.patients} (${pct}%)${rec.approximate ? "（合併前各片段）" : ""}`;
+  const marked = rec.marked || [];
+  const shown = marked.slice(0, 3).join("、") + (marked.length > 3 ? ` 等 ${marked.length} 例` : "");
+  return `${rec.count}/${rec.patients} (${pct}%)${rec.approximate ? "（合併前各片段）" : ""}`
+    + (marked.length ? `；其他個案判為第一類：${shown}` : "");
 }
 
 function _cnvSvRecurrenceTip() {
@@ -8133,7 +8144,8 @@ function _cnvSvRecurrenceTip() {
   const pct = (100 * (Number(info.fraction) || 0.02)).toFixed(0);
   return `院內 NCKUH WES（${info.group_label || ""}）中有同一事件的其他病人數／該群病人數。`
     + `同一事件：同方向（DEL／DUP），capture 範圍內鹼基相互重疊 ≥70%，或整個事件落在對方事件內。`
-    + `≥${pct}% 且 ≥${info.min_carriers || 3} 人為院內常見。只計 2026-11-30 alt-aware 修正後二級與三級都重跑的個案。`;
+    + `≥${pct}% 且 ≥${info.min_carriers || 3} 人為院內常見。只計 2026-11-30 alt-aware 修正後二級與三級都重跑的個案。`
+    + `院內常見預設隱藏；本個案標 1／2／C 或判為 P／LP，或其他個案把同一事件標為 1，則照常顯示。`;
 }
 
 function _cnvSvCompareImpact(a, b, tier) {
@@ -8166,7 +8178,7 @@ function _cnvSvImpactToolbar(tier, allIds) {
   const commonCount = tier.startsWith("CNV-") && state.data?.cnv_recurrence?.enabled
     ? allIds.filter(id => _cnvSvIsCommon(_cnvSvVariantById(id))).length : 0;
   const commonBox = commonCount
-    ? `<label class="cnv-sv-common-filter" title="${escapeAttr(_cnvSvRecurrenceTip() + "\n不勾選時隱藏院內常見事件；你標過 1/2/C 或判為 P/LP 的事件照常顯示。")}"><input type="checkbox" data-impact="common" ${filter.common ? "checked" : ""}>
+    ? `<label class="cnv-sv-common-filter" title="${escapeAttr(_cnvSvRecurrenceTip() + "\n不勾選時隱藏院內常見事件。")}"><input type="checkbox" data-impact="common" ${filter.common ? "checked" : ""}>
         院內常見 <span>(${commonCount} / ${allIds.length})</span></label>`
     : "";
   box.innerHTML = `<fieldset aria-label="CNV/SV impact filters">

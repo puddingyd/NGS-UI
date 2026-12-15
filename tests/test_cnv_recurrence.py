@@ -154,7 +154,7 @@ def test_table_and_annotate(tmp_path, targets, monkeypatch):
     assert variants["seg1"]["cnv_recurrence"]["count"] == 3          # inside each carrier's event
     assert variants["rare"]["cnv_recurrence"] == {"count": 0, "patients": 4, "fraction": 0.0, "common": False}
     merged = next(iter(info["merges"].values()))
-    assert merged == {"count": 3, "patients": 4, "fraction": 0.75, "common": True}
+    assert merged == {"count": 3, "patients": 4, "fraction": 0.75, "common": True, "marked": []}
     assert next(iter(info["merges"])).startswith("MERGED-CNV-1-3001-8100-DEL")
 
     # the case's own patient is not counted (A carries it; 2 others do)
@@ -176,6 +176,48 @@ def test_table_and_annotate(tmp_path, targets, monkeypatch):
     # removal (pipeline output deleted)
     cr.update_locked([], remove=["25WE0001-nckuh"], db=db, root=root)
     assert cr.status(db)["patients"]["old"] == 4
+
+
+def test_marked_causative_elsewhere(tmp_path, targets, monkeypatch):
+    """A common event stays visible when another case marked the same event 1."""
+    monkeypatch.setattr(cr, "MIN_PATIENTS", 4)
+    root = tmp_path / "tertiary_output"
+    root.mkdir()
+    db = tmp_path / "cnv.sqlite"
+    common = ("chr1", 3001, 8100, "DEL", 1)
+    for i in range(1, 5):
+        make_case(root, f"25WE000{i}-nckuh", [common], mrn=f"P{i}")
+    make_case(root, "25WE0005-nckuh", [], mrn="E")
+    cr.update_locked(None, db=db, root=root, prune=True, roster={})
+
+    def load(sid):
+        v = {"x": {"id": "x", "CHROM": "chr1", "POS": 3001, "END": 8100, "sv_type": "DEL"}}
+        cr.annotate(sid, v, db=db, sample_dir=root / sid)
+        return v["x"]["cnv_recurrence"]
+
+    assert load("25WE0005-nckuh")["common"] and load("25WE0005-nckuh")["marked"] == []
+    tsv = root / "25WE0002-nckuh" / "06_cnv_sv" / "25WE0002.cnv.annotated.tsv"
+    # status 2 / C do not carry over to other cases; SNV keys are ignored
+    statuses = {"25WE0002-nckuh_0": "2", "chr1-100-A-G": "1"}
+    assert not cr.sync_marked("25WE0002-nckuh", statuses, db=db, cnv_tsv=tsv)
+    assert load("25WE0005-nckuh")["marked"] == []
+    statuses["25WE0002-nckuh_0"] = "1"
+    assert cr.sync_marked("25WE0002-nckuh", statuses, db=db, cnv_tsv=tsv)
+    assert not cr.sync_marked("25WE0002-nckuh", statuses, db=db, cnv_tsv=tsv)   # unchanged
+    assert load("25WE0005-nckuh")["marked"] == ["25WE0002-nckuh"]
+    assert load("25WE0002-nckuh")["marked"] == []          # its own mark is handled in the page
+    # a merged parent marked 1 (coordinates from the merge ID)
+    cr.sync_marked("25WE0003-nckuh", {"MERGED-CNV-1-3001-8100-DEL": "1"}, db=db)
+    assert load("25WE0005-nckuh")["marked"] == ["25WE0002-nckuh", "25WE0003-nckuh"]
+    # a different event in the marking case does not protect this one
+    small = {"x": {"id": "x", "CHROM": "chr1", "POS": 30001, "END": 31100, "sv_type": "DEL"}}
+    cr.sync_marked("25WE0004-nckuh", {"MERGED-CNV-1-30001-31100-DUP": "1"}, db=db)
+    cr.annotate("25WE0005-nckuh", small, db=db, sample_dir=root / "25WE0005-nckuh")
+    assert "marked" not in small["x"]["cnv_recurrence"]
+    # unmarking and unregistering remove the entries
+    assert cr.sync_marked("25WE0002-nckuh", {"25WE0002-nckuh_0": ""}, db=db, cnv_tsv=tsv)
+    assert cr.forget_marked("25WE0003-nckuh", db=db)
+    assert load("25WE0005-nckuh")["marked"] == []
 
 
 def test_no_table_yet(tmp_path):

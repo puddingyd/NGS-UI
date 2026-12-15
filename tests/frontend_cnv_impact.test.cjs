@@ -261,6 +261,10 @@ test('In-house common CNVs: hidden by default unless marked or reviewer P/LP; An
   c.state.reports.edits.c = { ACMG_class_sv: '4' };
   assert.equal(c._cnvSvPassesImpact(v, 'CNV-1A'), true);
   delete c.state.reports.edits.c;
+  // another case marked the same event Causative (1): shown here too
+  const elsewhere = variant('e', 'functional', { cnv_recurrence: { ...rec, marked: ['25WE0002'] } });
+  assert.equal(c._cnvSvPassesImpact(elsewhere, 'CNV-1A'), true);
+  assert.match(c._cnvSvRecurrenceText(elsewhere.cnv_recurrence), /其他個案判為第一類：25WE0002/);
   c._cnvSvImpactFilter('CNV-1A').common = true;
   assert.equal(c._cnvSvPassesImpact(v, 'CNV-1A'), true);
   assert.equal(c._cnvSvPassesImpact(v, 'CNV-1B'), false);
@@ -276,6 +280,9 @@ test('Merged CNV parent takes the backend value, else common only when every seg
   assert.equal(own.cnv_recurrence.common, false);
   assert.equal(own.cnv_recurrence.count, 1);
   assert.equal(own.cnv_recurrence.approximate, true);
+  c.state.data.cnv_variants.a.cnv_recurrence.marked = ['X2', 'X1'];
+  const ownMarked = c._cnvSvBuildParent({ id: 'M2', source: 'cnv', member_ids: ['a', 'b'] });
+  assert.deepEqual([...ownMarked.cnv_recurrence.marked], ['X1', 'X2']);
   c.state.data.cnv_recurrence.merges.M1 = { count: 4, patients: 100, fraction: 0.04, common: true };
   const auto = c._cnvSvBuildParent({ id: 'M1', source: 'cnv', member_ids: ['a', 'b'] });
   assert.deepEqual({ ...auto.cnv_recurrence }, { count: 4, patients: 100, fraction: 0.04, common: true });
