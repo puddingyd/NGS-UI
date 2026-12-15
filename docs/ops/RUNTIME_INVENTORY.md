@@ -5,9 +5,6 @@
 **範圍**：
 - 只涵蓋平台本身。
 - 二級、三級 pipeline（Nextflow 與 pipeline 的容器）由 pipeline 負責人另外提供。
-- B200 不跑 PRS，所以 PRS 用的工具不列入。
-
-**做法**：image 只放執行環境。程式、資料、reference 都放在 datalake，以原本的路徑掛載進容器。這樣 B200 與 DGM、DGX 執行的是同一份程式與資料。
 
 ## 1. 現有兩台主機
 
@@ -79,7 +76,7 @@ pip 安裝用的完整清單是第 7 節的 `requirements.lock`。
 | `automap_1.3.sif` | P | Research-only 時補算 ROH |
 | `bcftools_1.23.1.sif`、`samtools_1.23.1.sif` | P | flank rescue、IGV、Somatic |
 | `gatk_4.6.2.0.sif` | P | flank rescue、Somatic |
-| `pharmcat_3.2.0.sif` | P | PGx 人工採用後重新註解 |
+| `pharmcat_3.2.0.sif` | P | PGx |
 | `deepvariant_1.6.1.sif` | N | flank rescue |
 | Exomiser 14.1.0（資料 2508） | N | 依表型排序變異 |
 | LIRICAL 2.2.1 | N | 依表型排序變異 |
