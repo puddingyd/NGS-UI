@@ -48,7 +48,6 @@ import csv
 import gzip
 import json
 import os
-import re
 import statistics
 import sys
 import time
@@ -60,16 +59,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "backend"))
 
-from app.services import cnv_sv_merge, host_paths  # noqa: E402
+from app.services import cnv_recurrence, cnv_sv_merge, host_paths  # noqa: E402
 from app.services.acmg_engine import recurrence  # noqa: E402
 
 TAIPEI = timezone(timedelta(hours=8))
 # Capture reagent: 26WE0147 onwards and 26W… samples use the new reagent (user, 2026-12-14).
-REAGENT_NEW_YEAR = 26
-REAGENT_NEW_26WE_FROM = 147
-REAGENT_GROUPS = ("old", "new")
-REAGENT_LABEL = {"old": "舊試劑", "new": "新試劑"}
-_REAGENT_ID = re.compile(r"^(\d{2})(WE?)(\d+)")
+REAGENT_GROUPS = cnv_recurrence.REAGENT_GROUPS
+REAGENT_LABEL = cnv_recurrence.REAGENT_LABEL
 DEFAULT_SINCE = "2026-11-30T14:00"          # alt-aware BWA fix deployed (pipeline backups *.bak-202611301400)
 RO_LEVELS = (0.3, 0.5, 0.7, 0.8)
 # capin: capbp, or the event lies entirely inside the other patient's event (captured bp);
@@ -93,17 +89,8 @@ REFERENCE_DIRS = ("/datalake_Intermediate/pipeline/reference/hg38",
 
 
 # ── small helpers ────────────────────────────────────────────────────────
-def reagent_group(sample_id: str) -> str:
-    """``old``／``new`` capture reagent from the sample ID ("" for non-WES IDs)."""
-    match = _REAGENT_ID.match(recurrence.base_sample_id(sample_id))
-    if not match:
-        return ""
-    year, kind, number = int(match.group(1)), match.group(2), int(match.group(3))
-    if year != REAGENT_NEW_YEAR:
-        return "new" if year > REAGENT_NEW_YEAR else "old"
-    if kind == "W":
-        return "new"
-    return "new" if number >= REAGENT_NEW_26WE_FROM else "old"
+# Shared with the platform table (backend/app/services/cnv_recurrence.py).
+reagent_group = cnv_recurrence.reagent_group
 
 
 def _norm_chrom(value: str) -> str:

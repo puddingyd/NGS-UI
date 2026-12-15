@@ -2253,6 +2253,20 @@ def _prioritize_mito(sample_id: str, hpo_list, variants: dict, categories: dict)
     return info
 
 
+def _cnv_recurrence(sample_id: str, variants: dict) -> dict:
+    """In-house CNV frequency (院內頻率); never breaks CNV loading."""
+    started = time.perf_counter()
+    try:
+        from . import cnv_recurrence
+        info = cnv_recurrence.annotate(sample_id, variants)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[cnv-recurrence] failed sample={sample_id}: {type(exc).__name__}: {exc}", flush=True)
+        info = {"enabled": False, "reason": f"院內 CNV 頻率計算失敗（{type(exc).__name__}）", "merges": {}}
+    _log_perf("sample.cnv_recurrence", started, sample=sample_id, enabled=info.get("enabled"),
+              group=info.get("group"), patients=info.get("patients"))
+    return info
+
+
 def load_sample_cnv_sv(sample_id: str, version: str | None = None) -> dict | None:
     """Staged loader: just the CNV/SV side-channels for a sample.
     {cnv_variants, cnv_categories, sv_variants, sv_categories} or None."""
@@ -2294,6 +2308,7 @@ def load_sample_cnv_sv(sample_id: str, version: str | None = None) -> dict | Non
         "cnv_variants": cnv_variants, "cnv_categories": cnv_categories,
         "sv_variants": sv_variants,   "sv_categories": sv_categories,
         "cnv_prioritization": cnv_prio, "sv_prioritization": sv_prio,
+        "cnv_recurrence": _cnv_recurrence(sample_id, cnv_variants),
     }
 
 
@@ -2323,7 +2338,8 @@ def load_sample_cnv(sample_id: str, version: str | None = None) -> dict | None:
         variants=len(cnv_variants),
     )
     cnv_prio = _prioritize_events(sample_id, hpo_list, cnv_variants, cnv_categories, "cnv")
-    return {"cnv_variants": cnv_variants, "cnv_categories": cnv_categories, "cnv_prioritization": cnv_prio}
+    return {"cnv_variants": cnv_variants, "cnv_categories": cnv_categories, "cnv_prioritization": cnv_prio,
+            "cnv_recurrence": _cnv_recurrence(sample_id, cnv_variants)}
 
 
 def load_sample_sv(sample_id: str, version: str | None = None) -> dict | None:

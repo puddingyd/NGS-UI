@@ -2671,6 +2671,16 @@ def main() -> int:
                      f"{rec.get('patients')} WES patients")
         except Exception as rec_error:  # noqa: BLE001 — never fail a published job
             _log(f"[acmg-recurrence] update failed: {rec_error}")
+        # In-house CNV frequency (NCKUH WES gCNV after the alt-aware fix, by reagent).
+        try:
+            from ..services import cnv_recurrence
+            cnv_rec = cnv_recurrence.update_locked(list(sample_ids))
+            changed = cnv_rec.get("added", []) + cnv_rec.get("updated", [])
+            if changed or cnv_rec.get("removed"):
+                _log(f"[cnv-recurrence] added/updated {len(changed)}, removed {len(cnv_rec.get('removed', []))}; "
+                     f"patients {cnv_rec.get('patients')}")
+        except Exception as rec_error:  # noqa: BLE001 — never fail a published job
+            _log(f"[cnv-recurrence] update failed: {rec_error}")
 
         set_progress("promote", 1.0)
         _record_timing_profile(

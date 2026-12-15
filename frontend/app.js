@@ -5785,7 +5785,7 @@ function _inhouseCommonTip(v) {
 function _inhouseCommonScoreLines(v) {
   const info = v.inhouse_common;
   if (!info) return [];
-  const head = `院內常見（${info.basis || ""}）：排序點數扣 4 點（WES ≥5% 病人／WGS AF ≥2.5%）或 8 點（≥10%／AF ≥5%），已含的 BS1／BA1 點數抵扣`;
+  const head = `院內常見（${info.basis || ""}）：排序點數扣 4 點（WES ≥2% 病人／WGS AF ≥2%）或 8 點（≥10%／AF ≥5%），已含的 BS1／BA1 點數抵扣`;
   if (info.exempt) return [head, `本變異不扣分：${info.exempt}`];
   return [head, `本變異扣 ${Number(info.penalty) || 0} 點；ACMG 分類與 tier 不變`];
 }
@@ -7964,7 +7964,23 @@ function _cnvSvBuildParent(merge) {
     p_gain: _cnvSvMergePathogenicBlock(segments, "p_gain"),
     p_ins: _cnvSvMergePathogenicBlock(segments, "p_ins"),
     cnv_rescue_events: segments.flatMap(seg => seg.cnv_rescue_events || (seg.cnv_rescue ? [seg.cnv_rescue] : [])),
+    cnv_recurrence: _cnvSvMergeRecurrence(merge.id || _cnvSvMergeId(source, chrom, start, end, svType),
+      source, segments),
   };
+}
+
+function _cnvSvMergeRecurrence(id, source, segments) {
+  // In-house CNV frequency of a merged event: the backend computes automatic
+  // merges; for a reviewer's own merge only "all segments common" counts.
+  if (source !== "cnv") return undefined;
+  const computed = state.data?.cnv_recurrence?.merges?.[id];
+  if (computed) return computed;
+  const recs = segments.map(s => s.cnv_recurrence);
+  if (!recs.length || recs.some(r => !r)) return undefined;
+  const count = Math.min(...recs.map(r => Number(r.count) || 0));
+  const patients = Number(recs[0].patients) || 0;
+  return { count, patients, fraction: patients ? count / patients : 0,
+    common: recs.every(r => r.common), approximate: true };
 }
 
 let _cnvSvMergeViewCache = null;
@@ -8051,7 +8067,7 @@ function _cnvSvImpactFilter(tier) {
     cnvSvImpactSample = sample;
     cnvSvImpactFilters = {};
   }
-  return cnvSvImpactFilters[tier] ||= { functional: true, noncoding: false, unknown: true };
+  return cnvSvImpactFilters[tier] ||= { functional: true, noncoding: false, unknown: true, common: false };
 }
 
 function _cnvSvMergeImpacts(summaries) {
@@ -8086,7 +8102,38 @@ function _cnvSvImpactProtected(v, tier) {
 }
 
 function _cnvSvPassesImpact(v, tier) {
-  return _cnvSvImpactProtected(v, tier) || !!_cnvSvImpactFilter(tier)[_cnvSvImpact(v, tier).category];
+  return _cnvSvPassesCommon(v, tier)
+    && (_cnvSvImpactProtected(v, tier) || !!_cnvSvImpactFilter(tier)[_cnvSvImpact(v, tier).category]);
+}
+
+function _cnvSvIsCommon(v) {
+  return !!(state.data?.cnv_recurrence?.enabled && v?.cnv_recurrence?.common);
+}
+
+function _cnvSvCommonProtected(v) {
+  // In-house common CNVs stay visible when the reviewer marked them (1/2/C) or
+  // called them P/LP; AnnotSV's own class 4/5 does not count (many are false).
+  return _cnvSvReviewMembers(v).some(s =>
+    _statusValues(state.reports?.status?.[s.id]).some(x => ["1", "2", "C"].includes(x))
+    || ["4", "5"].includes(String(getEdit(s.id, "ACMG_class_sv") ?? "")));
+}
+
+function _cnvSvPassesCommon(v, tier) {
+  if (!_cnvSvIsCommon(v) || _cnvSvImpactFilter(tier).common) return true;
+  return _cnvSvCommonProtected(v);
+}
+
+function _cnvSvRecurrenceText(rec) {
+  const pct = (100 * (Number(rec.fraction) || 0)).toFixed(1);
+  return `${rec.count}/${rec.patients} (${pct}%)${rec.approximate ? "（合併前各片段）" : ""}`;
+}
+
+function _cnvSvRecurrenceTip() {
+  const info = state.data?.cnv_recurrence || {};
+  const pct = (100 * (Number(info.fraction) || 0.02)).toFixed(0);
+  return `院內 NCKUH WES（${info.group_label || ""}）中有同一事件的其他病人數／該群病人數。`
+    + `同一事件：同方向（DEL／DUP），capture 範圍內鹼基相互重疊 ≥70%，或整個事件落在對方事件內。`
+    + `≥${pct}% 且 ≥${info.min_carriers || 3} 人為院內常見。只計 2026-11-30 alt-aware 修正後二級與三級都重跑的個案。`;
 }
 
 function _cnvSvCompareImpact(a, b, tier) {
@@ -8116,14 +8163,21 @@ function _cnvSvImpactToolbar(tier, allIds) {
     noncoding: "明確只有 UTR 或內含子受影響，沒有編碼外顯子或近剪接位置影響。",
     unknown: "位置或斷點註解不足，無法可靠歸類；這不代表 ACMG 的 VUS 分類。",
   };
+  const commonCount = tier.startsWith("CNV-") && state.data?.cnv_recurrence?.enabled
+    ? allIds.filter(id => _cnvSvIsCommon(_cnvSvVariantById(id))).length : 0;
+  const commonBox = commonCount
+    ? `<label class="cnv-sv-common-filter" title="${escapeAttr(_cnvSvRecurrenceTip() + "\n不勾選時隱藏院內常見事件；你標過 1/2/C 或判為 P/LP 的事件照常顯示。")}"><input type="checkbox" data-impact="common" ${filter.common ? "checked" : ""}>
+        院內常見 <span>(${commonCount} / ${allIds.length})</span></label>`
+    : "";
   box.innerHTML = `<fieldset aria-label="CNV/SV impact filters">
     ${Object.entries(CNV_SV_IMPACT_LABELS).filter(([key]) => key !== "unknown" || counts.unknown > 0)
       .map(([key, label]) => `<label title="${hints[key]}"><input type="checkbox" data-impact="${key}" ${filter[key] ? "checked" : ""}>
         ${label} <span>(${counts[key]} / ${allIds.length})</span></label>`).join("")}
+    ${commonBox}
     </fieldset>`;
   box.addEventListener("change", event => {
     const key = event.target.dataset.impact;
-    if (!(key in CNV_SV_IMPACT_LABELS)) return;
+    if (!(key in CNV_SV_IMPACT_LABELS) && key !== "common") return;
     filter[key] = event.target.checked;
     renderCnvSvTabBar();
   });
@@ -8997,6 +9051,7 @@ function _renderCnvSvHeader(v, id, opts) {
     ${statusSel}
     <span class="cnv-sv-source-tag">${sourceLabel}</span>
     ${typeChip}
+    ${_cnvSvIsCommon(v) ? `<span class="badge badge-inhouse-common" title="${escapeAttr(_cnvSvRecurrenceTip())}">院內常見</span>` : ""}
     <span class="cnv-sv-pos">${escapeHtml(region)}<button class="btn-copy" data-copy="${escapeAttr(regionRaw)}" title="複製座標">${COPY_ICON_SVG}</button>
       ${lengthPart ? ` <span class="muted" style="font-size:11px">· ${escapeHtml(lengthPart)}</span>` : ""}
       ${cytoBoth ? ` <span class="muted" style="font-size:11px">· ${escapeHtml(cytoBoth)}</span>` : ""}
@@ -9057,6 +9112,10 @@ function _renderCnvSvDetailBox(v, id) {
     ? `${totalGenes}（疾病相關：${diseaseGenes}）`
     : "—";
 
+  const recInfo = state.data?.cnv_recurrence;
+  const recurrenceSpan = recInfo?.enabled && v.cnv_recurrence
+    ? `<span class="cnv-sv-recurrence"><strong>院內頻率（${escapeHtml(recInfo.group_label || "")}）</strong>${_annotationHint("院內頻率", [_cnvSvRecurrenceTip()])}<strong>:</strong> ${escapeHtml(_cnvSvRecurrenceText(v.cnv_recurrence))}</span>`
+    : "";
   const prioKind = String(v.source || "cnv").toLowerCase() === "sv" ? "sv" : "cnv";
   const prioRow = v.prio
     ? `<div class="cnv-sv-prio"><strong>In-house prioritization</strong>${_annotationHint("In-house prioritization", _prioHintLines(v, prioKind))}<strong>:</strong> <span class="prio-score">${escapeHtml(_prioScoreText(v, _cnvSvPrioRank(id)))}</span></div>`
@@ -9069,6 +9128,7 @@ function _renderCnvSvDetailBox(v, id) {
       <span><strong>基因型:</strong> ${escapeHtml(v.GT || "—")} (${escapeHtml(zyg)})${cn}</span>
       <span><strong>Filter:</strong> ${escapeHtml(filter)}</span>
       <span><strong>Qual:</strong> ${qual}</span>
+      ${recurrenceSpan}
     </div>
     ${reasoning}
     ${_renderCnvRescueEvidence(v)}

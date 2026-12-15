@@ -17,6 +17,7 @@ function fixture(render = false) {
     querySelector(selector) { return panels[selector.match(/data-tier="([^"]+)"/)[1]]; } };
   const c = vm.createContext({ state, document,
     _statusValues: raw => String(raw || '').split(','),
+    getEdit: (id, field) => state.reports.edits[id]?.[field],
     _cnvSvAcmgClassValue: (id, v) => Number(state.reports.edits[id]?.ACMG_class_sv ?? v.acmg_class),
     renderCnvSvCard: (v, id) => ({ ...element(), variantId: id }),
     _prioInfo: kind => state.data?.[`${kind}_prioritization`] || {},
@@ -241,4 +242,41 @@ test('with HPO the In-house prioritization total replaces the CNV order; merged 
   assert.equal(c._cnvSvPrioRank('tie'), 1);
   assert.equal(c._cnvSvPrioRank('hi'), 1);       // same 1-decimal total → same competition rank
   assert.equal(c._cnvSvPrioRank('plp'), 3);
+});
+
+test('In-house common CNVs: hidden by default unless marked or reviewer P/LP; AnnotSV 4/5 does not protect', () => {
+  const c = fixture();
+  const rec = { count: 5, patients: 120, fraction: 5 / 120, common: true };
+  const v = variant('c', 'functional', { cnv_recurrence: rec, acmg_class: 5 });
+  // table not enabled for this group: nothing is hidden
+  assert.equal(c._cnvSvPassesImpact(v, 'CNV-1A'), true);
+  c.state.data.cnv_recurrence = { enabled: true, group: 'old', group_label: '舊試劑', merges: {} };
+  for (const tier of ['CNV-1A', 'CNV-1B']) {
+    assert.equal(c._cnvSvPassesImpact(v, tier), false);
+    assert.equal(c._cnvSvPassesImpact(variant('r', 'functional', { cnv_recurrence: { ...rec, common: false } }), tier), true);
+  }
+  c.state.reports.status.c = '2';
+  assert.equal(c._cnvSvPassesImpact(v, 'CNV-1A'), true);
+  c.state.reports.status.c = '';
+  c.state.reports.edits.c = { ACMG_class_sv: '4' };
+  assert.equal(c._cnvSvPassesImpact(v, 'CNV-1A'), true);
+  delete c.state.reports.edits.c;
+  c._cnvSvImpactFilter('CNV-1A').common = true;
+  assert.equal(c._cnvSvPassesImpact(v, 'CNV-1A'), true);
+  assert.equal(c._cnvSvPassesImpact(v, 'CNV-1B'), false);
+});
+
+test('Merged CNV parent takes the backend value, else common only when every segment is', () => {
+  const c = fixture();
+  const seg = (id, pos, end, common, count) => variant(id, 'functional',
+    { POS: pos, END: end, cnv_recurrence: { count, patients: 100, fraction: count / 100, common } });
+  c.state.data.cnv_variants = { a: seg('a', 100, 200, true, 5), b: seg('b', 300, 400, false, 1) };
+  c.state.data.cnv_recurrence = { enabled: true, merges: {} };
+  const own = c._cnvSvBuildParent({ id: 'M1', source: 'cnv', member_ids: ['a', 'b'] });
+  assert.equal(own.cnv_recurrence.common, false);
+  assert.equal(own.cnv_recurrence.count, 1);
+  assert.equal(own.cnv_recurrence.approximate, true);
+  c.state.data.cnv_recurrence.merges.M1 = { count: 4, patients: 100, fraction: 0.04, common: true };
+  const auto = c._cnvSvBuildParent({ id: 'M1', source: 'cnv', member_ids: ['a', 'b'] });
+  assert.deepEqual({ ...auto.cnv_recurrence }, { count: 4, patients: 100, fraction: 0.04, common: true });
 });
