@@ -70,6 +70,18 @@ def test_conversion_counted_by_exon9():
     assert res["verdict"].startswith("dragen")
 
 
+def test_conversion_alleles_absent_at_exon9_sites():
+    # v2: *36 exon 9 reads map to CYP2D7, so the CYP2D6 pileup shows no
+    # conversion alleles; high *36 counts must not be penalised for that.
+    copies = [c for h in E.parse_diplotype("*10+*36/*10+*36x6") for c in h]
+    assert E.expected_fraction(copies, 42126625, "G") == (0.0, 0.0)
+    assert E.expected_fraction([E.make_copy("*36")], 42126625, "G") is None
+    truth, other = "*10+*36/*10+*36x6", "*10/*10x7"
+    obs = simulate(truth)
+    assert E.compare(truth, other, obs)["verdict"].startswith("dragen")
+    assert E.compare(other, truth, obs)["verdict"].startswith("inhouse")
+
+
 def test_structural_and_ambiguous_states():
     # *13 states are open: only copy number matters
     obs = simulate("*1/*2")
@@ -139,7 +151,7 @@ def test_batch_rescore_only(tmp_path):
     (out / "obs").mkdir(parents=True)
     for sid, dip in (("S1", "*10+*36/*41"), ("S2", "*1/*1")):
         o = simulate(dip)
-        o["version"] = E.VERSION
+        o["version"] = E.OBS_VERSION
         (out / "obs" / f"{sid}.json").write_text(json.dumps(o))
     script = ROOT / "scripts" / "pgx_compare" / "cyp2d6_verify_batch.py"
     r = subprocess.run([sys.executable, str(script), "--per-gene", str(per_gene), "--out", str(out),

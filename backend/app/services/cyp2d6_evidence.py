@@ -21,6 +21,10 @@ Model (GRCh38, CYP2D6 on the minus strand of chr22):
 * At each PharmCAT definition position the expected ALT fraction is the
   weighted share of copies that carry the ALT (a range when a definition uses
   an IUPAC ambiguity code).  Exon 9 positions get extra noise (CYP2D7 reads).
+  A *36 / *83 copy does not count at exon 9 positions (`conv_site9`, 0): its
+  CYP2D7-derived exon 9 reads map to CYP2D7, so the CYP2D6 pileup never shows
+  the conversion alleles (v2, from the 1,926-case run: observed 0.00 in every
+  *36 case; v1 expected 0.27-0.47 and wrongly penalised the *36 counts).
 * Score = sum of squared z values (copy number, scale prior, sites, each
   site capped).  The lower score fits better; the difference between the two
   diplotypes decides the verdict.
@@ -38,7 +42,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable
 
-VERSION = "cyp2d6-evidence-v1"
+VERSION = "cyp2d6-evidence-v2"
+# Observations (collect()) are unchanged since v1, so cached obs stay valid.
+OBS_VERSION = "cyp2d6-obs-v1"
+OBS_VERSIONS = {"cyp2d6-evidence-v1", OBS_VERSION}
 CHROM = "chr22"
 BASELINE = (41_800_000, 42_100_000)
 GENE = (42_126_400, 42_130_900)
@@ -61,6 +68,7 @@ EX1_MIN = 42_130_300              # positions >= this are in the exon 1 zone
 PARAMS = {
     "leak9": 0.25,                # exon 9 weight of a CYP2D7-converted copy
     "leak1": 0.15,                # exon 1 weight of a *13 copy
+    "conv_site9": 0.0,            # exon 9 site weight of a *36 / *83 copy
     "scale_sd": 0.10,
     "scale_range": (0.80, 1.25),
     "cn_sd": {"ex1": (0.07, 0.15), "body": (0.06, 0.12), "ex9": (0.08, 0.25)},   # a*E + b
@@ -96,6 +104,7 @@ class Copy:
     name: str
     weights: tuple[float, float, float]           # ex1, body, ex9
     states: dict[int, str] = field(default_factory=dict)   # pos -> alt or "?"
+    site_weights: tuple[float, float, float] | None = None  # None = weights
 
 
 def zone(pos: int) -> str:
@@ -132,7 +141,7 @@ def make_copy(name: str, params: dict | None = None) -> Copy:
         raise ParseError(f"PharmCAT 沒有 {name} 的定義")
     st = {int(k): v for k, v in defs[name].items()}
     if name in CONVERSION:
-        return Copy(name, (1.0, 1.0, p["leak9"]), st)
+        return Copy(name, (1.0, 1.0, p["leak9"]), st, (1.0, 1.0, p.get("conv_site9", 0.0)))
     return Copy(name, (1.0, 1.0, 1.0), st)
 
 
@@ -236,7 +245,7 @@ def expected_fraction(copies: list[Copy], pos: int, alt: str) -> tuple[float, fl
     zi = _ZI[zone(pos)]
     tot = lo = hi = 0.0
     for c in copies:
-        w = c.weights[zi]
+        w = (c.site_weights or c.weights)[zi]
         if w <= 0:
             continue
         tot += w
@@ -511,7 +520,7 @@ def collect(bam: str, samtools: list[str], run: Runner = _run) -> dict:
         counts, indels = cols.get(pos, ({b: 0 for b in "ACGT"}, {}))
         n, k = site_counts(pos, ref, alt, counts, indels)
         sites[f"{pos}:{alt}"] = {"n": n, "alt": k}
-    return {"version": VERSION, "bam": bam, "base": base, "cn": cn,
+    return {"version": OBS_VERSION, "bam": bam, "base": base, "cn": cn,
             "exon_cn": exon_cn, "sites": sites}
 
 

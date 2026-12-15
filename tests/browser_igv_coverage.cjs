@@ -231,6 +231,15 @@ async function load(page){
     assert.equal(await page.isVisible('#igv-cov-section'),false);
     assert.equal(await page.isVisible('#igv-bp-buttons'),false);
     assert.equal(await page.$$eval('#igv-bam-list li',l=>l.length),2);
+    await load(page);
+    await page.waitForTimeout(2500);
+    // SNV reads must show (an `undefined` showAlignments in the config hid them).
+    const snvTracks=await page.evaluate(()=>igvTest.browser().trackViews
+      .filter(v=>v.track.type==='alignment')
+      .map(v=>({show:v.track.showAlignments,cov:v.track.coverageTrackHeight,h:v.track.height})));
+    assert.equal(snvTracks.length,2);
+    assert.ok(snvTracks.every(t=>t.show===true&&t.cov===50&&t.h===300),JSON.stringify(snvTracks));
+    if(process.env.SHOTS)await page.screenshot({path:`${process.env.SHOTS}/igv-snv.png`});
     assert.deepEqual(errors,[]);
     console.log('browser_igv_coverage: ok');
   }finally{await browser.close();server.close();fs.rmSync(dir,{recursive:true,force:true});}

@@ -28,7 +28,7 @@ function context() {
   ].map(constLine).join('\n') + '\n' + [
     '_bamUrl', '_igvCnvDefaults', '_igvLocusFor', '_igvIsCnvSvView', '_igvAlignmentWindow',
     '_igvBreakpointLoci', '_igvCoverageTrackConfigs', '_igvOrderCoverageTracks', '_igvNiceMax',
-    '_igvMaxDepthIn', '_igvLocusRange',
+    '_igvMaxDepthIn', '_igvLocusRange', '_igvDefinedOnly',
   ].map(fn).join('\n') + '\nthis.W = { IGV_CNV_WGS_ALIGNMENT_WINDOW, IGV_ALIGNMENT_VISIBILITY_WINDOW };';
   vm.runInContext(code, c);
   return c;
@@ -179,4 +179,11 @@ test('shared read-coverage scale comes from mosdepth inside the view', () => {
   assert.equal(c._igvNiceMax(41), 50);
   assert.equal(c._igvNiceMax(1000), 1000);
   assert.equal(c._igvNiceMax(0), undefined);
+});
+
+test('alignment configs drop undefined keys (igv.js would take them over its defaults)', () => {
+  const c = context();
+  const cfg = c._igvDefinedOnly({ showAlignments: undefined, coverageTrackHeight: undefined, height: 300, autoscale: false });
+  assert.deepEqual(Object.keys(cfg).sort(), ['autoscale', 'height']);
+  assert.equal(cfg.autoscale, false);
 });
