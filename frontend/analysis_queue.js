@@ -12,10 +12,39 @@ export function timeLines(times, keys) {
   return keys.filter(k => times && times[k]).map(k => `${TIME_LABELS[k] || k} ${times[k]}`);
 }
 
-export function filterRows(rows, {query = '', hideRunning = false} = {}) {
+// 二級清單的勾選篩選：檢體類別（研究 YYW／自費 YYWE）與原因。
+export const SAMPLE_TYPES = [
+  {key: 'research', label: '研究', title: 'YYW 開頭（研究檢體）'},
+  {key: 'selfpay', label: '自費', title: 'YYWE 開頭（自費檢體）'},
+];
+
+export const SECONDARY_REASONS = [
+  {key: 'no_secondary', label: '未跑二級', reason: '有 FASTQ，還沒有二級結果'},
+  {key: 'incomplete', label: '未完成', reason: '二級沒有完成（沒有 SNV VCF）'},
+  {key: 'before_fix', label: '修正前', reason: '二級早於 alt-aware 修正'},
+  {key: 'no_gcnv', label: '無 gCNV', reason: '二級沒有 gCNV'},
+  {key: 'gcnv_old', label: 'gCNV 舊', reason: 'gCNV 早於 BAM'},
+];
+
+export function sampleType(sampleId) {
+  const m = /^\d{2}(WE?)\d/i.exec(String(sampleId || ''));
+  if (!m) return '';
+  return m[1].toUpperCase() === 'WE' ? 'selfpay' : 'research';
+}
+
+export function reasonKey(reason) {
+  return SECONDARY_REASONS.find(r => r.reason === reason)?.key || '';
+}
+
+// types / reasons: Set of keys to keep; null = no filter. Rows whose type or
+// reason is not in the known list are kept (so a new backend reason is never
+// silently hidden).
+export function filterRows(rows, {query = '', hideRunning = false, types = null, reasons = null} = {}) {
   const q = String(query).trim().toLowerCase();
   return (rows || []).filter(row => {
     if (hideRunning && row.running) return false;
+    if (types) { const t = sampleType(row.sample_id); if (t && !types.has(t)) return false; }
+    if (reasons) { const r = reasonKey(row.reason); if (r && !reasons.has(r)) return false; }
     if (!q) return true;
     return [row.sample_id, row.ui_sample_id, row.reason, row.batch, row.fastq_run, row.fastq?.run, row.reagent]
       .some(v => String(v || '').toLowerCase().includes(q));
@@ -86,7 +115,10 @@ export function setupAnalysisQueue(deps) {
   const modal = document.getElementById('analysis-queue-modal');
   if (!modal) return;
   const $ = id => document.getElementById(id);
-  const state = {kind: 'secondary', data: null, checked: new Set(), loading: 0, dupChecked: new Set()};
+  const state = {
+    kind: 'secondary', data: null, checked: new Set(), loading: 0, dupChecked: new Set(),
+    types: new Set(SAMPLE_TYPES.map(t => t.key)), reasons: new Set(SECONDARY_REASONS.map(r => r.key)),
+  };
 
   const post = (path, body) => apiFetch(path, {
     method: 'POST',
@@ -96,7 +128,24 @@ export function setupAnalysisQueue(deps) {
 
   const visible = () => filterRows(state.data?.[state.kind] || [], {
     query: $('analysis-queue-search')?.value, hideRunning: $('analysis-queue-hide-running')?.checked,
+    ...(state.kind === 'secondary' ? {types: state.types, reasons: state.reasons} : {}),
   });
+
+  // 勾選篩選（只有二級）：每項後面是該類別的檢體數。
+  function renderFilters() {
+    const box = $('analysis-queue-filters');
+    if (!box) return;
+    box.hidden = state.kind !== 'secondary';
+    if (box.hidden) { box.innerHTML = ''; return; }
+    const rows = state.data?.secondary || [];
+    const count = (fn) => rows.filter(fn).length;
+    const chip = (group, item, n, on) => `<label class="filter-toggle aq-filter" title="${esc(item.title || item.reason)}">`
+      + `<input type="checkbox" data-filter="${group}" value="${item.key}" ${on ? 'checked' : ''}>`
+      + `<span>${esc(item.label)} <span class="muted">${n}</span></span></label>`;
+    box.innerHTML = SAMPLE_TYPES.map(t => chip('types', t, count(r => sampleType(r.sample_id) === t.key), state.types.has(t.key))).join('')
+      + '<span class="aq-filter-sep" aria-hidden="true"></span>'
+      + SECONDARY_REASONS.map(r => chip('reasons', r, count(x => x.reason === r.reason), state.reasons.has(r.key))).join('');
+  }
 
   function meta() {
     const d = state.data;
@@ -125,6 +174,7 @@ export function setupAnalysisQueue(deps) {
       ? `YYW／YYWE 檢體（不含 T）：有 FASTQ 還沒跑二級，或二級要重跑（${state.data?.since || '2026-11-30'} alt-aware 修正前、沒有 gCNV、gCNV 早於 BAM）。帶入的是最新一次 FASTQ。`
       : 'YYW／YYWE 檢體（不含 T）：二級已是新版、但還沒跑三級，或三級早於二級。二級還要重跑的檢體列在二級清單。';
     $('analysis-queue-meta').textContent = meta();
+    renderFilters();
     $('analysis-queue-rows').innerHTML = renderQueueRows(kind, visible(), state.checked);
     syncButtons();
   }
@@ -184,6 +234,13 @@ export function setupAnalysisQueue(deps) {
   $('dragen-queue-btn')?.addEventListener('click', () => open('tertiary'));
   $('analysis-queue-search')?.addEventListener('input', render);
   $('analysis-queue-hide-running')?.addEventListener('change', render);
+  $('analysis-queue-filters')?.addEventListener('change', ev => {
+    const box = ev.target.closest('input[data-filter]');
+    if (!box) return;
+    const set = state[box.dataset.filter];
+    if (box.checked) set.add(box.value); else set.delete(box.value);
+    render();
+  });
   $('analysis-queue-refresh')?.addEventListener('click', () => load({refresh: true}));
   $('analysis-queue-import')?.addEventListener('click', importChecked);
   $('analysis-queue-all')?.addEventListener('change', ev => {

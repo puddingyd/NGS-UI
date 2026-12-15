@@ -54,3 +54,22 @@ test('values are escaped', async () => {
   const html = renderQueueRows('tertiary', [{sample_id: '<x>', reason: '"r"', ui_sample_id: '<y>', batch: 'b', vcf: {path: 'p'}, times: {}}], new Set());
   assert.doesNotMatch(html, /<x>|<y>/);
 });
+
+test('secondary filters: 研究 (YYW) / 自費 (YYWE) and each reason', async () => {
+  const {filterRows, sampleType, reasonKey, SECONDARY_REASONS} = await mod;
+  assert.equal(sampleType('26WE0200'), 'selfpay');
+  assert.equal(sampleType('26W0003'), 'research');
+  assert.equal(sampleType('26WA0001'), '');
+  const rows = [...secondary, {sample_id: '26W0003', reason: 'gCNV 早於 BAM', times: {}}];
+  const ids = opts => filterRows(rows, opts).map(r => r.sample_id);
+  assert.deepEqual(ids({types: new Set(['research'])}), ['26W0003']);
+  assert.deepEqual(ids({types: new Set(['selfpay'])}), ['26WE0200', '25WE0100', '26WE0201']);
+  assert.deepEqual(ids({reasons: new Set(['before_fix', 'gcnv_old'])}), ['25WE0100', '26W0003']);
+  assert.deepEqual(ids({types: new Set(), reasons: new Set(SECONDARY_REASONS.map(r => r.key))}), []);
+  // every reason the backend writes has a filter
+  for (const r of ['有 FASTQ，還沒有二級結果', '二級沒有完成（沒有 SNV VCF）', '二級早於 alt-aware 修正', '二級沒有 gCNV', 'gCNV 早於 BAM']) {
+    assert.ok(reasonKey(r), r);
+  }
+  // unknown reasons are never hidden
+  assert.equal(filterRows([{sample_id: '26WE1', reason: '新原因'}], {reasons: new Set()}).length, 1);
+});

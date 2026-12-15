@@ -91,6 +91,10 @@
   width: 100%; box-sizing: border-box; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px; border: 1px solid var(--border); border-radius: 5px; padding: 8px; resize: vertical;
 }
+#analysis-queue-filters[hidden] { display: none; }
+.aq-filters { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12px; }
+.aq-filters .aq-filter { white-space: nowrap; }
+.aq-filter-sep { width: 1px; height: 16px; background: var(--border); }
 .aq-import-note { margin: 6px 0 0; font-size: 12px; }
 .aq-import-note:empty { display: none; }
 @media(max-width: 640px) {

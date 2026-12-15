@@ -68,6 +68,7 @@ const server=http.createServer((req,res)=>{
     await page.click('#dragen-queue-btn');
     await page.waitForSelector('#analysis-queue-rows input[data-key="24WE0001"]');
     assert.match(await page.textContent('#analysis-queue-title'),/三級/);
+    assert.equal(await page.isVisible('#analysis-queue-filters'),false);
     await page.check('#analysis-queue-rows input[data-key="24WE0001"]');
     await page.click('#analysis-queue-import');
     assert.equal(await page.$eval('#analysis-queue-modal',e=>e.classList.contains('hidden')),true);
@@ -82,6 +83,13 @@ const server=http.createServer((req,res)=>{
     await page.click('#secondary-queue-btn');
     await page.waitForSelector('#analysis-queue-rows input[data-key="26WE0200"]');
     assert.equal(await page.$eval('#analysis-queue-rows input[data-key="25WE0100"]',e=>e.disabled),true);
+    // 篩選：取消「未跑二級」後 26WE0200 隱藏，再勾回來.
+    assert.equal(await page.isVisible('#analysis-queue-filters'),true);
+    await page.uncheck('#analysis-queue-filters input[value="no_secondary"]');
+    assert.equal(await page.$('#analysis-queue-rows input[data-key="26WE0200"]'),null);
+    await page.screenshot({path:'/tmp/aq_filters.png'});
+    await page.check('#analysis-queue-filters input[value="no_secondary"]');
+    await page.waitForSelector('#analysis-queue-rows input[data-key="26WE0200"]');
     await page.check('#analysis-queue-all');
     await page.click('#analysis-queue-import');
     assert.match(await page.textContent('#secondary-batch-list'),/26WE0200/);
