@@ -243,6 +243,27 @@ def test_worker_template_and_python_from_host_file(tmp_path):
         assert module.env_file_value(ROOT / "deploy" / "hosts" / f"{host}.env.example", "NGS_UI_VENV_PYTHON")
 
 
+def test_user_unit_drops_system_only_lines():
+    spec = importlib.util.spec_from_file_location(
+        "install_ngs_ui_service", ROOT / "scripts" / "install_ngs_ui_service.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    values = {"HOST": "b200", "USER": "u", "REPO": "/r/NGS-UI", "NGS_UI_HOME": "/r",
+              "ENV_FILE": "/r/hosts/b200.env", "PYTHON": "/v/bin/python", "PORT": "8766",
+              "VENV_BIN": "/v/bin", "BIOTOOLS_DIR": "/ref/ngs_ui"}
+    module.USER_SCOPE = True
+    try:
+        web = module.render(values)
+        assert module.systemctl("show", "x")[:2] == ["systemctl", "--user"]
+        assert module.unit_dir() == module.USER_DIR
+    finally:
+        module.USER_SCOPE = False
+    assert "User=" not in web and "RequiresMountsFor=" not in web
+    assert "WantedBy=default.target" in web and "multi-user" not in web
+    assert "--port 8766" in web and "KillMode=process" in web and "UMask=0002" in web
+    assert "User=u" in module.render(values)
+
+
 def test_apply_journal_mode_keeps_working_when_another_reader_blocks_the_switch(tmp_path, monkeypatch):
     db = tmp_path / "busy.sqlite"
     first = sqlite3.connect(db)

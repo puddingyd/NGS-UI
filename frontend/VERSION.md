@@ -6,6 +6,10 @@
 
 ## 版本紀錄
 
+### v10.141 — 2026-12-15
+
+- 新增（管理用）：平台用到的套件、工具與容器整理成清單（`docs/ops/RUNTIME_INVENTORY.md`），並提供 B200 用的 Docker 映像草稿。服務也可以不用 sudo、以使用者自己的 systemd 啟動（`install_ngs_ui_service.py --user-unit`）。畫面與分析結果不變。
+
 ### v10.140 — 2026-12-14
 
 - 調整：In-house ACMG 開啟 PM6（從 ClinVar 推定 de novo，規則 v1.21）。只在 PM2 成立、院內沒有重複出現時給；同一批 ClinVar 提交者也拿到 PS4 時，兩條都算。院內有 70 個變異的分類點數因此增加，其中 20 次由 VUS 升為 LP、14 次由 LP 升為 P。

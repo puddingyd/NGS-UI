@@ -407,7 +407,7 @@ DGM 步驟（指令同時寫在對話中）：
 
 1. DGX：設定頁新增 `dgx`，平台 reference＝`/datalake_Intermediate/pipeline/reference/hg38`（母本），Nextflow 工作目錄＝`/raid/DGM/ngs_ui_nf_work`，機器名稱填 DGX 的 hostname。不需要建 `/home/pipeline/reference/hg38` 或 bind。
 2. 日後 DGX 若要改用本機副本：複製母本到 `/raid/DGM/reference/hg38`，再到設定頁把平台 reference 改成那裡即可（不必 bind、不必重啟）。`sync --pull --local /raid/DGM/reference/hg38/ngs_ui` 之後保持更新。
-3. B200：同上，只要兩個路徑；服務由 `install_ngs_ui_service.py --host b200 --user-unit`（之後再做；無 sudo 時用 systemd user unit 或 tmux）。
+3. B200：同上，只要兩個路徑；服務由 `install_ngs_ui_service.py --host b200 --user-unit`（2026-12-15 已加入，或用 tmux），或由管理者以 `deploy/docker/` 的容器啟動。套件盤點、Dockerfile 草稿與不用 sudo 的試行步驟見 `docs/ops/RUNTIME_INVENTORY.md`。
 4. pipeline 維護者評估把 `dgx` profile 的 `ref_dir` 改成本機副本（屬於 pipeline 設定，不在 NGS-UI repo）。
 5. DGX 的 `/home/datalake_*` bind 可在觀察期後拆除。B200 不需要 `/home/datalake_*`。
 6. DGX 二級 config（`nextflow config -profile dgx -flat`，`dgx_single` 相同）有 4 個容器檔名拼錯（指向不存在的檔案），請轉告 pipeline 維護者 n101569：

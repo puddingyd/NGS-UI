@@ -338,6 +338,8 @@ python3 -m pip install -r backend/requirements.txt
 
 # 3. Redis（背景工作佇列需要；沒有的話 Exomiser/LIRICAL 重跑會無法 enqueue）
 #    sudo apt install redis-server && sudo systemctl enable --now redis
+#    套件與工具版本盤點、B200 Docker 映像（deploy/docker/）、不用 sudo 的啟動方式
+#    （install_ngs_ui_service.py --user-unit）見 docs/ops/RUNTIME_INVENTORY.md。
 
 # 4. （正式環境）把 runtime state 移出 repo；舊三級個案另用
 #    scripts/migrate_tertiary_output_layout.py 做 canary 後批次遷移。
