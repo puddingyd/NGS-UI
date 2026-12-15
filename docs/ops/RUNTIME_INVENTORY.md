@@ -1,199 +1,116 @@
-# NGS-UI 執行環境盤點與 B200 容器（2026-12-15）
+# NGS-UI 平台執行環境與 B200 Docker 映像（2026-12-15）
 
-這份文件整理三級分析網頁、三級後處理與其他平台功能用到的套件、外部工具、容器和資料，並標示每一項的來源。B200 不跑 PRS，所以 PRS 用的工具與資料不列入。另外說明 B200 的 Dockerfile 草稿，以及不用 sudo 啟動平台的做法。
+這份文件說明 NGS-UI 平台（三級分析網頁、三級後處理與其他平台功能）在 B200 上執行所需的套件與工具，並附上 Docker 映像的完整檔案。
 
-版本依 2026-12-15 在 DGM（server）與 DGX（dgx2）執行 `scripts/runtime_inventory.sh` 的結果。這支腳本唯讀，不寫任何檔案。之後版本有變時，重跑一次更新本文件即可：
+**範圍**：
+- 只涵蓋平台本身。
+- 二級、三級 pipeline（Nextflow 與 pipeline 的容器）由 pipeline 負責人另外提供。
+- B200 不跑 PRS，所以 PRS 用的工具不列入。
 
-```bash
-bash scripts/runtime_inventory.sh > /tmp/ngs_ui_inventory_$(hostname).txt
-```
+**做法**：image 只放執行環境。程式、資料、reference 都放在 datalake，以原本的路徑掛載進容器。這樣 B200 與 DGM、DGX 執行的是同一份程式與資料。
 
-腳本列出以下資訊：
-- 作業系統與 glibc
-- 平台 venv 的 Python 與 `pip freeze`
-- PATH 上的工具版本
-- 載入三級環境腳本後的 Nextflow 版本、framework、assets
-- 平台 reference 與各容器目錄中的映像（檔案大小）
-- Exomiser、LIRICAL、PharmCAT 的 jar
-- 服務狀態與 linger 設定
+## 1. 現有兩台主機
 
-host env 檔裡有秘密，腳本只讀其中的路徑類設定：`PATH`、`NGS_UI_VENV_PYTHON`、`NGS_UI_HOST`、`NGS_UI_REF_DIR`、`NGS_UI_BIOTOOLS_DIR`、`NGS_UI_TERTIARY_ENV_SCRIPT`。
-
-## 0. 兩台主機概況
-
-| | DGM（server） | DGX（dgx2） |
+| | DGM | DGX |
 |---|---|---|
-| 作業系統 | Ubuntu 24.04.5，kernel 6.8.0-155 | Ubuntu 22.04.2，kernel 5.15.0-1029-nvidia |
+| 作業系統 | Ubuntu 24.04.5 | Ubuntu 22.04.2 |
 | glibc | 2.39 | 2.35 |
-| GPU／驅動 | RTX 2000 Ada，580.196.07 | Tesla V100-SXM3-32GB，535.54.03 |
-| 帳號 | n102968 uid 1006，群組 dgm_nckuh gid 1002 | 同左 |
-| 平台 Python | 系統 3.12.3，venv `/opt/ngs_ui/venv` | python-build-standalone 3.12.16，venv `NGS_UI/venv` |
-| 服務 | ngs-ui、ngs-ui-worker、系統 redis-server | ngs-ui、ngs-ui-worker、ngs-ui-redis（容器） |
-| linger | no | no |
+| 帳號 | n102968，uid 1006；群組 dgm_nckuh，gid 1002 | 同左 |
+| 平台 Python | 3.12.3（系統內建） | 3.12.16（另外安裝的獨立版） |
+| 服務 | 網頁、背景工作、Redis | 同左 |
 
-## 1. 分類
+## 2. 來源分類
 
 | 類別 | 意思 |
 |---|---|
-| **P：原本二級／三級 pipeline** | Nextflow pipeline（`tertiary_code`、`pipeline_code`）本來就在用，平台直接呼叫或沿用。 |
-| **S：系統原本就有** | 作業系統或管理者已安裝，平台只是呼叫。 |
-| **N：做平台時新裝** | 為平台（含三級後處理）另外安裝的套件、容器或工具。 |
+| **P** | 原本二級／三級 pipeline 就在用的，平台沿用 |
+| **S** | 作業系統或管理者原本就裝好的，平台只是呼叫 |
+| **N** | 做平台（含三級後處理）時新裝的 |
 
-## 2. Python 套件（N）
+## 3. Python 套件（N）
 
-平台需要 Python 3.12 以上，因為 numpy 2.5 要求 3.12。
-
-兩台的平台套件版本完全相同（共 30 個），完整清單在 `deploy/docker/requirements.lock`。`backend/requirements.txt` 只列直接依賴，其餘是自動帶入的。
+平台需要 Python 3.12 以上（numpy 2.5 的要求）。兩台的套件版本完全相同，共 30 個：
 
 | 套件 | 版本 | 用途 |
 |---|---|---|
 | fastapi | 0.115.5 | 網頁 API |
 | starlette | 0.41.3 | fastapi 依賴 |
 | uvicorn[standard] | 0.32.1 | 網頁伺服器 |
-| uvloop / httptools / websockets / watchfiles / python-dotenv / h11 | 0.22.1 / 0.7.1 / 16.0 / 1.1.1 / 1.2.2 / 0.16.0 | uvicorn[standard] 附帶 |
-| anyio / idna / click | 4.13.0 / 3.13 / 8.3.3 | 依賴 |
-| pydantic / pydantic_core / annotated-types / typing_extensions | 2.10.3 / 2.27.1 / 0.7.0 / 4.15.0 | 資料驗證 |
-| redis | 5.2.0 | Exomiser／LIRICAL 工作佇列 |
-| rq | 1.16.2 | 工作佇列 worker |
+| uvloop／httptools／websockets／watchfiles／python-dotenv／h11 | 0.22.1／0.7.1／16.0／1.1.1／1.2.2／0.16.0 | uvicorn 附帶 |
+| anyio／idna／click | 4.13.0／3.13／8.3.3 | 依賴 |
+| pydantic／pydantic_core／annotated-types／typing_extensions | 2.10.3／2.27.1／0.7.0／4.15.0 | 資料驗證 |
+| redis | 5.2.0 | 背景工作佇列 |
+| rq | 1.16.2 | 背景工作（Exomiser、LIRICAL） |
 | PyYAML | 6.0.2 | Exomiser／LIRICAL 設定檔 |
 | bcrypt | 5.0.0 | 登入密碼 |
-| itsdangerous | 2.2.0 | session cookie |
+| itsdangerous | 2.2.0 | 登入狀態 |
 | python-multipart | 0.0.20 | 上傳檔案 |
-| python-docx / lxml | 1.1.2 / 6.1.0 | 報告 DOCX |
-| openpyxl / et_xmlfile | 3.1.5 / 2.0.0 | OMIM.xlsx、個案清單 xlsx |
-| Pillow | 10.4.0 | Documents 圖片預覽 |
-| polars / polars-runtime-32 | 1.42.1 | GPN-Star 分數查詢（Research-only） |
-| numpy | 2.5.5 | 表型引擎：建 HPO 知識庫（「更新 HPO」）、HPO 預測按鈕、In-house prioritization 的表型分數 |
+| python-docx／lxml | 1.1.2／6.1.0 | 報告 Word 檔 |
+| openpyxl／et_xmlfile | 3.1.5／2.0.0 | 讀寫 Excel |
+| Pillow | 10.4.0 | 病歷附件圖片預覽 |
+| polars／polars-runtime-32 | 1.42.1 | GPN-Star 分數查詢 |
+| numpy | 2.5.5 | 表型引擎（HPO 知識庫、HPO 預測、表型排序分數） |
 
-Python 內建的 SQLite 版本：DGM 3.45.1、DGX 3.54.1。
+pip 安裝用的完整清單是第 7 節的 `requirements.lock`。
 
-**只有測試需要的套件**：DGX 的 venv 另裝了 pytest、httpx、httpcore、certifi、packaging、pluggy、iniconfig、Pygments，正式 image 不必放。前端測試另需 Node.js 與 Playwright，IGV 瀏覽器測試另需 pysam 與 pyBigWig；這些兩台都沒有裝。
+## 4. 平台直接呼叫的系統程式
 
-## 3. 平台直接呼叫的外部程式
+| 程式 | DGM | DGX | B200 image | 類別 | 用途 |
+|---|---|---|---|---|---|
+| bash、flock | 5.2.21、2.39.3 | 5.1.16、2.37.2 | Ubuntu 24.04 內建 | S | 後處理 shell、檔案鎖 |
+| gzip | 1.12 | 1.10 | 1.12 | S | 大檔解壓 |
+| pigz | 2.8 | 沒有 | 2.8 | S | 解壓較快（選用，沒有就用 gzip） |
+| gawk | 5.2.1 | 5.1.0 | 5.2.1 | S | 擷取 ClinVar 資料 |
+| git | 2.43.0 | 2.34.1 | 2.43.0 | S | 讀取程式版本 |
+| tmux | 3.4 | 3.2a | 3.4 | S | 網頁啟動二級分析 |
+| apptainer | 1.5.5 | 1.4.5 | 1.5.5 | S | 執行第 5 節的容器 |
+| Java | 21.0.7 | 17.0.17 | 21 | S／N | Exomiser、LIRICAL |
+| bcftools／samtools／htslib（tabix、bgzip） | 1.19／1.19.2／1.19 | 1.23.1（以容器包裝） | 1.19 | S（DGM）／N（DGX） | 院內頻率、GIAB、SpliceAI 查表、IGV、ACMG 參考表 |
+| redis-server | 7.0.15 | 7.4（以容器執行） | 7.0.15 | S（DGM）／N（DGX） | 背景工作佇列 |
 
-平台以 `shutil.which` 或 subprocess 呼叫下列程式。
+## 5. 平台呼叫的容器與 Java 工具
 
-| 程式 | DGM | DGX | 類別 | 用在哪裡 |
-|---|---|---|---|---|
-| bash | 5.2.21 | 5.1.16 | S | 後處理 shell |
-| util-linux（flock） | 2.39.3 | 2.37.2 | S | 鎖 |
-| gzip | 1.12 | 1.10 | S | 大檔解壓 |
-| pigz | 2.8 | 沒有 | S | 解壓較快；選用，沒有就用 gzip |
-| gawk（awk） | 5.2.1 | 5.1.0 | S | ClinVar 病例表擷取 |
-| git | 2.43.0 | 2.34.1 | S | 更新程式、讀版本 |
-| tmux | 3.4 | 3.2a | S | 二級分析網頁啟動（在 DGX 跑） |
-| OpenSSH client | 9.6p1 | 8.9p1 | S | DGM 經 SSH 在 DGX 啟動二級；`update_ngs_ui.sh` |
-| rsync | 3.2.8 | 3.2.3 | S | reference 母本同步（只在 DGM） |
-| apptainer（singularity） | 1.5.5 | 1.4.5 | S | 平台大部分工具都以容器執行（見第 4 節） |
-| Java | Temurin 21.0.7（`/opt/java/21.0.7-tem`） | 17.0.17（`/opt/java/jdk-17.0.17+10`） | S／N | Exomiser、LIRICAL、Nextflow |
-| Nextflow | 25.04.3（`/usr/local/bin/nextflow`） | 待確認（`/opt/nextflow/nextflow`） | P | 二級、三級分析（見下方說明） |
-| bcftools／samtools／htslib（tabix、bgzip） | 1.19／1.19.2／1.19（Ubuntu 套件） | 1.23.1／1.23.1／1.23（`~/bin` 包裝容器） | S（DGM）／N（DGX） | 院內 AF、GIAB、SpliceAI 查表、IGV BAF、規則引擎參考表 |
-| redis-server | 7.0.15（系統） | `redis_7.4.sif`（容器） | S（DGM）／N（DGX） | 工作佇列 |
-| NVIDIA driver | 580.196.07 | 535.54.03 | S | Pangolin、Parabricks（pipeline 的 GPU 步驟） |
+這些都放在 datalake 或平台 reference 目錄，**不放進 image**，只要掛載進容器即可。
 
-**DGX 的 Nextflow 版本還不知道**：DGX 直接執行 `nextflow -version` 時會試著上網下載而失敗。三級分析是先載入 pipeline 的環境腳本（`NGS2ndAnalysis_env.sh`）再跑 Nextflow，環境腳本應該會指定 `NXF_HOME` 或版本。新版盤點腳本會先載入環境腳本、以離線模式讀版本，並列出 framework 與 assets；請在 DGX 再跑一次確認。
-
-**Nextflow 在平台上只用來跑二級、三級 pipeline**：
-- 網頁的「三級分析」：主流程，以及 Research-only 時 flank rescue 補跑的那次三級註解（用的是同一份三級程式）。
-- 網頁的「二級分析」：在 DGX 上用 tmux 啟動二級 pipeline。
-
-平台自己的後處理、規則引擎和報告都不用 Nextflow。
-
-## 4. 容器映像
-
-**平台直接呼叫的映像**：
-
-| 映像 | 類別 | 用途 |
+| 名稱 | 類別 | 用途 |
 |---|---|---|
-| `vep_115.sif` | P | Somatic 分析 VEP |
-| `annotsv_3.5.10.sif` | P | DRAGEN CNV 整合註解 |
-| `automap_1.3.sif` | P | Research-only ROH 補跑 |
+| `vep_115.sif` | P | Somatic 分析的變異註解 |
+| `annotsv_3.5.10.sif` | P | DRAGEN CNV 註解 |
+| `automap_1.3.sif` | P | Research-only 時補算 ROH |
 | `bcftools_1.23.1.sif`、`samtools_1.23.1.sif` | P | flank rescue、IGV、Somatic |
-| `gatk_4.6.2.0.sif` | P | flank rescue HaplotypeCaller、Somatic Mutect2 |
-| `pharmcat_3.2.0.sif` | P | PGx 人工採用後重新註解（兩台都沒有 PharmCAT jar，用這個容器） |
-| `deepvariant_1.6.1.sif` | N | flank rescue，2026-12-06 pull，放在 `nextflow_containers` |
-| `genebe.sif` | N | GeneBe 線上 API，放在平台 reference 根目錄；離線主機不使用 |
-| `redis_7.4.sif` | N | DGX 的 Redis，放在 `NGS_UI/containers` |
-| `glnexus.sif` | N | 院內 AF 資料庫建置工具（研究用） |
+| `gatk_4.6.2.0.sif` | P | flank rescue、Somatic |
+| `pharmcat_3.2.0.sif` | P | PGx 人工採用後重新註解 |
+| `deepvariant_1.6.1.sif` | N | flank rescue |
+| Exomiser 14.1.0（資料 2508） | N | 依表型排序變異 |
+| LIRICAL 2.2.1 | N | 依表型排序變異 |
 
-前 7 個 P 類映像由 `ngs_ui_reference.py import-containers` 複製到 DGM 的 `/home/pipeline/reference/hg38/ngs_ui/containers/`；找不到時改用 `nextflow_containers`。
+## 6. B200 映像
 
-**只在二級／三級 pipeline 裡使用的映像（P）**：datalake 上的 `/datalake_Intermediate/pipeline/nextflow_containers`（兩台共用）：
-- bwa 0.7.19、fastp 1.3.0
-- parabricks 4.4.0 與 4.7.0-1
-- cnvkit 0.9.12、delly 1.7.3、manta 1.6.0、expansionhunter 5.0.0、gangstr 2.5.0
-- mosdepth 0.3.13、multiqc 1.33、whatshap 2.8
-- optitype 1.3.5、stellarpgx（graphtyper 2.5.1）
-- pangolin 1.0.0（cu121、cu130 兩版）
-- tertiary_python 1.0.0
+### 6.1 版本對照
 
-DGM 本機另有一份 `/home/pipeline/nextflow_containers`。
-
-**B200 的 GPU 映像要注意**：B200 是新一代（Blackwell）GPU，需要較新的 CUDA 與驅動。依 CUDA 的一般支援規則，CUDA 12.1 的 `pangolin_cu121` 與 Parabricks 4.4.0 可能無法在 B200 執行，應改用 `pangolin_cu130`（驅動須 580 以上，和 DGM 相同）與較新的 Parabricks。這屬於 pipeline 設定，請在 B200 上實際測試確認。
-
-## 5. Java 工具（N）
-
-| 工具 | 版本 | 位置 |
-|---|---|---|
-| Exomiser | CLI 14.1.0，資料 2508（hg38／hg19） | `<biotools>/exomiser-cli-14.1.0/`（DGM：`/home/pipeline/reference/hg38/ngs_ui/`） |
-| LIRICAL | CLI 2.2.1 | `<biotools>/lirical-cli-2.2.1/` |
-| PharmCAT | 3.2.0（資料 2026-02-09-10-28） | 兩台都沒有放 jar，使用 `pharmcat_3.2.0.sif` |
-
-舊版腳本在 DGX 找錯了平台 reference 位置：DGX 讀的是 datalake 母本，由設定頁指定。所以 DGX 的 Java 工具與容器沒有列出來，新版腳本已修正。
-
-## 6. 資料（不是套件，但缺了功能會停）
-
-**P 類（pipeline reference）**：
-- hg38 FASTA、target BED、ploidy、`haploid_het.awk`
-- AnnotSV annotations、dbNSFP、gnomAD genome、ClinGen dosage
-
-**N 類（`<reference>/ngs_ui/`，由 DGM 每天同步到 datalake 母本）**：
-
-| 類別 | 項目 |
-|---|---|
-| 變異註解 | GeneBe DB 與 SQLite、GPN-MSA、GPN-Star M／V、SpliceAI、LitVar2、ClinVar latest 與名稱表、ClinVar chrM、院內 AF |
-| ACMG 規則引擎 | acmg_refs、clinvar_cases、gene_af |
-| 其他註解來源 | GIAB stratification、MANE、`cds_combined.bed` |
-| 工具資料 | Exomiser／LIRICAL 資料 |
-
-**放在 `NGS_UI_HOME`（datalake）**：HPO／Orphanet／MONDO 知識庫、OMIM 資料庫、個案資料、帳號資料庫。
-
-## 7. 瀏覽器端（不在伺服器上）
-
-前端在瀏覽器裡從 jsDelivr 載入下列檔案：
-- igv.js 2.x
-- jsPDF 2.5.2
-- Fuse.js 7.0.0
-- Noto Sans TC 字型
-
-使用者電腦要能連到 cdn.jsdelivr.net；伺服器本身不需要連網。
-
-## 8. B200 Dockerfile 草稿（`deploy/docker/`）
-
-這個 image 只放執行環境，版本盡量對齊 DGM（基底也和 DGM 同為 Ubuntu 24.04）。程式、資料、reference 都不放進 image，以原本的路徑 bind mount 進去。這樣 B200 與 DGM、DGX 執行同一份 repo，「設定」頁的版本檢查與更新方式都不必改。
+image 的版本盡量和 DGM 一致（兩者都是 Ubuntu 24.04）：
 
 | 項目 | image | DGM |
 |---|---|---|
-| Python | 3.12.3（Ubuntu 套件） | 3.12.3 |
-| 平台套件 | `requirements.lock`，30 個 | 相同（實測 `pip freeze` 逐行一致） |
-| Java | OpenJDK 21（Ubuntu 套件，實測 21.0.13） | Temurin 21.0.7 |
-| Nextflow | 25.04.3 dist（build-arg `NEXTFLOW_VERSION`） | 25.04.3 |
-| apptainer | 1.5.5（build-arg `APPTAINER_VERSION`） | 1.5.5 |
+| Python | 3.12.3 | 3.12.3 |
+| Python 套件 | 第 3 節的 30 個 | 相同（實測逐行一致） |
+| Java | OpenJDK 21 | Temurin 21.0.7 |
+| apptainer | 1.5.5 | 1.5.5 |
 | bcftools／samtools／htslib | 1.19／1.19.2／1.19 | 相同 |
 | redis-server | 7.0.15 | 7.0.15 |
-| git／tmux／OpenSSH／rsync／pigz | 2.43.0／3.4／9.6p1／3.2.8／2.8 | 相同 |
 | 使用者 | n102968 uid 1006、dgm_nckuh gid 1002 | 相同 |
 
-Nextflow 用的是自帶完整檔案的 `-dist` 版。實測在 image 裡不連網也能執行 `nextflow -version`。
+### 6.2 建置
 
-**建置**：
+把第 7 節的三個檔案（`Dockerfile`、`requirements.lock`、`entrypoint.sh`）放在同一個資料夾，在該資料夾執行：
 
 ```bash
-docker build -t ngs-ui-runtime:1 -f deploy/docker/Dockerfile \
-  --build-arg NGS_UID=1006 --build-arg NGS_GID=1002 .   # B200 的 uid／gid 不同時改這兩個
+docker build -t ngs-ui-runtime:1 .
 ```
 
-**執行範例**：路徑請依 B200 的實際掛載調整。
+B200 上帳號的 uid、gid 若不是 1006／1002，加上 `--build-arg NGS_UID=… --build-arg NGS_GID=…`。
+
+### 6.3 執行
 
 ```bash
 docker run -d --name ngs-ui --hostname b200 --restart unless-stopped \
@@ -209,98 +126,223 @@ docker run -d --name ngs-ui --hostname b200 --restart unless-stopped \
   ngs-ui-runtime:1
 ```
 
-`entrypoint.sh` 會讀 `$NGS_UI_HOME/hosts/b200.env`（建立方式同 DGX），以 `umask 0002` 依序啟動 redis、rq worker 和網頁，指令與 systemd unit 相同。
+**容器啟動時做的事**：
+- 先讀 `/datalake_Intermediate/pipeline/NGS_UI/hosts/b200.env`。這是 B200 的平台設定檔，由平台維護者在 datalake 上準備，其中會設定 B200 不連網。
+- 依序啟動 Redis、背景工作（Exomiser／LIRICAL）和網頁，網頁在 8765 埠。
+- 新建的檔案設為群組可寫，讓 DGM、DGX 也能修改。
 
-**2026-12-15 在雲端測試機上的實測**：
+**使用上的注意**：
+- 平台需要的程式碼也在 datalake 上（`/datalake_Intermediate/pipeline/NGS_UI/NGS-UI`），所以 datalake 一定要掛載。
+- `--hostname b200` 要固定。平台用主機名稱記錄「哪一台在服務」，每次重開都換名字的話，會被當成另一台機器。
+- 停止或重開容器會中斷正在跑的三級分析與 Somatic 分析，因為這些工作的程序都在同一個容器裡。重開前請先確認沒有工作在跑。
+- 網頁的部分元件（IGV、PDF 匯出、字型）是由使用者的瀏覽器從 cdn.jsdelivr.net 下載。B200 伺服器本身不需要連網，但使用者的電腦要能連到這個網址。
 
-- 依 `requirements.lock` 建出約 1.35 GB 的 image，`pip freeze` 與 DGM 逐行一致。
-- 以 uid 1006、gid 1002 啟動，`/api/healthz` 正常，redis 與 rq worker 都有起來。
-- 容器內的 apptainer：
-  - Docker 預設權限下無法執行（`not allowed to create user namespace`）。
-  - 加上上面三個 `--security-opt` 後可以執行。
-  - 要掛載 SIF 還需要 `--device /dev/fuse`，且主機的 `/dev/fuse` 要讓一般使用者可讀寫（Ubuntu 預設 0666）。沒有 fuse 時只能用 `--unsquash`：每次都要先把映像解開，VEP 等大映像會很慢，而且 Nextflow 不會自動加這個參數。
-- GPU 與實際的 pipeline 容器沒有測試，要在 B200 上確認。
+### 6.4 實測結果（2026-12-15，雲端測試機）
 
-**要跟 B200 管理者確認的事**：
+- **建置與啟動**：image 約 1.35 GB。以 uid 1006、gid 1002 啟動後，網頁、Redis、背景工作都正常。
+- **容器裡的 apptainer 需要額外權限**：
+  - Docker 預設權限下無法執行。
+  - 加上 6.3 的三個 `--security-opt` 後可以執行。
+  - 要讀取 `.sif` 映像還需要 `--device /dev/fuse`。
+- **未測試**：GPU 與二級、三級 pipeline。
 
-1. **apptainer 能不能在 Docker 裡跑**：管理者是否同意上面三個 `--security-opt` 加 `/dev/fuse`，或直接用 `--privileged`。如果 B200 主機本身就裝有 apptainer，另一個做法是不用 Docker，比照 DGX 直接用免安裝的 Python（見第 9 節），平台呼叫主機的 apptainer。兩者比較：
+## 7. 映像檔案
 
-   | 做法 | 優點 | 缺點 |
-   |---|---|---|
-   | Docker | 環境固定 | 需要容器內再跑容器的權限 |
-   | 不用 Docker | 與 DGX 完全相同，不需要特別權限 | 需要 B200 主機本身有 apptainer |
+### Dockerfile
 
-2. **使用者與群組**：uid、gid 必須與 datalake 上的檔案擁有者一致。DGM、DGX 都是 n102968＝1006、dgm_nckuh＝1002，image 預設也是這兩個值；B200 不同時，建置時改 `NGS_UID`、`NGS_GID`。**uid 一定要寫進 image**，apptainer 遇到 `/etc/passwd` 沒有的 uid 會直接拒絕執行（已實測）。
-3. **`--hostname b200` 要固定**：平台依主機名稱記錄「哪一台在服務」。每次重開都換名字的話，會被誤認成另一台機器。
-4. **重開容器會中斷執行中的三級分析**：三級分析、Somatic 的工作程序都在同一個容器內。停止或重開容器前，要先確認沒有工作在跑。
-5. **離線**：
-   - Nextflow 用的是自帶完整檔案的 `-dist` 版，不必連網下載本體。
-   - pipeline 若用到 Nextflow plugin，要先從 DGX 的 `NXF_HOME` 複製到 B200 可讀的位置，再設 `NXF_HOME`（或由三級環境腳本指定），並設 `NXF_OFFLINE=true`。
-   - b200.env 要設 `NGS_UI_OFFLINE=1`（同 DGX）。
-6. **版本固定**：Python 套件已鎖定在 `requirements.lock`（DGM 的 `pip freeze`）。DGM 的套件改版後，要重新產生這個檔案。Nextflow 與 apptainer 用 build-arg 對齊；若 pipeline 在 DGX 用的 Nextflow 版本與 DGM 不同，以實際跑 pipeline 的版本為準。
-7. **bcftools 等工具版本**：image 和 DGM 一樣是 Ubuntu 的 1.19，DGX 則用 1.23.1 容器包裝，兩台都正常運作。平台在 PATH 上用到 view、norm、index、sort、query、annotate、merge、depth 等子指令。
-8. **GPU**：見第 4 節。B200 需要 CUDA 12.8 以上的映像與 580 以上的驅動。
+```dockerfile
+# NGS-UI runtime image (draft for B200). Runtime only: the code, data and
+# reference stay on the datalake / host and are bind-mounted at the same
+# paths as on DGM and DGX, so every host runs the same repo checkout.
+#
+# Build from this folder (Dockerfile, requirements.lock, entrypoint.sh):
+#   docker build -t ngs-ui-runtime:1 .
+#
+# Nextflow for the secondary/tertiary pipelines is added by the pipeline
+# maintainer; this file covers the platform only.
 
-## 9. 不用 sudo 啟動平台
+FROM ubuntu:24.04
 
-目前 DGM、DGX 的服務是 systemd 系統服務，安裝與重啟都要 sudo。不用 sudo 有三種做法：
+# Same apptainer version as DGM (2026-12-15).
+ARG APPTAINER_VERSION=1.5.5
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    TZ=Asia/Taipei
 
-### 9.1 systemd user unit（建議先試）
+# System tools the platform calls directly: tmux (secondary launch),
+# gzip/pigz/gawk, bcftools/samtools/tabix/bgzip, java (Exomiser, LIRICAL),
+# redis-server (job queue for Exomiser/LIRICAL), git (code version).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+        ca-certificates curl tzdata tini procps util-linux \
+        python3 python3-venv \
+        tmux git gzip pigz gawk \
+        bcftools samtools tabix \
+        openjdk-21-jre-headless \
+        redis-server \
+        squashfuse fuse2fs uidmap \
+ && curl -fsSL -o /tmp/apptainer.deb \
+        "https://github.com/apptainer/apptainer/releases/download/v${APPTAINER_VERSION}/apptainer_${APPTAINER_VERSION}_amd64.deb" \
+ && apt-get install -y --no-install-recommends /tmp/apptainer.deb \
+ && rm -f /tmp/apptainer.deb \
+ && rm -rf /var/lib/apt/lists/*
 
-`install_ngs_ui_service.py --user-unit` 會把同一組 unit 寫到 `~/.config/systemd/user/`，與系統服務有三處不同：
-- 拿掉 `User=` 與 `RequiresMountsFor=`；
-- 開機啟動的目標改為 `default.target`；
-- 預設不包含 worker 與 Redis，以免和正在跑的系統服務搶佇列與 6379 埠。需要時加 `--worker`、`--redis`。
+# Platform Python packages, same versions as the DGM venv.
+COPY requirements.lock /opt/ngs_ui/requirements.lock
+RUN python3 -m venv /opt/ngs_ui/venv \
+ && /opt/ngs_ui/venv/bin/pip install --no-cache-dir --upgrade pip \
+ && /opt/ngs_ui/venv/bin/pip install --no-cache-dir -r /opt/ngs_ui/requirements.lock
 
-`KillMode=process`（重啟網頁不會中斷三級工作）與 `UMask=0002` 照舊保留。
+COPY entrypoint.sh /opt/ngs_ui/entrypoint.sh
+RUN chmod 755 /opt/ngs_ui/entrypoint.sh
 
-**先決條件**：
-- **要從 ssh 或終端機直接登入**：用 `sudo su` 或 `su` 切換過來的話，`systemctl --user` 連不到使用者自己的 systemd。
-- **要開 linger**：沒有 linger，登出後使用者的 systemd 會關掉服務，開機也不會自己啟動。`loginctl enable-linger` 要不要 sudo 看系統的 polkit 設定：一般從 ssh 登入時通常需要管理者，管理者只要執行一次 `sudo loginctl enable-linger n102968`。DGM 目前 `Linger=no`（第 0-1b 節）。
+# The run user must exist in /etc/passwd: apptainer refuses an unknown uid.
+# Same uid as DGM/DGX (n102968 = 1006); set NGS_GID to the gid of the shared
+# group dgm_nckuh (1002 on DGM and DGX) so datalake files stay group-writable.
+ARG NGS_USER=n102968
+ARG NGS_UID=1006
+ARG NGS_GROUP=dgm_nckuh
+ARG NGS_GID=1002
+RUN (getent group "${NGS_GID}" >/dev/null || groupadd -g "${NGS_GID}" "${NGS_GROUP}") \
+ && (getent passwd "${NGS_UID}" >/dev/null || useradd -u "${NGS_UID}" -g "${NGS_GID}" -m -s /bin/bash "${NGS_USER}")
+USER ${NGS_UID}:${NGS_GID}
 
-### 9.2 tmux（沒有 linger 時）
+ENV PATH=/opt/ngs_ui/venv/bin:$PATH \
+    JAVA_BIN=/usr/bin/java \
+    NGS_UI_VENV_PYTHON=/opt/ngs_ui/venv/bin/python \
+    NGS_UI_HOME=/datalake_Intermediate/pipeline/NGS_UI \
+    NGS_UI_HOST=b200 \
+    NGS_UI_PORT=8765
 
-```bash
-tmux new -d -s ngs-ui 'cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI && set -a && . ../hosts/b200.env && set +a && umask 0002 && PYTHONPATH=backend exec "$NGS_UI_VENV_PYTHON" -m uvicorn app.main:app --host 0.0.0.0 --port 8765'
+EXPOSE 8765
+ENTRYPOINT ["/usr/bin/tini", "--", "/opt/ngs_ui/entrypoint.sh"]
 ```
 
-登出後仍會繼續執行，但主機重開機後要手動再啟動一次。如果允許使用 crontab，可以加一行 `@reboot` 自動啟動。
+### requirements.lock
 
-### 9.3 Docker（B200）
-
-容器由 B200 管理者啟動（第 8 節）。平台內部不需要 sudo，網頁、worker 與 Redis 都由容器的 entrypoint 啟動。
-
-### 9.4 在 DGM／DGX 試行（不影響正在服務的系統服務）
-
-以 8766 埠另開一個只有網頁的測試服務，與正式服務共用程式和資料。**試行期間不要從 8766 送出三級分析**，送出的工作會記在同一台主機名下。
-
-```bash
-cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI   # DGM、DGX 都在這個位置
-loginctl show-user "$USER" -p Linger               # 看目前 linger
-systemctl --user status >/dev/null && echo user-manager-ok
-python3 scripts/install_ngs_ui_service.py --user-unit --port 8766            # 先預覽
-python3 scripts/install_ngs_ui_service.py --user-unit --port 8766 --install
-systemctl --user start ngs-ui.service
-curl -s localhost:8766/api/healthz
+```text
+# Platform Python packages: pip freeze of the DGM venv (Python 3.12.3),
+# 2026-12-15. DGX has the same versions.
+annotated-types==0.7.0
+anyio==4.13.0
+bcrypt==5.0.0
+click==8.3.3
+et_xmlfile==2.0.0
+fastapi==0.115.5
+h11==0.16.0
+httptools==0.7.1
+idna==3.13
+itsdangerous==2.2.0
+lxml==6.1.0
+numpy==2.5.5
+openpyxl==3.1.5
+pillow==10.4.0
+polars==1.42.1
+polars-runtime-32==1.42.1
+pydantic==2.10.3
+pydantic_core==2.27.1
+python-docx==1.1.2
+python-dotenv==1.2.2
+python-multipart==0.0.20
+PyYAML==6.0.2
+redis==5.2.0
+rq==1.16.2
+starlette==0.41.3
+typing_extensions==4.15.0
+uvicorn==0.32.1
+uvloop==0.22.1
+watchfiles==1.1.1
+websockets==16.0
 ```
 
-**驗證**：
-
-1. 瀏覽器開 `http://<主機>:8766` 登入並開一個個案。
-2. 登出 ssh 再登入，用 `systemctl --user status ngs-ui` 看服務是否還在（沒有 linger 時會停）。
-3. 試 `loginctl enable-linger`（不加 sudo），看是否被允許。
-
-**結束試行**：
+### entrypoint.sh
 
 ```bash
-systemctl --user disable --now ngs-ui.service
-rm ~/.config/systemd/user/ngs-ui.service
-systemctl --user daemon-reload
+#!/usr/bin/env bash
+# Start NGS-UI inside the runtime image: Redis + RQ worker in the background,
+# the web service in the foreground. Same commands as the systemd units in
+# deploy/systemd/. Code is read from $NGS_UI_HOME/NGS-UI (bind-mounted).
+#
+# Optional env:
+#   NGS_UI_HOME        default /datalake_Intermediate/pipeline/NGS_UI
+#   NGS_UI_HOST        default b200; reads $NGS_UI_HOME/hosts/$NGS_UI_HOST.env
+#   NGS_UI_REPO        default $NGS_UI_HOME/NGS-UI
+#   NGS_UI_PORT        default 8765
+#   NGS_UI_REDIS_DIR   default $NGS_UI_HOME/hosts/$NGS_UI_HOST-redis
+#   NGS_UI_START_REDIS 0 = use an existing Redis at REDIS_URL
+#   NGS_UI_START_WORKER 0 = do not start the RQ worker
+set -euo pipefail
+umask 0002
+
+: "${NGS_UI_HOME:=/datalake_Intermediate/pipeline/NGS_UI}"
+: "${NGS_UI_HOST:=b200}"
+IMAGE_PATH="$PATH"
+IMAGE_PY=/opt/ngs_ui/venv/bin/python
+
+ENV_FILE="$NGS_UI_HOME/hosts/$NGS_UI_HOST.env"
+if [ -r "$ENV_FILE" ]; then
+    set -a; . "$ENV_FILE"; set +a
+    echo "[entrypoint] env file $ENV_FILE"
+else
+    echo "[entrypoint] no env file $ENV_FILE; using defaults"
+fi
+# The image's tools come first; the env file may name host-only paths.
+export PATH="$IMAGE_PATH${PATH:+:$PATH}"
+export NGS_UI_HOME NGS_UI_HOST
+export NGS_UI_VENV_PYTHON="$IMAGE_PY"
+: "${NGS_UI_REPO:=$NGS_UI_HOME/NGS-UI}"
+: "${NGS_UI_PORT:=8765}"
+: "${NGS_UI_REDIS_DIR:=$NGS_UI_HOME/hosts/$NGS_UI_HOST-redis}"
+export PYTHONPATH="$NGS_UI_REPO/backend"
+
+if [ ! -d "$NGS_UI_REPO/backend/app" ]; then
+    echo "[entrypoint] repo not found: $NGS_UI_REPO (mount NGS_UI_HOME)" >&2
+    exit 1
+fi
+# Nextflow and other tools write under $HOME; the run user may have none.
+if [ -z "${HOME:-}" ] || [ ! -w "${HOME}" ]; then
+    export HOME="/tmp/ngs-ui-home-$(id -u)"
+    mkdir -p "$HOME"
+fi
+cd "$NGS_UI_REPO"
+
+if [ "${NGS_UI_START_REDIS:-1}" != "0" ]; then
+    mkdir -p "$NGS_UI_REDIS_DIR"
+    redis-server --bind 127.0.0.1 --port 6379 --protected-mode yes \
+        --dir "$NGS_UI_REDIS_DIR" --save 60 1 --appendonly no &
+    echo "[entrypoint] redis pid $!"
+fi
+if [ "${NGS_UI_START_WORKER:-1}" != "0" ]; then
+    ( sleep 2; exec rq worker --url "${REDIS_URL:-redis://127.0.0.1:6379/0}" ngs-ui ) &
+    echo "[entrypoint] rq worker pid $!"
+fi
+
+echo "[entrypoint] web on :$NGS_UI_PORT (host $NGS_UI_HOST, home $NGS_UI_HOME)"
+exec "$IMAGE_PY" -m uvicorn app.main:app --host 0.0.0.0 --port "$NGS_UI_PORT"
 ```
 
-如果之後要把正式服務改成 user unit，步驟如下（都在沒有工作執行時做）：
+## 8. 需要 B200 管理者協助的事項
 
-1. 用 sudo 停用系統服務：`sudo systemctl disable --now ngs-ui ngs-ui-worker`。
-2. 以 `--user-unit --worker`（DGX 再加 `--redis`）安裝在 8765 埠。
-3. 執行 `systemctl --user enable --now ...`。
-4. 確認 linger 已開。
+平台帳號沒有 sudo，下列事情要請管理者處理：
+
+1. **建立帳號 n102968（uid 1006）與群組 dgm_nckuh（gid 1002），並讓這個帳號能讀寫 datalake 上的平台資料夾。**
+   理由：DGM、DGX 都用這個帳號寫檔。號碼一樣，三台才能互相修改同一批檔案，不會出現「權限不足」。
+
+2. **把 datalake 掛在 `/datalake_Intermediate` 與 `/datalake_Raw`（和 DGX 相同位置）。**
+   理由：平台在個案紀錄裡存的是這個路徑。掛在別處的話，B200 會找不到這些檔案。
+
+3. **用上面的參數啟動容器，並允許容器使用 `/dev/fuse` 與放寬 seccomp、apparmor。**
+   - 啟動 Docker 本身就需要管理者權限。
+   - 平台在容器裡還要再執行 apptainer 容器（VEP、GATK 等）。Docker 預設的安全限制不允許這樣做，所以要放寬這幾項。
+   - `/dev/fuse` 是 apptainer 讀取映像檔要用的。主機上的 `/dev/fuse` 要讓一般使用者可讀寫（Ubuntu 預設就是）。
+
+4. **讓容器開機自動啟動、當掉自動重啟（`--restart unless-stopped`），並固定主機名稱為 b200。**
+   理由：平台帳號沒辦法自己設定開機啟動，需要由 Docker 負責。
+
+5. **開放 8765 埠給院內網路。**
+   理由：使用者用瀏覽器連這個埠進平台。
+
+**如果不用 Docker**，而是直接在 B200 主機上執行（和 DGX 一樣），需要管理者的事情改成下面兩項：
+- **主機裝好 apptainer**，平台要用它執行第 5 節的容器。
+- **對 n102968 執行一次 `sudo loginctl enable-linger n102968`**。理由：平台帳號可以自己設定服務，但沒有開 linger 的話，帳號登出後服務就會被關掉，主機重開機後也不會自己啟動。開了以後，服務才會一直在背景執行。

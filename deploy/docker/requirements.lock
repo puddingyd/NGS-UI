@@ -1,6 +1,5 @@
-# pip freeze of the DGM platform venv (/opt/ngs_ui/venv, Python 3.12.3),
-# 2026-12-15, from scripts/runtime_inventory.sh. DGX has the same versions.
-# Regenerate after changing backend/requirements.txt on DGM.
+# Platform Python packages: pip freeze of the DGM venv (Python 3.12.3),
+# 2026-12-15. DGX has the same versions.
 annotated-types==0.7.0
 anyio==4.13.0
 bcrypt==5.0.0
