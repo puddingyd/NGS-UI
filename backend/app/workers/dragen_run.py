@@ -2681,6 +2681,13 @@ def main() -> int:
                      f"patients {cnv_rec.get('patients')}")
         except Exception as rec_error:  # noqa: BLE001 — never fail a published job
             _log(f"[cnv-recurrence] update failed: {rec_error}")
+        # 待分析清單 (secondary/tertiary modals): refresh in a detached process.
+        try:
+            from ..services import analysis_queue
+            if analysis_queue.spawn_refresh():
+                _log("[analysis-queue] refresh started")
+        except Exception as queue_error:  # noqa: BLE001
+            _log(f"[analysis-queue] refresh not started: {queue_error}")
 
         set_progress("promote", 1.0)
         _record_timing_profile(

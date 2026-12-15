@@ -144,6 +144,7 @@
         <div class="references-head">
           <h2>資料庫版本</h2>
           <span id="hpo-update-status" class="muted references-status"></span>
+          <span id="litvar2-update-status" class="muted references-status"></span>
         </div>
         <pre id="hpo-update-result" class="references-result hidden"></pre>
         <div id="reference-versions-content"><div class="muted">資料庫版本載入中…</div></div>
@@ -983,6 +984,7 @@
           <button id="secondary-show-clean-command" class="btn btn-ghost dragen-toolbar-btn admin-only" type="button"
                   title="產生需貼到 DGX2 執行的 Nextflow work 清理指令">顯示 DGX2 清理指令</button>
           <button id="secondary-refresh-btn" class="btn btn-ghost dragen-toolbar-btn" type="button" title="重新掃描 FASTQ root 目錄">↻ 更新索引</button>
+          <button id="secondary-queue-btn" class="btn btn-ghost dragen-toolbar-btn" type="button" title="需要跑或重跑二級的 NCKUH WES 個案（YYW／YYWE，不含 T）">待分析清單</button>
         </div>
 
         <div class="secondary-grid">
@@ -1083,6 +1085,7 @@
         <input id="file-inventory-search" type="search" placeholder="搜尋 sample ID" aria-label="搜尋 sample ID" autocomplete="off" />
         <button id="file-inventory-refresh" type="button" class="btn btn-ghost">↻ 更新</button>
         <span id="file-inventory-meta" class="muted file-index-meta"></span>
+        <button id="file-inventory-dupes" type="button" class="btn btn-ghost admin-only" title="同一個檢體有兩個以上的二級資料夾">刪除重複二級</button>
       </div>
       <div class="file-table-scroll">
         <table class="file-inventory-table">
@@ -1099,6 +1102,70 @@
     </div>
   </div>
 
+  <!-- 待分析清單 — shared by the 二級 and 三級 modals (services/analysis_queue.py). -->
+  <div id="analysis-queue-modal" class="modal hidden analysis-queue-modal" role="dialog" aria-modal="true" aria-labelledby="analysis-queue-title">
+    <div class="modal-card analysis-queue-card">
+      <div class="file-inventory-head">
+        <h2 id="analysis-queue-title">待分析清單</h2>
+        <button type="button" class="btn btn-ghost" data-close="analysis-queue-modal">關閉</button>
+      </div>
+      <p id="analysis-queue-note" class="muted analysis-queue-note"></p>
+      <div class="file-inventory-toolbar">
+        <input id="analysis-queue-search" type="search" placeholder="搜尋檢體、原因、批次" aria-label="搜尋待分析清單" autocomplete="off" />
+        <label class="filter-toggle"><input id="analysis-queue-hide-running" type="checkbox" checked /><span>隱藏分析中</span></label>
+        <button id="analysis-queue-refresh" type="button" class="btn btn-ghost">↻ 更新</button>
+        <span id="analysis-queue-meta" class="muted file-index-meta"></span>
+      </div>
+      <div class="file-table-scroll analysis-queue-scroll">
+        <table class="file-inventory-table analysis-queue-table">
+          <thead><tr>
+            <th scope="col" class="aq-check"><input id="analysis-queue-all" type="checkbox" aria-label="全選" /></th>
+            <th scope="col">檢體</th><th scope="col">原因</th><th scope="col" id="analysis-queue-col-source">來源</th>
+            <th scope="col">時間</th>
+          </tr></thead>
+          <tbody id="analysis-queue-rows"></tbody>
+        </table>
+      </div>
+      <div class="file-inventory-footer">
+        <span id="analysis-queue-status" class="muted" role="status"></span>
+        <button id="analysis-queue-import" type="button" class="btn btn-primary" disabled>帶入</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 刪除重複二級 — pick folders, get a sudo script to run on DGM／DGX. -->
+  <div id="secondary-dupes-modal" class="modal hidden analysis-queue-modal" role="dialog" aria-modal="true" aria-labelledby="secondary-dupes-title">
+    <div class="modal-card analysis-queue-card">
+      <div class="file-inventory-head">
+        <h2 id="secondary-dupes-title">刪除重複二級</h2>
+        <button type="button" class="btn btn-ghost" data-close="secondary-dupes-modal">關閉</button>
+      </div>
+      <p class="muted analysis-queue-note">同一個檢體有兩個以上的二級資料夾。目前三級使用的二級不能刪；每個檢體至少留一個。勾選後按「產生刪除指令」，把指令貼到 DGM 或 DGX 的終端機執行（需要 sudo），最後輸入 DELETE 才會刪除。</p>
+      <div class="file-inventory-toolbar">
+        <input id="secondary-dupes-search" type="search" placeholder="搜尋檢體或批次" aria-label="搜尋重複二級" autocomplete="off" />
+        <button id="secondary-dupes-refresh" type="button" class="btn btn-ghost">↻ 更新</button>
+        <span id="secondary-dupes-meta" class="muted file-index-meta"></span>
+      </div>
+      <div class="file-table-scroll analysis-queue-scroll">
+        <table class="file-inventory-table analysis-queue-table">
+          <thead><tr><th scope="col" class="aq-check"></th><th scope="col">檢體</th><th scope="col">二級資料夾</th><th scope="col">時間</th><th scope="col">三級</th></tr></thead>
+          <tbody id="secondary-dupes-rows"></tbody>
+        </table>
+      </div>
+      <div class="file-inventory-footer">
+        <span id="secondary-dupes-status" class="muted" role="status"></span>
+        <button id="secondary-dupes-command" type="button" class="btn btn-primary" disabled>產生刪除指令</button>
+      </div>
+      <div id="secondary-dupes-output" class="secondary-dupes-output" hidden>
+        <div class="secondary-dupes-output-head">
+          <span>貼到 DGM 或 DGX 的終端機執行：</span>
+          <button id="secondary-dupes-copy" type="button" class="btn btn-ghost">複製</button>
+        </div>
+        <textarea id="secondary-dupes-script" readonly rows="10" spellcheck="false"></textarea>
+      </div>
+    </div>
+  </div>
+
   <!-- 三級分析 — selected VCF → v3.1 sample sheet → SNV/Indel + NGS-UI post-processings.
        Lists *.hard-filtered.vcf.gz under NGS_UI_DRAGEN_VCF_ROOTS,
        reviewer picks one, kicks off the worker. Progress shows up in
@@ -1107,7 +1174,6 @@
     <div class="modal-card modal-card-wide">
       <div class="dragen-modal-head">
         <h2>三級分析</h2>
-        <div id="dragen-litvar2-status" class="muted dragen-litvar2-status"></div>
       </div>
       <div class="dragen-form">
         <div class="dragen-form-row dragen-vcf-row">
@@ -1117,15 +1183,15 @@
             <span>Research-only</span>
           </label>
           <label class="filter-toggle dragen-extra-toggle" title="勾選 → 執行 pipeline PGx module；取消勾選會加 --run_pgx false">
-            <input id="dragen-pgx" type="checkbox" checked />
+            <input id="dragen-pgx" type="checkbox" />
             <span>PGx</span>
           </label>
           <label class="filter-toggle dragen-extra-toggle" title="三級後處理執行原始 gVCF → PRS score／percentile／祖源檢查，結束後才完成三級；臨床風險另在個案 PRS 頁面計算">
             <input id="dragen-prs" type="checkbox" />
             <span>PRS</span>
           </label>
-          <button id="dragen-litvar2-update-btn" class="btn btn-ghost dragen-toolbar-btn admin-only" type="button" title="下載官方 LitVar2 bulk JSON 並重建本地 SQLite">更新 LitVar2</button>
           <button id="dragen-refresh-btn" class="btn btn-ghost dragen-toolbar-btn" type="button" title="重新掃描所有 root 目錄">↻ 更新索引</button>
+          <button id="dragen-queue-btn" class="btn btn-ghost dragen-toolbar-btn" type="button" title="已跑二級、還需要跑或重跑三級的 NCKUH WES 個案（YYW／YYWE，不含 T）">待分析清單</button>
           <button id="btn-pipeline-list" class="btn btn-ghost dragen-toolbar-btn" type="button">三級分析清單</button>
         </div>
 

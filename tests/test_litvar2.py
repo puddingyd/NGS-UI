@@ -682,16 +682,13 @@ def test_sidebar_navigation_jumps_without_smooth_scrolling():
     assert 'behavior: "smooth"' not in sidebar
 
 
-def test_manual_update_button_is_between_pgx_and_index_refresh():
-    pgx = INDEX_HTML.index('id="dragen-pgx"')
-    litvar = INDEX_HTML.index('id="dragen-litvar2-update-btn"')
-    refresh = INDEX_HTML.index('id="dragen-refresh-btn"')
-    assert pgx < litvar < refresh
-
-
-def test_update_status_is_in_tertiary_modal_header():
-    head = INDEX_HTML[
-        INDEX_HTML.index('<div class="dragen-modal-head">'):
-        INDEX_HTML.index('<div class="dragen-form">')
-    ]
-    assert 'id="dragen-litvar2-status"' in head
+def test_manual_update_moved_to_reference_panel():
+    # v10.144: the button lives in the home 資料庫版本 panel, not the 三級 modal.
+    assert 'id="dragen-litvar2-update-btn"' not in INDEX_HTML
+    assert 'id="dragen-litvar2-status"' not in INDEX_HTML
+    head = INDEX_HTML[INDEX_HTML.index('class="references-head"'):]
+    assert head.index('id="litvar2-update-status"') < head.index('</div>')
+    assert 'r.action === "litvar2_update"' in APP_JS
+    assert 'id="btn-litvar2-update"' in APP_JS
+    from app.services import reference_versions
+    assert reference_versions._litvar2_item()["action"] == "litvar2_update"

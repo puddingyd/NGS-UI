@@ -4527,13 +4527,6 @@ a.disease-needs-description-star:hover { background: #fff8c5; text-decoration: u
   margin-left: auto;
   min-width: 0;
 }
-.dragen-litvar2-status {
-  min-height: 16px;
-  font-size: 11px;
-  overflow-wrap: anywhere;
-  max-width: 72%;
-  text-align: right;
-}
 .dragen-seq-type-row {
   display: flex;
   align-items: center;

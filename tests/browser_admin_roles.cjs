@@ -56,7 +56,7 @@ const rendered=(page,sel)=>page.$eval(sel,e=>e.getClientRects().length>0);
     await page.waitForFunction(()=>document.getElementById('topbar-user')?.textContent==='alice');
     assert.equal(await page.evaluate(()=>document.body.classList.contains('is-admin')),false);
     assert.equal(await rendered(page,'#btn-host-settings'),false);
-    for(const sel of ['#pipeline-clean-nf-work','#dragen-litvar2-update-btn','#secondary-show-clean-command','.category-manage-btn'])
+    for(const sel of ['#pipeline-clean-nf-work','#file-inventory-dupes','#secondary-show-clean-command','.category-manage-btn'])
       assert.equal(await shown(page,sel),false,sel);
     assert.equal(await page.evaluate(()=>window.NgsUser.canManageJob('bob')),false);
     assert.equal(await page.evaluate(()=>window.NgsUser.canManageJob('alice')),true);

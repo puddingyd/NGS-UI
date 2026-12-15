@@ -9,7 +9,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
 from .config import FRONTEND_DIR, PHENO_DATA_DIR
-from .routers import acmg, admin, analyses, auth, documents, dragen, emr, files, host, igv, jobs, omim_capture, phenotype, phenotype_tool, pheno_engine, prs, references, samples, secondary, somatic
+from .routers import acmg, admin, analyses, analysis_queue, auth, documents, dragen, emr, files, host, igv, jobs, omim_capture, phenotype, phenotype_tool, pheno_engine, prs, references, samples, secondary, somatic
 from .services import (
     active_host,
     clinvar_mito,
@@ -178,6 +178,7 @@ app.include_router(emr.router)
 app.include_router(dragen.router)
 app.include_router(secondary.router)
 app.include_router(files.router)
+app.include_router(analysis_queue.router)
 app.include_router(host.router)
 app.include_router(igv.router)
 app.include_router(somatic.router)

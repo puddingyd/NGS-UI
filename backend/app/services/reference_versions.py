@@ -131,7 +131,7 @@ def _litvar2_item() -> dict:
         version = str(meta.get("dataset_date") or "") if meta.get("available", True) else ""
     except Exception:  # noqa: BLE001
         version = ""
-    return _item("LitVar2", version, "文獻（PMID）", "每月 1 日自動", key="litvar2")
+    return _item("LitVar2", version, "文獻（PMID）", "每月 1 日自動", key="litvar2", action="litvar2_update")
 
 
 def _gene_disease_item() -> dict:
