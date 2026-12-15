@@ -14,13 +14,19 @@ run repeatedly — unchanged cases are skipped.
     "$NGS_UI_VENV_PYTHON" scripts/update_cnv_recurrence.py --sample 26WE0150-nckuh
     "$NGS_UI_VENV_PYTHON" scripts/update_cnv_recurrence.py --remove 26WE0150-nckuh
     "$NGS_UI_VENV_PYTHON" scripts/update_cnv_recurrence.py --list            # cases in the table
+
+``--all``／``--sample`` also write a TSV of every case scanned (counted or the
+reason it was skipped, reagent, batch, secondary BAM／gCNV and tertiary CNV
+table times) to ``NGS_UI_HOME/cnv_recurrence/cases_<time>.tsv`` (``--report``).
 """
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import sys
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -36,6 +42,41 @@ def _progress(index: int, total: int, sample_id: str) -> None:
         print(f"[{index}/{total}] {sample_id}", file=sys.stderr, flush=True)
 
 
+OUT_OF_SCOPE = "檢體編號不在納入範圍（只收 YYW／YYWE）"
+
+
+def _when(ts) -> str:
+    return datetime.fromtimestamp(ts, cr.TAIPEI).strftime("%Y-%m-%d %H:%M") if ts else ""
+
+
+def write_case_report(path: Path, cases: dict, summary: dict) -> None:
+    """One row per scanned case: category, sample, reagent, batch and file times (Taipei)."""
+    added = set(summary.get("added", [])) | set(summary.get("updated", []))
+    reasons = Counter(c["reason"] for c in cases.values() if c["status"] != "ok")
+    order = {r: i for i, (r, _) in enumerate(reasons.most_common())}
+    order[OUT_OF_SCOPE] = len(order) + 1
+
+    def category(sid, c):
+        if c["status"] == "ok":
+            return "納入（新加入）" if sid in added else "納入（已在表內）"
+        return c["reason"]
+
+    def sort_key(item):
+        sid, c = item
+        rank = -1 if c["status"] == "ok" else order.get(c["reason"], len(order))
+        return (rank, category(sid, c), c.get("reagent") or "", sid)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+        writer.writerow(["category", "sample_id", "reagent", "batch",
+                         "secondary_bam", "secondary_gcnv", "tertiary_cnv_tsv"])
+        for sid, c in sorted(cases.items(), key=sort_key):
+            writer.writerow([category(sid, c), sid, cr.REAGENT_LABEL.get(c.get("reagent"), ""),
+                             c.get("batch") or "", _when(c.get("bam_mtime")),
+                             _when(c.get("gcnv_mtime")), _when(c.get("tertiary_mtime"))])
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Maintain the in-house CNV frequency table")
     ap.add_argument("--root", type=Path, default=Path(config.PIPELINE_OUT_ROOT))
@@ -47,6 +88,8 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--list", action="store_true", help="print the cases in the table (TSV) and exit")
     ap.add_argument("--verbose", action="store_true", help="list skipped cases and their reasons")
+    ap.add_argument("--report", type=Path, default=None,
+                    help="TSV of every scanned case (default NGS_UI_HOME/cnv_recurrence/cases_<time>.tsv)")
     args = ap.parse_args(argv)
     if args.list:
         if not args.db.is_file():
@@ -87,6 +130,12 @@ def main(argv=None) -> int:
     if args.verbose:
         report["skipped_cases"] = skipped
     print(json.dumps(report, ensure_ascii=False, indent=2))
+    cases = summary.get("cases") or {}
+    if cases:
+        path = args.report or (Path(config.NGS_UI_HOME) / "cnv_recurrence"
+                               / f"cases_{datetime.now(cr.TAIPEI):%Y%m%d_%H%M%S}.tsv")
+        write_case_report(path, cases, summary)
+        print(f"各檢體清單：{path}", file=sys.stderr)
     for group in cr.REAGENT_GROUPS:
         n = patients.get(group, 0)
         state = "畫面會顯示" if n >= cr.MIN_PATIENTS + 1 else f"未滿 {cr.MIN_PATIENTS} 人，畫面不顯示"

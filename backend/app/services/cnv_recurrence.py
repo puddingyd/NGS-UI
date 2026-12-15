@@ -309,39 +309,53 @@ def case_contribution(sample_dir: Path, sample_id: str, roster: dict | None = No
     since = SINCE if since is None else since
     sample_dir = Path(sample_dir)
     post = sample_dir / "08_postprocessing"
+    detail = {"reagent": reagent_group(sample_id), "batch": "", "bam_mtime": None,
+              "gcnv_mtime": None, "tertiary_mtime": None}
+
+    def skip(reason: str) -> dict:
+        return {"status": "skip", "reason": reason, "detail": detail}
+
     source, reason = _scope(post, sample_id)
     if reason:
-        return {"status": "skip", "reason": reason}
+        return skip(reason)
     source_id = str(source.get("source_sample_id") or "").strip() or snv_recurrence.base_sample_id(sample_id)
     cnv_tsv = _find_cnv_tsv(sample_dir, source_id, sample_id)
-    if not cnv_tsv:
-        return {"status": "skip", "reason": "沒有 06 cnv.annotated.tsv（未跑 gCNV）"}
-    vcf = str(source.get("source_vcf_path") or "").strip()
-    if not vcf:
-        return {"status": "skip", "reason": "pipeline_source 沒有二級 VCF 路徑，無法判斷分析日期"}
-    from . import host_paths
-    vcf_path = Path(host_paths.localize(vcf))
-    input_dir = vcf_path.parents[1] if vcf_path.parent.name == "04_snv_indel" else vcf_path.parent
-    bam = _stat(input_dir / "02_alignment" / f"{source_id}.aligned.sorted.bam")
-    gcnv = _stat(input_dir / "05_cnv_sv" / f"{source_id}.gcnv.vcf.gz")
     tsv = _stat(cnv_tsv)
+    detail["tertiary_mtime"] = tsv.st_mtime if tsv else None
+    vcf = str(source.get("source_vcf_path") or "").strip()
+    bam = gcnv = None
+    if vcf:
+        from . import host_paths
+        vcf_path = Path(host_paths.localize(vcf))
+        input_dir = vcf_path.parents[1] if vcf_path.parent.name == "04_snv_indel" else vcf_path.parent
+        detail["batch"] = input_dir.parent.name
+        bam = _stat(input_dir / "02_alignment" / f"{source_id}.aligned.sorted.bam")
+        gcnv = _stat(input_dir / "05_cnv_sv" / f"{source_id}.gcnv.vcf.gz")
+        detail["bam_mtime"] = bam.st_mtime if bam else None
+        detail["gcnv_mtime"] = gcnv.st_mtime if gcnv else None
+    if not cnv_tsv:
+        return skip("沒有 06 cnv.annotated.tsv（未跑 gCNV）")
+    if not vcf:
+        return skip("pipeline_source 沒有二級 VCF 路徑，無法判斷分析日期")
     if bam is None and gcnv is None:
-        return {"status": "skip", "reason": "找不到二級 BAM 與 gCNV VCF，無法判斷分析日期"}
+        return skip("找不到二級 BAM 與 gCNV VCF，無法判斷分析日期")
     analyzed = (bam or gcnv).st_mtime
     if analyzed < since:
-        return {"status": "skip", "reason": "二級分析早於 alt-aware 修正"}
+        return skip("二級分析早於 alt-aware 修正")
     # The gCNV calls and the tertiary annotation must both come from this BAM.
     if gcnv is None:
-        return {"status": "skip", "reason": "找不到二級 gCNV VCF"}
+        return skip("找不到二級 gCNV VCF")
     if bam is not None and gcnv.st_mtime < bam.st_mtime:
-        return {"status": "skip", "reason": "gCNV 早於 BAM（gCNV 還沒用新的 BAM 重跑）"}
+        return skip("gCNV 早於 BAM（gCNV 還沒用新的 BAM 重跑）")
     if tsv is None or tsv.st_mtime < gcnv.st_mtime:
-        return {"status": "skip", "reason": "三級 CNV 註解早於二級 gCNV（三級還沒重跑）"}
+        return skip("三級 CNV 註解早於二級 gCNV（三級還沒重跑）")
     meta = _load_json(_scoped(post, sample_id, "sample_metadata.json"))
     mrn = str(meta.get("mrn") or "").strip() or snv_recurrence._roster_mrn(roster, sample_id, source_id)
-    reagent = reagent_group(sample_id)
+    reagent = detail["reagent"]
     return {
         "status": "ok",
+        "reason": "",
+        "detail": detail,
         "reagent": reagent,
         "patient": snv_recurrence.patient_key(sample_id, mrn),
         "analyzed": analyzed,
@@ -453,13 +467,15 @@ def sync_cases(store: CnvRecurrence, root: Path, sample_ids=None, *, force: bool
     if sample_ids is None:
         sample_ids = sorted(p.name for p in root.iterdir()
                             if p.is_dir() and not p.name.startswith((".", "_")))
-    summary = {"added": [], "updated": [], "unchanged": [], "skipped": {}, "removed": []}
+    summary = {"added": [], "updated": [], "unchanged": [], "skipped": {}, "removed": [], "cases": {}}
     seen = set()
     seen_info: dict[str, tuple[str, str]] = {}
     for index, sid in enumerate(sample_ids, 1):
         if progress:
             progress(index, len(sample_ids), sid)
         info = case_contribution(root / sid, sid, roster, since)
+        summary["cases"][sid] = dict(info.get("detail") or {}, status=info["status"],
+                                     reason=info.get("reason") or "", patient=info.get("patient", ""))
         if info["status"] != "ok":
             summary["skipped"][sid] = info["reason"]
             if store.stored_signature(sid) is not None:

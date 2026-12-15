@@ -196,3 +196,24 @@ def test_dry_run_reports_projected_patients(tmp_path):
     dry = cr.update_locked(None, db=db, root=root, prune=True, dry_run=True, roster={})
     assert len(dry["added"]) == 3 and dry["patients"] == {"old": 1, "new": 1}
     assert cr.status(db)["patients"] == {"old": 0, "new": 0}
+
+
+def test_case_report(tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("update_cnv_recurrence", REPO / "scripts/update_cnv_recurrence.py")
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    root = tmp_path / "tertiary_output"
+    root.mkdir()
+    make_case(root, "25WE0001-nckuh", [("chr1", 3001, 8100, "DEL", 1)], mrn="A")
+    make_case(root, "25WE0002-nckuh", [], when="2026-11-20T10:00")
+    make_case(root, "26T00001-nckuh", [])
+    out = tmp_path / "cases.tsv"
+    assert cli.main(["--all", "--dry-run", "--root", str(root), "--db", str(tmp_path / "x.sqlite"),
+                     "--report", str(out)]) == 0
+    rows = [line.split("\t") for line in out.read_text().splitlines()]
+    assert rows[0][0] == "category"
+    assert rows[1][:3] == ["納入（新加入）", "25WE0001-nckuh", "舊試劑"]
+    assert rows[1][4] == "2026-12-05 10:00" and rows[1][6] == "2026-12-05 10:01"
+    assert rows[2][0] == "二級分析早於 alt-aware 修正" and rows[2][4] == "2026-11-20 10:00"
+    assert rows[3][0].startswith("檢體編號不在納入範圍")
