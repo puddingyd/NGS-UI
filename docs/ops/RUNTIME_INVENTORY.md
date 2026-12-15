@@ -1,13 +1,13 @@
 # NGS-UI 平台執行環境與 B200 Docker 映像（2026-12-15）
 
-這份文件說明 NGS-UI 平台（三級分析網頁、三級後處理與其他平台功能）在 B200 上執行所需的套件與工具，並附上 Docker 映像的完整檔案。
+這份文件是給 B200 Docker 映像製作者的需求說明：NGS-UI 平台（三級分析網頁、三級後處理與其他平台功能）在 B200 上執行需要哪些套件與工具，以及容器啟動時要怎麼把平台啟動起來。附錄有我們在測試機上試做成功的檔案，可直接使用或參考。
 
 **範圍**：
 - 只涵蓋平台本身。
 - 二級、三級 pipeline（Nextflow 與 pipeline 的容器）由 pipeline 負責人另外提供。
 - B200 不跑 PRS，所以 PRS 用的工具不列入。
 
-**做法**：image 只放執行環境。程式、資料、reference 都放在 datalake，以原本的路徑掛載進容器。這樣 B200 與 DGM、DGX 執行的是同一份程式與資料。
+**做法**：image 只放執行環境（Python 套件與系統程式）。平台程式、資料、reference 都放在 datalake 或主機上，以原本的路徑掛載進容器。這樣 B200 與 DGM、DGX 執行的是同一份程式與資料，平台更新時也不必重做 image。
 
 ## 1. 現有兩台主機
 
@@ -51,11 +51,11 @@
 | polars／polars-runtime-32 | 1.42.1 | GPN-Star 分數查詢 |
 | numpy | 2.5.5 | 表型引擎（HPO 知識庫、HPO 預測、表型排序分數） |
 
-pip 安裝用的完整清單是第 7 節的 `requirements.lock`。
+pip 安裝用的完整清單在附錄 B。
 
 ## 4. 平台直接呼叫的系統程式
 
-| 程式 | DGM | DGX | B200 image | 類別 | 用途 |
+| 程式 | DGM | DGX | B200 建議 | 類別 | 用途 |
 |---|---|---|---|---|---|
 | bash、flock | 5.2.21、2.39.3 | 5.1.16、2.37.2 | Ubuntu 24.04 內建 | S | 後處理 shell、檔案鎖 |
 | gzip | 1.12 | 1.10 | 1.12 | S | 大檔解壓 |
@@ -70,7 +70,7 @@ pip 安裝用的完整清單是第 7 節的 `requirements.lock`。
 
 ## 5. 平台呼叫的容器與 Java 工具
 
-這些都放在 datalake 或平台 reference 目錄，**不放進 image**，只要掛載進容器即可。
+這些都放在 datalake 或平台 reference 目錄，**不用放進 image**，只要掛載進容器，平台會用 image 裡的 apptainer 或 Java 執行。
 
 | 名稱 | 類別 | 用途 |
 |---|---|---|
@@ -84,33 +84,58 @@ pip 安裝用的完整清單是第 7 節的 `requirements.lock`。
 | Exomiser 14.1.0（資料 2508） | N | 依表型排序變異 |
 | LIRICAL 2.2.1 | N | 依表型排序變異 |
 
-## 6. B200 映像
+## 6. 對映像內容的需求
 
-### 6.1 版本對照
+### 6.1 要裝進 image 的東西
 
-image 的版本盡量和 DGM 一致（兩者都是 Ubuntu 24.04）：
-
-| 項目 | image | DGM |
+| 項目 | 需求 | 說明 |
 |---|---|---|
-| Python | 3.12.3 | 3.12.3 |
-| Python 套件 | 第 3 節的 30 個 | 相同（實測逐行一致） |
-| Java | OpenJDK 21 | Temurin 21.0.7 |
-| apptainer | 1.5.5 | 1.5.5 |
-| bcftools／samtools／htslib | 1.19／1.19.2／1.19 | 相同 |
-| redis-server | 7.0.15 | 7.0.15 |
-| 使用者 | n102968 uid 1006、dgm_nckuh gid 1002 | 相同 |
+| 作業系統 | Ubuntu 24.04（建議，與 DGM 相同） | 22.04 也可以（DGX 是 22.04） |
+| Python | 3.12 以上 | 建議用 venv，裝附錄 B 的 30 個套件（`pip install -r requirements.lock`），版本照清單固定 |
+| 系統程式 | 第 4 節「B200 建議」欄 | bash、flock（util-linux）、gzip、pigz、gawk、git、tmux、bcftools、samtools、tabix、bgzip |
+| Java | 21（只要 JRE） | Exomiser、LIRICAL 使用 |
+| Redis | redis-server 7 | 平台背景工作的佇列，只在容器內使用 |
+| apptainer | 1.5.5（與 DGM 相同） | 平台要在容器裡執行第 5 節的容器；需一併裝 squashfuse、fuse2fs、uidmap |
+| init 程式 | tini 或同類 | 當 PID 1，回收平台背景工作結束的程序，並把停止訊號傳給所有程序 |
+| 時區、語系 | Asia/Taipei、UTF-8 | 報告與紀錄的時間 |
 
-### 6.2 建置
+**不用放進 image**：平台程式碼、資料、reference、第 5 節的容器、Exomiser／LIRICAL。這些都從 datalake 或主機掛載。
 
-把第 7 節的三個檔案（`Dockerfile`、`requirements.lock`、`entrypoint.sh`）放在同一個資料夾，在該資料夾執行：
+### 6.2 執行帳號
 
-```bash
-docker build -t ngs-ui-runtime:1 .
-```
+- image 內要建立使用者 n102968（uid 1006）與群組 dgm_nckuh（gid 1002），容器以這個身分執行（Dockerfile 的 `USER 1006:1002` 或 `docker run --user 1006:1002`）。
+  - 理由一：apptainer 拒絕執行 `/etc/passwd` 裡沒有的 uid，只用 `--user` 給號碼而沒有建帳號，平台的容器會跑不起來。
+  - 理由二：DGM、DGX 都用這組 uid／gid 寫 datalake。號碼相同，三台才能互相修改同一批檔案。
+  - B200 上這個帳號的號碼若不同，請用 B200 實際的號碼。
+- 這個帳號的 HOME 要可寫（沒有的話啟動時給一個暫存目錄）。
 
-B200 上帳號的 uid、gid 若不是 1006／1002，加上 `--build-arg NGS_UID=… --build-arg NGS_GID=…`。
+## 7. 容器啟動時要做的事（啟動平台）
 
-### 6.3 執行
+在 DGM、DGX 上，平台是三個 systemd 服務：Redis、背景工作、網頁。在容器裡，改由啟動腳本（entrypoint）依序做下面的事。附錄 A 是我們寫好並在測試機上驗證過的腳本，可以直接放進 image 當 entrypoint。
+
+1. **設定環境**
+   - `NGS_UI_HOME=/datalake_Intermediate/pipeline/NGS_UI`、`NGS_UI_HOST=b200`。
+   - 讀入平台設定檔 `$NGS_UI_HOME/hosts/b200.env`（`set -a; . 檔案; set +a`）。這個檔由我們在 datalake 上準備，內有 B200 的路徑、不連網等設定，也有帳號密碼，**不要把內容印到 log**。讀完後把 image 自己的 PATH 放在最前面。
+   - `NGS_UI_VENV_PYTHON` 設為 image 裡 Python 的路徑；`PYTHONPATH=$NGS_UI_HOME/NGS-UI/backend`。
+   - `umask 0002`：新建的檔案群組可寫，DGM、DGX 才能修改。
+   - 工作目錄切到 `$NGS_UI_HOME/NGS-UI`（平台程式碼，在 datalake 上）。
+2. **啟動 Redis（背景）**
+   `redis-server --bind 127.0.0.1 --port 6379 --dir $NGS_UI_HOME/hosts/b200-redis`
+   只聽容器內部，不對外開放。
+3. **啟動背景工作（背景）**
+   `rq worker --url redis://127.0.0.1:6379/0 ngs-ui`
+   處理 Exomiser、LIRICAL 分析。
+4. **啟動網頁（前景，容器的主程序）**
+   `python -m uvicorn app.main:app --host 0.0.0.0 --port 8765`
+   網頁停止時容器也跟著停止，Docker 會依重啟設定再把容器開起來。
+
+**確認平台已啟動**：`curl http://localhost:8765/api/healthz` 回傳 `{"ok":true}`。可以設成 Docker 的 HEALTHCHECK。
+
+三級分析、Somatic 等長時間工作是網頁另外開的程序，也在這個容器裡。
+
+## 8. 執行容器時的需求
+
+參考指令：
 
 ```bash
 docker run -d --name ngs-ui --hostname b200 --restart unless-stopped \
@@ -123,32 +148,162 @@ docker run -d --name ngs-ui --hostname b200 --restart unless-stopped \
   --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
   --security-opt systempaths=unconfined --device /dev/fuse \
   --gpus all \
-  ngs-ui-runtime:1
+  <image 名稱>
 ```
 
-**容器啟動時做的事**：
-- 先讀 `/datalake_Intermediate/pipeline/NGS_UI/hosts/b200.env`。這是 B200 的平台設定檔，由平台維護者在 datalake 上準備，其中會設定 B200 不連網。
-- 依序啟動 Redis、背景工作（Exomiser／LIRICAL）和網頁，網頁在 8765 埠。
-- 新建的檔案設為群組可寫，讓 DGM、DGX 也能修改。
+| 需求 | 理由 |
+|---|---|
+| datalake 以原路徑掛載（`/datalake_Intermediate`、`/datalake_Raw`） | 平台程式碼、個案資料都在這裡，個案紀錄存的也是這個路徑 |
+| 本機 reference 與 Nextflow 工作目錄以原路徑掛載 | 平台與 pipeline 依設定的路徑讀寫，路徑要和主機上一樣 |
+| 三個 `--security-opt` 與 `--device /dev/fuse` | 平台要在容器裡再執行 apptainer 容器，Docker 預設的限制不允許；`/dev/fuse` 是 apptainer 讀取映像檔用的 |
+| `--hostname b200` 固定 | 平台以主機名稱記錄哪一台在服務，每次換名字會被當成另一台機器 |
+| `--restart unless-stopped` | 主機開機、容器當掉時自動把平台開起來。容器由 Docker（主機的系統服務）管理，**不需要 linger** |
+| `-p 8765:8765` | 使用者用瀏覽器連這個埠 |
+| `--gpus all` | 給二級、三級 pipeline 使用，平台本身不用 GPU |
 
 **使用上的注意**：
-- 平台需要的程式碼也在 datalake 上（`/datalake_Intermediate/pipeline/NGS_UI/NGS-UI`），所以 datalake 一定要掛載。
-- `--hostname b200` 要固定。平台用主機名稱記錄「哪一台在服務」，每次重開都換名字的話，會被當成另一台機器。
-- 停止或重開容器會中斷正在跑的三級分析與 Somatic 分析，因為這些工作的程序都在同一個容器裡。重開前請先確認沒有工作在跑。
-- 網頁的部分元件（IGV、PDF 匯出、字型）是由使用者的瀏覽器從 cdn.jsdelivr.net 下載。B200 伺服器本身不需要連網，但使用者的電腦要能連到這個網址。
+- 停止或重開容器會中斷正在跑的三級分析與 Somatic 分析。更新 image、重開容器前請先確認沒有工作在跑。
+- 平台程式更新只要更新 datalake 上的程式碼再重開容器，不必重做 image；只有套件版本改變時才要重做 image。
+- 網頁的部分元件（IGV、PDF 匯出、字型）由使用者的瀏覽器從 cdn.jsdelivr.net 下載。B200 本身不需要連網，但使用者的電腦要能連到這個網址。
 
-### 6.4 實測結果（2026-12-15，雲端測試機）
+### 8.1 實測結果（2026-12-15，雲端測試機）
 
-- **建置與啟動**：image 約 1.35 GB。以 uid 1006、gid 1002 啟動後，網頁、Redis、背景工作都正常。
-- **容器裡的 apptainer 需要額外權限**：
-  - Docker 預設權限下無法執行。
-  - 加上 6.3 的三個 `--security-opt` 後可以執行。
-  - 要讀取 `.sif` 映像還需要 `--device /dev/fuse`。
-- **未測試**：GPU 與二級、三級 pipeline。
+我們用附錄的三個檔案試做過：
+- image 約 1.35 GB。以 uid 1006、gid 1002 啟動後，網頁、Redis、背景工作都正常，`/api/healthz` 正常回應。
+- Docker 預設權限下 apptainer 無法執行；加上上面三個 `--security-opt` 後可以，讀取 `.sif` 映像還需要 `--device /dev/fuse`。
+- 未測試：GPU 與二級、三級 pipeline。
 
-## 7. 映像檔案
+## 9. 需要 B200 管理者協助的事項
 
-### Dockerfile
+平台帳號沒有 sudo，下列事情要請管理者處理：
+
+1. **建立帳號 n102968（uid 1006）與群組 dgm_nckuh（gid 1002），並讓這個帳號能讀寫 datalake 上的平台資料夾。**
+   理由：DGM、DGX 都用這個帳號寫檔。號碼一樣，三台才能互相修改同一批檔案，不會出現「權限不足」。
+
+2. **把 datalake 掛在 `/datalake_Intermediate` 與 `/datalake_Raw`（和 DGX 相同位置）。**
+   理由：平台在個案紀錄裡存的是這個路徑。掛在別處的話，B200 會找不到這些檔案。
+
+3. **用第 8 節的參數啟動容器，並允許容器使用 `/dev/fuse` 與放寬 seccomp、apparmor。**
+   理由：啟動 Docker 需要管理者權限；放寬的原因見第 8 節。主機上的 `/dev/fuse` 要讓一般使用者可讀寫（Ubuntu 預設就是）。
+
+4. **讓容器開機自動啟動（`--restart unless-stopped`），並固定主機名稱為 b200。**
+   理由：平台帳號沒辦法自己設定開機啟動，需要由 Docker 負責。用一般 Docker 時不需要另外開 linger；若用的是 rootless Docker 或 Podman，則仍要開 linger（見下方）。
+
+5. **開放 8765 埠給院內網路。**
+   理由：使用者用瀏覽器連這個埠進平台。
+
+**如果不用 Docker**，而是直接在 B200 主機上執行（和 DGX 一樣），需要管理者的事情改成下面兩項：
+- **主機裝好 apptainer**，平台要用它執行第 5 節的容器。
+- **對 n102968 執行一次 `sudo loginctl enable-linger n102968`**。理由：平台帳號可以自己設定服務，但沒有開 linger 的話，帳號登出後服務就會被關掉，主機重開機後也不會自己啟動。開了以後，服務才會一直在背景執行。
+
+## 附錄：我們試做成功的檔案
+
+以下三個檔案放在同一個資料夾，執行 `docker build -t ngs-ui-runtime:1 .` 即可建置。啟動腳本（附錄 A）建議直接使用；Dockerfile（附錄 C）供參考，可依你們的習慣改寫，只要符合第 6、7 節的需求。
+
+### 附錄 A：啟動腳本 entrypoint.sh
+
+```bash
+#!/usr/bin/env bash
+# Start NGS-UI inside the runtime image: Redis + RQ worker in the background,
+# the web service in the foreground. Same commands as the systemd units in
+# deploy/systemd/. Code is read from $NGS_UI_HOME/NGS-UI (bind-mounted).
+#
+# Optional env:
+#   NGS_UI_HOME        default /datalake_Intermediate/pipeline/NGS_UI
+#   NGS_UI_HOST        default b200; reads $NGS_UI_HOME/hosts/$NGS_UI_HOST.env
+#   NGS_UI_REPO        default $NGS_UI_HOME/NGS-UI
+#   NGS_UI_PORT        default 8765
+#   NGS_UI_REDIS_DIR   default $NGS_UI_HOME/hosts/$NGS_UI_HOST-redis
+#   NGS_UI_START_REDIS 0 = use an existing Redis at REDIS_URL
+#   NGS_UI_START_WORKER 0 = do not start the RQ worker
+set -euo pipefail
+umask 0002
+
+: "${NGS_UI_HOME:=/datalake_Intermediate/pipeline/NGS_UI}"
+: "${NGS_UI_HOST:=b200}"
+IMAGE_PATH="$PATH"
+IMAGE_PY=/opt/ngs_ui/venv/bin/python
+
+ENV_FILE="$NGS_UI_HOME/hosts/$NGS_UI_HOST.env"
+if [ -r "$ENV_FILE" ]; then
+    set -a; . "$ENV_FILE"; set +a
+    echo "[entrypoint] env file $ENV_FILE"
+else
+    echo "[entrypoint] no env file $ENV_FILE; using defaults"
+fi
+# The image's tools come first; the env file may name host-only paths.
+export PATH="$IMAGE_PATH${PATH:+:$PATH}"
+export NGS_UI_HOME NGS_UI_HOST
+export NGS_UI_VENV_PYTHON="$IMAGE_PY"
+: "${NGS_UI_REPO:=$NGS_UI_HOME/NGS-UI}"
+: "${NGS_UI_PORT:=8765}"
+: "${NGS_UI_REDIS_DIR:=$NGS_UI_HOME/hosts/$NGS_UI_HOST-redis}"
+export PYTHONPATH="$NGS_UI_REPO/backend"
+
+if [ ! -d "$NGS_UI_REPO/backend/app" ]; then
+    echo "[entrypoint] repo not found: $NGS_UI_REPO (mount NGS_UI_HOME)" >&2
+    exit 1
+fi
+# Nextflow and other tools write under $HOME; the run user may have none.
+if [ -z "${HOME:-}" ] || [ ! -w "${HOME}" ]; then
+    export HOME="/tmp/ngs-ui-home-$(id -u)"
+    mkdir -p "$HOME"
+fi
+cd "$NGS_UI_REPO"
+
+if [ "${NGS_UI_START_REDIS:-1}" != "0" ]; then
+    mkdir -p "$NGS_UI_REDIS_DIR"
+    redis-server --bind 127.0.0.1 --port 6379 --protected-mode yes \
+        --dir "$NGS_UI_REDIS_DIR" --save 60 1 --appendonly no &
+    echo "[entrypoint] redis pid $!"
+fi
+if [ "${NGS_UI_START_WORKER:-1}" != "0" ]; then
+    ( sleep 2; exec rq worker --url "${REDIS_URL:-redis://127.0.0.1:6379/0}" ngs-ui ) &
+    echo "[entrypoint] rq worker pid $!"
+fi
+
+echo "[entrypoint] web on :$NGS_UI_PORT (host $NGS_UI_HOST, home $NGS_UI_HOME)"
+exec "$IMAGE_PY" -m uvicorn app.main:app --host 0.0.0.0 --port "$NGS_UI_PORT"
+```
+
+### 附錄 B：Python 套件清單 requirements.lock
+
+```text
+# Platform Python packages: pip freeze of the DGM venv (Python 3.12.3),
+# 2026-12-15. DGX has the same versions.
+annotated-types==0.7.0
+anyio==4.13.0
+bcrypt==5.0.0
+click==8.3.3
+et_xmlfile==2.0.0
+fastapi==0.115.5
+h11==0.16.0
+httptools==0.7.1
+idna==3.13
+itsdangerous==2.2.0
+lxml==6.1.0
+numpy==2.5.5
+openpyxl==3.1.5
+pillow==10.4.0
+polars==1.42.1
+polars-runtime-32==1.42.1
+pydantic==2.10.3
+pydantic_core==2.27.1
+python-docx==1.1.2
+python-dotenv==1.2.2
+python-multipart==0.0.20
+PyYAML==6.0.2
+redis==5.2.0
+rq==1.16.2
+starlette==0.41.3
+typing_extensions==4.15.0
+uvicorn==0.32.1
+uvloop==0.22.1
+watchfiles==1.1.1
+websockets==16.0
+```
+
+### 附錄 C：Dockerfile（參考寫法）
 
 ```dockerfile
 # NGS-UI runtime image (draft for B200). Runtime only: the code, data and
@@ -218,131 +373,3 @@ ENV PATH=/opt/ngs_ui/venv/bin:$PATH \
 EXPOSE 8765
 ENTRYPOINT ["/usr/bin/tini", "--", "/opt/ngs_ui/entrypoint.sh"]
 ```
-
-### requirements.lock
-
-```text
-# Platform Python packages: pip freeze of the DGM venv (Python 3.12.3),
-# 2026-12-15. DGX has the same versions.
-annotated-types==0.7.0
-anyio==4.13.0
-bcrypt==5.0.0
-click==8.3.3
-et_xmlfile==2.0.0
-fastapi==0.115.5
-h11==0.16.0
-httptools==0.7.1
-idna==3.13
-itsdangerous==2.2.0
-lxml==6.1.0
-numpy==2.5.5
-openpyxl==3.1.5
-pillow==10.4.0
-polars==1.42.1
-polars-runtime-32==1.42.1
-pydantic==2.10.3
-pydantic_core==2.27.1
-python-docx==1.1.2
-python-dotenv==1.2.2
-python-multipart==0.0.20
-PyYAML==6.0.2
-redis==5.2.0
-rq==1.16.2
-starlette==0.41.3
-typing_extensions==4.15.0
-uvicorn==0.32.1
-uvloop==0.22.1
-watchfiles==1.1.1
-websockets==16.0
-```
-
-### entrypoint.sh
-
-```bash
-#!/usr/bin/env bash
-# Start NGS-UI inside the runtime image: Redis + RQ worker in the background,
-# the web service in the foreground. Same commands as the systemd units in
-# deploy/systemd/. Code is read from $NGS_UI_HOME/NGS-UI (bind-mounted).
-#
-# Optional env:
-#   NGS_UI_HOME        default /datalake_Intermediate/pipeline/NGS_UI
-#   NGS_UI_HOST        default b200; reads $NGS_UI_HOME/hosts/$NGS_UI_HOST.env
-#   NGS_UI_REPO        default $NGS_UI_HOME/NGS-UI
-#   NGS_UI_PORT        default 8765
-#   NGS_UI_REDIS_DIR   default $NGS_UI_HOME/hosts/$NGS_UI_HOST-redis
-#   NGS_UI_START_REDIS 0 = use an existing Redis at REDIS_URL
-#   NGS_UI_START_WORKER 0 = do not start the RQ worker
-set -euo pipefail
-umask 0002
-
-: "${NGS_UI_HOME:=/datalake_Intermediate/pipeline/NGS_UI}"
-: "${NGS_UI_HOST:=b200}"
-IMAGE_PATH="$PATH"
-IMAGE_PY=/opt/ngs_ui/venv/bin/python
-
-ENV_FILE="$NGS_UI_HOME/hosts/$NGS_UI_HOST.env"
-if [ -r "$ENV_FILE" ]; then
-    set -a; . "$ENV_FILE"; set +a
-    echo "[entrypoint] env file $ENV_FILE"
-else
-    echo "[entrypoint] no env file $ENV_FILE; using defaults"
-fi
-# The image's tools come first; the env file may name host-only paths.
-export PATH="$IMAGE_PATH${PATH:+:$PATH}"
-export NGS_UI_HOME NGS_UI_HOST
-export NGS_UI_VENV_PYTHON="$IMAGE_PY"
-: "${NGS_UI_REPO:=$NGS_UI_HOME/NGS-UI}"
-: "${NGS_UI_PORT:=8765}"
-: "${NGS_UI_REDIS_DIR:=$NGS_UI_HOME/hosts/$NGS_UI_HOST-redis}"
-export PYTHONPATH="$NGS_UI_REPO/backend"
-
-if [ ! -d "$NGS_UI_REPO/backend/app" ]; then
-    echo "[entrypoint] repo not found: $NGS_UI_REPO (mount NGS_UI_HOME)" >&2
-    exit 1
-fi
-# Nextflow and other tools write under $HOME; the run user may have none.
-if [ -z "${HOME:-}" ] || [ ! -w "${HOME}" ]; then
-    export HOME="/tmp/ngs-ui-home-$(id -u)"
-    mkdir -p "$HOME"
-fi
-cd "$NGS_UI_REPO"
-
-if [ "${NGS_UI_START_REDIS:-1}" != "0" ]; then
-    mkdir -p "$NGS_UI_REDIS_DIR"
-    redis-server --bind 127.0.0.1 --port 6379 --protected-mode yes \
-        --dir "$NGS_UI_REDIS_DIR" --save 60 1 --appendonly no &
-    echo "[entrypoint] redis pid $!"
-fi
-if [ "${NGS_UI_START_WORKER:-1}" != "0" ]; then
-    ( sleep 2; exec rq worker --url "${REDIS_URL:-redis://127.0.0.1:6379/0}" ngs-ui ) &
-    echo "[entrypoint] rq worker pid $!"
-fi
-
-echo "[entrypoint] web on :$NGS_UI_PORT (host $NGS_UI_HOST, home $NGS_UI_HOME)"
-exec "$IMAGE_PY" -m uvicorn app.main:app --host 0.0.0.0 --port "$NGS_UI_PORT"
-```
-
-## 8. 需要 B200 管理者協助的事項
-
-平台帳號沒有 sudo，下列事情要請管理者處理：
-
-1. **建立帳號 n102968（uid 1006）與群組 dgm_nckuh（gid 1002），並讓這個帳號能讀寫 datalake 上的平台資料夾。**
-   理由：DGM、DGX 都用這個帳號寫檔。號碼一樣，三台才能互相修改同一批檔案，不會出現「權限不足」。
-
-2. **把 datalake 掛在 `/datalake_Intermediate` 與 `/datalake_Raw`（和 DGX 相同位置）。**
-   理由：平台在個案紀錄裡存的是這個路徑。掛在別處的話，B200 會找不到這些檔案。
-
-3. **用上面的參數啟動容器，並允許容器使用 `/dev/fuse` 與放寬 seccomp、apparmor。**
-   - 啟動 Docker 本身就需要管理者權限。
-   - 平台在容器裡還要再執行 apptainer 容器（VEP、GATK 等）。Docker 預設的安全限制不允許這樣做，所以要放寬這幾項。
-   - `/dev/fuse` 是 apptainer 讀取映像檔要用的。主機上的 `/dev/fuse` 要讓一般使用者可讀寫（Ubuntu 預設就是）。
-
-4. **讓容器開機自動啟動、當掉自動重啟（`--restart unless-stopped`），並固定主機名稱為 b200。**
-   理由：平台帳號沒辦法自己設定開機啟動，需要由 Docker 負責。
-
-5. **開放 8765 埠給院內網路。**
-   理由：使用者用瀏覽器連這個埠進平台。
-
-**如果不用 Docker**，而是直接在 B200 主機上執行（和 DGX 一樣），需要管理者的事情改成下面兩項：
-- **主機裝好 apptainer**，平台要用它執行第 5 節的容器。
-- **對 n102968 執行一次 `sudo loginctl enable-linger n102968`**。理由：平台帳號可以自己設定服務，但沒有開 linger 的話，帳號登出後服務就會被關掉，主機重開機後也不會自己啟動。開了以後，服務才會一直在背景執行。
