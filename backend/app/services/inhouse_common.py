@@ -9,8 +9,9 @@ Two in-house sources say a variant is common in our own population:
 * the in-house WGS AF (``INHOUSE_AF/AN``, about 1,400 genomes), available for
   every case;
 
-plus the administrators' manual lists (``inhouse_common_lists``): 院內常見清單
-(level 2 whatever the frequencies say) and 不扣分清單 (never penalised).
+plus the administrators' manual lists (``inhouse_common_lists``, kept
+separately for WES and WGS cases): 院內常見清單 (level 2 whatever the
+frequencies say) and 真實致病變異清單 (never penalised).
 
 Display: the main screen hides a variant (unless rescued; see ``app.js``) when
 ``AF_NCKUH ≥ 0.02 & AC ≥ 50``, when ≥ 2 % of WES patients carry it, or when
@@ -29,7 +30,7 @@ No penalty when the gnomAD East Asian AF explains the in-house frequency:
 in-house AF < ``EAS_EXPLAIN_RATIO`` (3) × max(gnomAD genome EAS, exome EAS AF),
 the in-house AF being the WGS AF or, for WES carriers, 1 − √(1 − fraction)
 (Hardy-Weinberg), whichever is higher.  Also no penalty for the ClinGen BA1
-exception list and for 不扣分清單.  Variants on 院內常見清單 are always
+exception list and for 真實致病變異清單.  Variants on 院內常見清單 are always
 penalised.
 
 History: 2026-12-05 level 1 lowered to 2 %; 2026-12-17 (v10.145, user
@@ -37,8 +38,10 @@ decision) WES level 2 lowered from 10 % to 5 %, and the blanket ClinVar ≥2★
 P/LP exemption replaced by the gnomAD EAS rule (many ClinVar P/LP variants
 common in our WES are artefacts; true common pathogenic variants such as
 GJB2 c.109G>A are explained by gnomAD EAS, Taiwanese frequencies being at most
-about twice the East Asian ones).  (The rule engine's own recurrence guard for
-PVS1 / PM2 / PM6, ``rulebook recurrence``, is separate and unchanged.)
+about twice the East Asian ones); 2026-12-17 (v10.146) the manual lists
+split into WES and WGS, 不扣分清單 renamed 真實致病變異清單.  (The rule
+engine's own recurrence guard for PVS1 / PM2 / PM6, ``rulebook recurrence``,
+is separate and unchanged.)
 """
 from __future__ import annotations
 
@@ -116,22 +119,23 @@ def explained_by_eas(inhouse_af, eas, ratio: float = EAS_EXPLAIN_RATIO) -> bool:
     return bool(inhouse_af is not None and eas is not None and eas > 0 and inhouse_af < ratio * eas)
 
 
-def _list_lookup():
+def _list_lookup(seq: str):
     try:
-        data = inhouse_common_lists.load()
+        return inhouse_common_lists.lists_for(seq)
     except Exception as exc:  # noqa: BLE001
         print(f"[inhouse-common] manual lists unavailable: {type(exc).__name__}: {exc}", flush=True)
         return {}, {}
-    return data.get("common") or {}, data.get("keep") or {}
 
 
 def annotate(variants: dict, *, sample_id: str, test_type: str, mrn: str = "") -> None:
     """Add ``wes_recurrence`` (WES cases), ``inhouse_common`` (level / basis) and
-    ``inhouse_common_list`` (the manual list a variant is on)."""
+    ``inhouse_common_list`` (the manual list a variant is on for this case's
+    assay: WES, or WGS for WGS / TITAN-WGS)."""
     if not variants:
         return
-    wes = _wes_counts(variants, sample_id, mrn) if str(test_type or "").upper().startswith("WES") else {}
-    common_list, keep_list = _list_lookup()
+    seq = inhouse_common_lists.seq_for(test_type)
+    wes = _wes_counts(variants, sample_id, mrn) if seq == "wes" else {}
+    common_list, keep_list = _list_lookup(seq)
     for vid, variant in variants.items():
         if not isinstance(variant, dict):
             continue
@@ -173,7 +177,7 @@ def annotate(variants: dict, *, sample_id: str, test_type: str, mrn: str = "") -
             estimates.append(af)
         if listed == "common":
             note = str((entry or {}).get("note") or "").strip()
-            basis.insert(0, "手動院內常見清單" + (f"（{note}）" if note else ""))
+            basis.insert(0, f"手動院內常見清單（{seq.upper()}）" + (f"：{note}" if note else ""))
             level = 2
         if not level:
             continue
@@ -182,7 +186,7 @@ def annotate(variants: dict, *, sample_id: str, test_type: str, mrn: str = "") -
         variant["inhouse_common"] = {
             "level": level, "target": LEVEL_POINTS[level], "basis": "；".join(basis),
             "hide_wes": bool(fraction is not None and fraction >= HIDE_WES_FRACTION),
-            "manual": listed == "common", "keep": listed == "keep",
+            "manual": listed == "common", "keep": listed == "keep", "seq": seq,
             "inhouse_af": None if inhouse_af is None else round(inhouse_af, 6),
             "eas_af": eas,
             "explained": explained_by_eas(inhouse_af, eas),
@@ -218,7 +222,7 @@ def _ba1_exception(variant: dict) -> bool:
 def exemption(variant: dict, info: dict) -> str:
     """Why a 院內常見 variant keeps its ranking points ('' = penalised)."""
     if info.get("keep"):
-        return "不扣分清單"
+        return "真實致病變異清單"
     if info.get("manual"):
         return ""
     if info.get("explained"):

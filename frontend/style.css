@@ -1790,7 +1790,7 @@ body.titan-diagnostic-analysis-hidden #card-roh {
 .status-radio-chip.status-radio-v:has(input:checked),
 .status-radio-chip.status-radio-check:has(input:checked) { background: #ddd6fe; border-color: #7c3aed; color: #2e1065; }
 
-/* Admin-only "+" next to 1/2/C/0: 院內常見清單／不扣分清單 (v10.145). */
+/* Admin-only "+" next to 1/2/C/0: 院內常見清單／真實致病變異清單, WES／WGS (v10.146). */
 .ihc-plus {
   cursor: pointer;
   font-size: 12px;
@@ -1813,24 +1813,33 @@ body.titan-diagnostic-analysis-hidden #card-roh {
   z-index: 2000;
   display: flex;
   flex-direction: column;
-  min-width: 170px;
-  padding: 4px;
+  gap: 4px;
+  min-width: 220px;
+  padding: 6px 8px;
+  font-size: 13px;
   background: #fff;
   border: 1px solid var(--border);
   border-radius: 6px;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.15);
 }
-.ihc-menu-item {
-  text-align: left;
-  font-size: 13px;
-  padding: 6px 10px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--fg);
+.ihc-menu-row { display: flex; align-items: center; gap: 4px; }
+.ihc-menu-label { flex: 1 1 auto; padding-right: 6px; white-space: nowrap; color: var(--fg); }
+.ihc-menu-chip {
+  font-size: 12px;
+  min-width: 40px;
+  padding: 2px 6px;
+  border: 1px dashed #9ca3af;
+  border-radius: 999px;
+  background: #fff;
+  color: #4b5563;
   cursor: pointer;
 }
-.ihc-menu-item:hover, .ihc-menu-item:focus { background: #f0f3f6; outline: none; }
+.ihc-menu-chip:hover, .ihc-menu-chip:focus { background: #f0f3f6; outline: none; }
+.ihc-menu-chip.ihc-chip-case { font-weight: 700; }
+.ihc-menu-chip.ihc-chip-common.ihc-chip-on { background: #e5e7eb; border-style: solid; border-color: #6b7280; color: #1f2937; }
+.ihc-menu-chip.ihc-chip-keep.ihc-chip-on { background: #dcfce7; border-style: solid; border-color: #16a34a; color: #14532d; }
+.ihc-menu-chip.ihc-chip-on::before { content: "✓ "; }
+.ihc-menu-foot { font-size: 11px; color: var(--muted, #6b7280); padding-top: 2px; border-top: 1px solid #eef0f2; }
 
 /* Consequence cell — first SO term + tiny ▾ to expand the rest.
    .consequence-rest is .hidden by default; click ▾ removes the

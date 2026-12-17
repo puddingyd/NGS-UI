@@ -1,5 +1,7 @@
 # NGS 分析平台 (NGS-UI)
 
+**v10.146** 手動清單分 WES／WGS：「院內常見清單」與「真實致病變異清單」（原「不扣分清單」）各自分 WES 與 WGS（WGS 含 TITAN-WGS），只套用到同一種檢測的個案；卡片「+」選單改為每份清單 WES／WGS 兩個勾選，設定頁可選 WES、WGS 或兩者。gnomAD 東亞倍數維持 3。
+
 **v10.145** 院內常見扣分：WES 帶有比例第二級由 10% 改 5%（WGS AF 同為 2%／5%）；不再因 ClinVar ≥2★ P/LP 一律不扣，改為院內頻率低於 3 倍 gnomAD 東亞 AF 才不扣（另有 ClinGen BA1 例外清單）。新增管理者維護的「院內常見清單」（caller 常漏叫的點位，一律扣 8 點並隱藏）與「不扣分清單」（真實常見變異），在「設定 → 院內常見清單」或卡片 1/2/C/0 旁的「+」編輯；`scripts/inhouse_common_review.py` 唯讀比較 2 倍與 3 倍。ACMG 規則 `ngsui-acmg-v1.22`：PVS1 為 Very strong 時 PM2 才降為 Supporting；PM2 理由移除「（ACMG 2015 原文；也可能是覆蓋不足）」。部署後 `build_engine_results.py --all --force`。
 
 **v10.144** 待分析清單：二級與三級視窗「待分析清單」列出需要跑或重跑的 YYW／YYWE 檢體（規則同 CNV 院內頻率），勾選後「帶入」批次（二級可依研究／自費與原因勾選篩選）；每次二級／三級跑完與每天自動更新（`data/analysis_queue.json`）。檔案清單「刪除重複二級」產生在 DGM／DGX 以 sudo 執行的刪除指令（三級使用中的資料夾不能刪）。「更新 LitVar2」移到首頁資料庫版本；三級 PGx 預設不勾。

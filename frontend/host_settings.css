@@ -93,12 +93,19 @@
   .account-admin-actions { justify-content: flex-start; }
 }
 
-/* 設定 → 院內常見清單 (v10.145) */
+/* 設定 → 院內常見清單 (v10.145; WES／WGS v10.146) */
 .ihc-admin-section h3 { font-size: 15px; margin: 14px 0 4px; }
-.ihc-admin-table th:nth-child(1) { width: 22%; }
-.ihc-admin-table th:nth-child(2) { width: 24%; }
-.ihc-admin-table th:nth-child(4) { width: 18%; }
-.ihc-admin-table th:nth-child(5) { width: 70px; }
+.ihc-admin-table th:nth-child(1) { width: 20%; }
+.ihc-admin-table th:nth-child(2) { width: 22%; }
+.ihc-admin-table th:nth-child(3) { width: 130px; }
+.ihc-admin-table th:nth-child(5) { width: 20%; }
 .ihc-admin-table code { word-break: break-all; }
 .ihc-admin-add { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 4px 0 8px; }
 .modal-card .ihc-admin-add input[type="text"] { width: auto; flex: 1 1 180px; padding: 5px 6px; font-size: 13px; }
+.ihc-admin-seqs { white-space: nowrap; }
+.ihc-admin-seq { display: inline-flex; align-items: center; gap: 2px; margin: 1px 4px 1px 0; padding: 1px 2px 1px 7px; font-size: 12px; border: 1px solid #6b7280; border-radius: 999px; background: #e5e7eb; color: #1f2937; }
+.ihc-admin-seq-keep { border-color: #16a34a; background: #dcfce7; color: #14532d; }
+.ihc-admin-seq-x { border: none; background: transparent; color: inherit; cursor: pointer; font-size: 11px; padding: 0 4px; line-height: 1.4; border-radius: 999px; }
+.ihc-admin-seq-x:hover, .ihc-admin-seq-x:focus { background: rgba(0, 0, 0, 0.12); outline: none; }
+.ihc-admin-added { white-space: pre-line; }
+.modal-card .ihc-admin-add select { padding: 5px 6px; font-size: 13px; }

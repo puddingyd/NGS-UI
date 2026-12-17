@@ -8,7 +8,7 @@ ranking penalty applies under
 * the old rule (v10.144: WES level 2 at 10 %, ClinVar ≥2★ P/LP exempt unless
   gnomAD > 5 %, BA1 exception list exempt);
 * the new rule with ``ratio`` 2 and 3 (exempt when in-house AF < ratio ×
-  gnomAD East Asian AF, BA1 exception list, 不扣分清單; 院內常見清單 never
+  gnomAD East Asian AF, BA1 exception list, 真實致病變異清單; 院內常見清單 never
   exempt).
 
 Annotations (gene, HGVS, gnomAD, ClinVar) come from the cases' review TSVs, so
@@ -234,8 +234,11 @@ def run(*, out_dir: Path, recurrence_db: Path, inhouse_vcf: Path, manual_db: Pat
     progress("[inhouse-common-review] in-house AF VCF …")
     wgs = wgs_candidates(inhouse_vcf)
     progress(f"[inhouse-common-review]   {len(wgs)} variants with in-house AF ≥2% (AN ≥{IC.WGS_MIN_AN})")
-    lists = LISTS.load()
-    keys = set(wes) | set(wgs) | set(lists["common"]) | set(lists["keep"])
+    data = LISTS.load()
+    # The review covers WES and WGS together, so a variant counts as listed
+    # when it is on the list for either assay (院內常見清單 first).
+    lists = {name: {k for seq in LISTS.SEQS for k in data[name][seq]} for name in LISTS.LISTS}
+    keys = set(wes) | set(wgs) | lists["common"] | lists["keep"]
     paths = list(review_paths)
     progress(f"[inhouse-common-review] scanning {len(paths)} review TSVs for {len(keys)} variants …")
     found = scan_reviews(paths, keys, workers=workers)
@@ -296,7 +299,7 @@ def report(rows, summary, ratios) -> str:
              f"WES 病人 {summary['wes_patients']} 位。院內常見（全體計算，不排除本人）{summary['variants']} 個變異，"
              f"其中 {summary['in_review']} 個出現在 review TSV（主畫面看得到）。", "",
              "新規則：第一級 WES ≥2%／WGS AF ≥2%、第二級 ≥5%；院內 AF（WGS AF 或 WES 帶有比例換算 1−√(1−f)）"
-             "小於 ×N gnomAD 東亞 AF（genome／exome 取大）時不扣；ClinGen BA1 例外清單、不扣分清單不扣；院內常見清單一律扣。"
+             "小於 ×N gnomAD 東亞 AF（genome／exome 取大）時不扣；ClinGen BA1 例外清單、真實致病變異清單不扣；院內常見清單一律扣（兩份清單 WES 與 WGS 任一有列即算）。"
              "舊規則：WES 第二級 10%，ClinVar ≥2★ P/LP 不扣（gnomAD >5% 時除外）。實際扣分另會先扣除 criteria 中已有的 BS1／BA1。", "",
              "## 扣分個數（出現在 review TSV 者）", "",
              f"- 舊規則：{summary['old_penalised_in_review']}"]

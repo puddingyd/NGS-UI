@@ -100,7 +100,7 @@ def test_penalty_counts_existing_bs1_ba1_and_exemptions():
     assert "gnomAD 東亞" in v["inhouse_common"]["exempt"]
     v = {"inhouse_common": {"level": 2, "target": 8, "keep": True}}
     assert inhouse_common.apply_penalty(v, scope="in_house", score=7, criteria_text="") == 7
-    assert v["inhouse_common"]["exempt"] == "不扣分清單"
+    assert v["inhouse_common"]["exempt"] == "真實致病變異清單"
     v = {"inhouse_common": {"level": 2, "target": 8, "manual": True, "explained": True, "eas_af": 0.1,
                             "inhouse_af": 0.1}}
     assert inhouse_common.apply_penalty(v, scope="in_house", score=7, criteria_text="") == -1
@@ -140,36 +140,67 @@ def test_normalize_key_shortest_form(lists):
 
 
 def test_lists_add_move_remove(lists):
-    out = lists.add("common", "chr2-100-CAAT-CAT", user="boss", note="BAM 多數有", gene="G", hgvs="c.1del")
-    assert out["key"] == "chr2-100-CA-C"
-    assert lists.membership("chr2-100-CA-C")[0] == "common"
-    lists.add("keep", "chr2-100-CA-C", user="boss")                          # moves between lists
+    out = lists.add("common", "chr2-100-CAAT-CAT", user="boss", seqs="wes", note="BAM 多數有",
+                    gene="G", hgvs="c.1del")
+    assert out["key"] == "chr2-100-CA-C" and out["seqs"] == ["wes"]
+    assert lists.membership("chr2-100-CA-C", "wes")[0] == "common"
+    assert lists.membership("chr2-100-CA-C", "wgs") is None                 # WES only
+    lists.add("keep", "chr2-100-CA-C", user="boss", seqs="both")             # WES moves; WGS added
+    assert lists.membership("chr2-100-CA-C") == {
+        "common": {}, "keep": {"wes": lists.load()["keep"]["wes"]["chr2-100-CA-C"],
+                               "wgs": lists.load()["keep"]["wgs"]["chr2-100-CA-C"]}}
     view = lists.view()
-    assert not view["lists"]["common"] and view["lists"]["keep"][0]["key"] == "chr2-100-CA-C"
-    assert view["history"][0]["moved_from"] == "common"
-    lists.remove("keep", "chr2-100-CA-C", user="boss")
-    assert lists.membership("chr2-100-CA-C") is None
+    assert not view["lists"]["common"]
+    assert view["lists"]["keep"][0]["key"] == "chr2-100-CA-C"
+    assert sorted(view["lists"]["keep"][0]["seqs"]) == ["wes", "wgs"]
+    assert view["history"][0]["moved_from"] == {"wes": "common"}
+    assert view["labels"]["keep"] == "真實致病變異清單"
+    lists.remove("keep", "chr2-100-CA-C", user="boss", seqs="wgs")
+    assert lists.membership("chr2-100-CA-C", "wgs") is None
+    assert lists.membership("chr2-100-CA-C", "wes")[0] == "keep"
+    lists.remove("keep", "chr2-100-CA-C", user="boss", seqs="both")
+    assert lists.membership("chr2-100-CA-C", "wes") is None
     with pytest.raises(KeyError):
-        lists.remove("keep", "chr2-100-CA-C", user="boss")
+        lists.remove("keep", "chr2-100-CA-C", user="boss", seqs="wes")
     with pytest.raises(ValueError):
-        lists.add("other", "chr1-1-A-G", user="boss")
+        lists.add("other", "chr1-1-A-G", user="boss", seqs="wes")
+    with pytest.raises(ValueError):
+        lists.add("common", "chr1-1-A-G", user="boss", seqs="")
+    assert lists.seq_for("WES") == "wes" and lists.seq_for("TITAN-WGS") == "wgs" and lists.seq_for("WGS") == "wgs"
+
+
+def test_lists_schema1_file_applies_to_both(lists):
+    import json
+    lists.path().write_text(json.dumps({"schema": 1, "revision": 3, "history": [],
+                                        "common": {"chr1-5-A-G": {"note": "old", "added_by": "boss"}},
+                                        "keep": {}}), encoding="utf-8")
+    assert lists.membership("chr1-5-A-G", "wes")[0] == "common"
+    assert lists.membership("chr1-5-A-G", "wgs")[0] == "common"
+    lists.remove("common", "chr1-5-A-G", user="boss", seqs="wgs")            # rewrites as schema 2
+    data = json.loads(lists.path().read_text(encoding="utf-8"))
+    assert data["schema"] == 2 and "chr1-5-A-G" in data["common"]["wes"] and not data["common"]["wgs"]
 
 
 def test_manual_lists_in_annotate_and_penalty(lists):
-    lists.add("common", "chr3-50-GAT-GT", user="boss", note="indel")
-    lists.add("keep", "chr3-60-A-G", user="boss")
+    lists.add("common", "chr3-50-GAT-GT", user="boss", seqs="wgs", note="indel")
+    lists.add("keep", "chr3-60-A-G", user="boss", seqs="both")
+    lists.add("keep", "chr3-50-GAT-GT", user="boss", seqs="wes")
     variants = {"chr3-50-GAT-GT": {"CLNSIG": "Pathogenic", "clinvar_stars": 3, "AF_eas": 0.2},
                 "chr3-60-A-G": {"inhouse_af": 0.06, "inhouse_an": 2800}, "chr3-70-A-G": {}}
-    inhouse_common.annotate(variants, sample_id="25G00001", test_type="WGS")
+    inhouse_common.annotate(variants, sample_id="25G00001", test_type="TITAN-WGS")
     listed = variants["chr3-50-GAT-GT"]
     assert listed["inhouse_common_list"] == "common"
     info = listed["inhouse_common"]
-    assert info["level"] == 2 and info["manual"] and info["basis"].startswith("手動院內常見清單（indel）")
+    assert info["level"] == 2 and info["manual"] and info["basis"].startswith("手動院內常見清單（WGS）：indel")
     assert inhouse_common.apply_penalty(listed, scope="in_house", score=10, criteria_text="") == 2
     keep = variants["chr3-60-A-G"]
     assert keep["inhouse_common_list"] == "keep" and keep["inhouse_common"]["keep"]
     assert inhouse_common.apply_penalty(keep, scope="in_house", score=10, criteria_text="") == 10
     assert "inhouse_common" not in variants["chr3-70-A-G"]
+    wes = {"chr3-50-GAT-GT": {"CLNSIG": "Pathogenic", "clinvar_stars": 3, "AF_eas": 0.2}}
+    inhouse_common.annotate(wes, sample_id="25WE0001", test_type="WES")
+    assert wes["chr3-50-GAT-GT"]["inhouse_common_list"] == "keep"          # the WES list differs
+    assert "inhouse_common" not in wes["chr3-50-GAT-GT"]
 
 
 def test_lists_api_admin_only(lists, tmp_path, monkeypatch):
@@ -185,14 +216,20 @@ def test_lists_api_admin_only(lists, tmp_path, monkeypatch):
     client = TestClient(app)
     assert client.post("/api/auth/login", json={"username": "alice", "password": "pw"}).status_code == 200
     assert client.get("/api/inhouse-common-lists").status_code == 200
-    assert client.post("/api/inhouse-common-lists/common", json={"variant_id": "chr1-1-A-G"}).status_code == 403
+    assert client.post("/api/inhouse-common-lists/common",
+                       json={"variant_id": "chr1-1-A-G", "seq": "wes"}).status_code == 403
     client.post("/api/auth/logout")
     assert client.post("/api/auth/login", json={"username": "boss", "password": "pw"}).status_code == 200
-    r = client.post("/api/inhouse-common-lists/common", json={"variant_id": "chr1-1-A-G", "note": "n"})
+    r = client.post("/api/inhouse-common-lists/common", json={"variant_id": "chr1-1-A-G", "seq": "wes", "note": "n"})
     assert r.status_code == 200 and r.json()["lists"]["common"][0]["key"] == "chr1-1-A-G"
-    assert client.post("/api/inhouse-common-lists/common", json={"variant_id": "x"}).status_code == 400
-    assert client.delete("/api/inhouse-common-lists/keep/chr1-1-A-G").status_code == 404
-    r = client.delete("/api/inhouse-common-lists/common/chr1-1-A-G")
+    assert client.post("/api/inhouse-common-lists/common", json={"variant_id": "x", "seq": "wes"}).status_code == 400
+    assert client.post("/api/inhouse-common-lists/common", json={"variant_id": "chr1-1-A-G"}).status_code == 400
+    m = client.get("/api/inhouse-common-lists/membership", params={"variant_id": "1-1-A-G"}).json()
+    assert m["key"] == "chr1-1-A-G" and m["common"] == ["wes"] and m["keep"] == []
+    assert client.delete("/api/inhouse-common-lists/keep/chr1-1-A-G?seq=wes").status_code == 404
+    assert client.delete("/api/inhouse-common-lists/common/chr1-1-A-G?seq=wgs").status_code == 404
+    assert client.delete("/api/inhouse-common-lists/common/chr1-1-A-G").status_code == 400
+    r = client.delete("/api/inhouse-common-lists/common/chr1-1-A-G?seq=wes")
     assert r.status_code == 200 and not r.json()["lists"]["common"]
     assert "inhouse_common_list_remove" in (tmp_path / "audit.jsonl").read_text()
 

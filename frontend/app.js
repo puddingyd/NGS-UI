@@ -5760,9 +5760,10 @@ const NCKUH_COMMON_AC_THRESHOLD = 50;
 
 // 院內常見: AF_NCKUH ≥ 0.02 & AC ≥ 50, or (WES cases) ≥ 2% of WES patients
 // carry the variant (backend sets inhouse_common.hide_wes), or the variant is on
-// the administrators' 院內常見清單.  Variants on 不扣分清單 are never hidden.
+// the administrators' 院內常見清單 for this case's assay (WES / WGS).  Variants on
+// 真實致病變異清單 are never hidden.
 function _isNckuhCommon(v) {
-  if (v?.inhouse_common_list === "keep") return false;     // 不扣分清單: never hidden as 院內常見
+  if (v?.inhouse_common_list === "keep") return false;     // 真實致病變異清單: never hidden as 院內常見
   if (v?.inhouse_common_list === "common" || v?.inhouse_common?.manual) return true;
   if (v?.inhouse_common?.hide_wes) return true;
   const af = _numericValue(v?.inhouse_af);
@@ -5772,82 +5773,135 @@ function _isNckuhCommon(v) {
     && ac >= NCKUH_COMMON_AC_THRESHOLD;
 }
 
-// ---------- 院內常見清單／不扣分清單 (admin-only "+" menu next to 1/2/C/0) ----------
-// POST/DELETE /api/inhouse-common-lists/{common|keep}.  The badge and hiding
-// update at once; the ranking (computed by the backend) follows the next load.
-const INHOUSE_LIST_LABEL = { common: "院內常見清單", keep: "不扣分清單" };
+// ---------- 院內常見清單／真實致病變異清單 (admin-only "+" menu next to 1/2/C/0) ----------
+// Both lists are kept separately for WES and WGS cases (WGS includes TITAN-WGS).
+// The menu reads GET /api/inhouse-common-lists/membership and shows, for each
+// list, a WES and a WGS chip (filled when listed; this case's assay first and
+// bold).  A chip adds or removes the variant for that assay
+// (POST /api/inhouse-common-lists/{common|keep} {seq}, DELETE …?seq=).  The
+// badge and hiding update at once when the chip is this case's assay; the
+// ranking (computed by the backend) follows the next load.
+const INHOUSE_LIST_LABEL = { common: "院內常見清單", keep: "真實致病變異清單" };
+const INHOUSE_LIST_HINT = {
+  common: "比照院內常見：隱藏、排序扣 8 點",
+  keep: "確認為真實、常見的致病變異：排序不扣分、不隱藏",
+};
+const INHOUSE_SEQ_LABEL = { wes: "WES", wgs: "WGS" };
 const _INHOUSE_LIST_ID = /^(?:chr)?(?:[0-9]{1,2}|[XY])-\d+-[ACGTN]+-[ACGTN]+$/i;
+let _inhouseMenuSeq = 0;
+
+function _caseSeq() {
+  return isWgsTestType(currentSampleTestType()) ? "wgs" : "wes";
+}
 
 function _inhouseListButton(id, v) {
   if (!v || v.somatic || !_INHOUSE_LIST_ID.test(String(id || ""))) return "";
   const listed = v.inhouse_common_list;
-  const title = listed ? `已在${INHOUSE_LIST_LABEL[listed]}（管理者）` : "院內常見清單／不扣分清單（管理者）";
+  const seq = INHOUSE_SEQ_LABEL[_caseSeq()];
+  const title = listed ? `已在${INHOUSE_LIST_LABEL[listed]}（${seq}；管理者）` : "院內常見清單／真實致病變異清單（管理者）";
   return `<button type="button" class="ihc-plus admin-only${listed ? ` ihc-listed-${listed}` : ""}" data-id="${escapeAttr(id)}" title="${escapeAttr(title)}" aria-haspopup="menu">+</button>`;
 }
 
 function _closeInhouseListMenu() {
+  _inhouseMenuSeq += 1;
   document.getElementById("ihc-menu")?.remove();
 }
 
-function _openInhouseListMenu(button) {
-  _closeInhouseListMenu();
-  const id = button.dataset.id;
-  const { v } = lookupAnyVariant(id);
-  if (!v) return;
-  const listed = v.inhouse_common_list;
-  const menu = document.createElement("div");
-  menu.id = "ihc-menu";
-  menu.className = "ihc-menu";
-  menu.setAttribute("role", "menu");
-  const items = [];
-  for (const name of ["common", "keep"]) {
-    const on = listed === name;
-    items.push({ name, action: on ? "remove" : "add",
-                 text: on ? `移出${INHOUSE_LIST_LABEL[name]}` : `加入${INHOUSE_LIST_LABEL[name]}`,
-                 hint: name === "common" ? "比照院內常見：隱藏、排序扣 8 點" : "確認為真實常見變異：排序不扣分、不隱藏" });
-  }
-  for (const item of items) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.setAttribute("role", "menuitem");
-    b.className = "ihc-menu-item";
-    b.title = item.hint;
-    b.textContent = item.text;
-    b.addEventListener("click", () => { _closeInhouseListMenu(); _changeInhouseList(id, item.name, item.action); });
-    menu.append(b);
-  }
-  document.body.append(menu);
+function _placeInhouseListMenu(menu, button) {
   const rect = button.getBoundingClientRect();
   menu.style.top = `${rect.bottom + 4}px`;
   menu.style.left = `${Math.max(8, Math.min(rect.left, document.documentElement.clientWidth - menu.offsetWidth - 8))}px`;
+}
+
+async function _openInhouseListMenu(button) {
+  _closeInhouseListMenu();
+  const token = _inhouseMenuSeq;
+  const id = button.dataset.id;
+  const { v } = lookupAnyVariant(id);
+  if (!v) return;
+  const menu = document.createElement("div");
+  menu.id = "ihc-menu";
+  menu.className = "ihc-menu";
+  menu.dataset.for = id;
+  menu.setAttribute("role", "menu");
+  menu.textContent = "讀取中…";
+  document.body.append(menu);
+  _placeInhouseListMenu(menu, button);
+  let member;
+  try {
+    member = await apiFetch(`/inhouse-common-lists/membership?variant_id=${encodeURIComponent(id)}`);
+  } catch (err) {
+    if (token !== _inhouseMenuSeq) return;
+    menu.textContent = `無法讀取清單：${err.message || err}`;
+    return;
+  }
+  if (token !== _inhouseMenuSeq) return;
+  const caseSeq = _caseSeq();
+  const order = caseSeq === "wes" ? ["wes", "wgs"] : ["wgs", "wes"];
+  menu.replaceChildren();
+  for (const name of ["common", "keep"]) {
+    const row = document.createElement("div");
+    row.className = "ihc-menu-row";
+    const label = document.createElement("span");
+    label.className = "ihc-menu-label";
+    label.textContent = INHOUSE_LIST_LABEL[name];
+    label.title = INHOUSE_LIST_HINT[name];
+    row.append(label);
+    for (const seq of order) {
+      const on = (member?.[name] || []).includes(seq);
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.setAttribute("role", "menuitemcheckbox");
+      chip.setAttribute("aria-checked", on ? "true" : "false");
+      chip.className = `ihc-menu-chip ihc-chip-${name}${on ? " ihc-chip-on" : ""}${seq === caseSeq ? " ihc-chip-case" : ""}`;
+      chip.dataset.list = name;
+      chip.dataset.seq = seq;
+      chip.textContent = INHOUSE_SEQ_LABEL[seq];
+      chip.title = `${on ? "移出" : "加入"}${INHOUSE_LIST_LABEL[name]}（${INHOUSE_SEQ_LABEL[seq]}）：${INHOUSE_LIST_HINT[name]}`;
+      chip.addEventListener("click", () => {
+        _closeInhouseListMenu();
+        _changeInhouseList(id, name, on ? "remove" : "add", seq);
+      });
+      row.append(chip);
+    }
+    menu.append(row);
+  }
+  const foot = document.createElement("div");
+  foot.className = "ihc-menu-foot";
+  foot.textContent = `本個案為 ${INHOUSE_SEQ_LABEL[caseSeq]}；WES 與 WGS 分開設定`;
+  menu.append(foot);
+  _placeInhouseListMenu(menu, button);
   menu.querySelector("button")?.focus();
 }
 
-async function _changeInhouseList(id, name, action) {
+async function _changeInhouseList(id, name, action, seq) {
   const { v } = lookupAnyVariant(id);
   if (!v) return;
+  const where = `${INHOUSE_LIST_LABEL[name]}（${INHOUSE_SEQ_LABEL[seq]}）`;
   let note = "";
   if (action === "add") {
-    const entered = window.prompt(`加入${INHOUSE_LIST_LABEL[name]}：備註（可留白，例如 BAM 多數檢體可見）`, "");
+    const entered = window.prompt(`加入${where}：備註（可留白，例如 BAM 多數檢體可見）`, "");
     if (entered === null) return;
     note = entered.trim();
-  } else if (!window.confirm(`把 ${v.gene_symbol || ""} ${id} 移出${INHOUSE_LIST_LABEL[name]}？`)) {
+  } else if (!window.confirm(`把 ${v.gene_symbol || ""} ${id} 移出${where}？`)) {
     return;
   }
   try {
     if (action === "add") {
       await apiFetch(`/inhouse-common-lists/${name}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ variant_id: id, note, gene: v.gene_symbol || "", hgvs: v.HGVS || "" }),
+        body: JSON.stringify({ variant_id: id, seq, note, gene: v.gene_symbol || "", hgvs: v.HGVS || "" }),
       });
     } else {
-      await apiFetch(`/inhouse-common-lists/${name}/${encodeURIComponent(id)}`, { method: "DELETE" });
+      await apiFetch(`/inhouse-common-lists/${name}/${encodeURIComponent(id)}?seq=${seq}`, { method: "DELETE" });
     }
   } catch (err) {
-    alert(`更新${INHOUSE_LIST_LABEL[name]}失敗：${err.message || err}`);
+    alert(`更新${where}失敗：${err.message || err}`);
     return;
   }
-  _applyInhouseListLocally(v, action === "add" ? name : null, note);
+  if (seq !== _caseSeq()) return;      // the other assay's list does not change this case
+  if (action === "add") _applyInhouseListLocally(v, name, note, seq);
+  else if (v.inhouse_common_list === name) _applyInhouseListLocally(v, null, "", seq);
   renderTierTabBar();
   renderActiveSnvTier();
   renderReportSections();
@@ -5855,14 +5909,14 @@ async function _changeInhouseList(id, name, action) {
 }
 
 // Mirror the backend for the badge and the hiding; the ranking needs a reload.
-function _applyInhouseListLocally(v, name, note) {
+function _applyInhouseListLocally(v, name, note, seq = _caseSeq()) {
   const before = v.inhouse_common_list;
   if (name) v.inhouse_common_list = name;
   else delete v.inhouse_common_list;
   const info = v.inhouse_common ? { ...v.inhouse_common } : null;
   if (name === "common") {
     v.inhouse_common = { ...(info || {}), level: 2, target: 8, manual: true, keep: false, pending: true,
-                         basis: ["手動院內常見清單" + (note ? `（${note}）` : ""), info?.basis].filter(Boolean).join("；") };
+                         basis: [`手動院內常見清單（${INHOUSE_SEQ_LABEL[seq] || ""}）` + (note ? `：${note}` : ""), info?.basis].filter(Boolean).join("；") };
   } else if (info) {
     info.keep = name === "keep";
     info.pending = true;
@@ -5881,8 +5935,6 @@ document.addEventListener("click", ev => {
       return;
     }
     _openInhouseListMenu(plus);
-    const menu = document.getElementById("ihc-menu");
-    if (menu) menu.dataset.for = plus.dataset.id;
     return;
   }
   if (!ev.target.closest?.("#ihc-menu")) _closeInhouseListMenu();
@@ -5914,7 +5966,7 @@ function _inhouseCommonTip(v) {
 function _inhouseCommonScoreLines(v) {
   const info = v.inhouse_common;
   if (!info) return [];
-  const head = `院內常見（${info.basis || ""}）：排序點數扣 4 點（WES ≥2% 病人／WGS AF ≥2%）或 8 點（≥5%／AF ≥5%；手動院內常見清單一律 8 點），已含的 BS1／BA1 點數抵扣；gnomAD 東亞 AF 可解釋院內頻率（院內 < 3 倍）或在不扣分清單者不扣`;
+  const head = `院內常見（${info.basis || ""}）：排序點數扣 4 點（WES ≥2% 病人／WGS AF ≥2%）或 8 點（≥5%／AF ≥5%；手動院內常見清單一律 8 點），已含的 BS1／BA1 點數抵扣；gnomAD 東亞 AF 可解釋院內頻率（院內 < 3 倍）或在真實致病變異清單者不扣`;
   if (info.pending) return [head, "清單已更新；重新載入個案後排序才會改變"];
   if (info.exempt) return [head, `本變異不扣分：${info.exempt}`];
   return [head, `本變異扣 ${Number(info.penalty) || 0} 點；ACMG 分類與 tier 不變`];

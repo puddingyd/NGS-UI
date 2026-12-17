@@ -1,20 +1,33 @@
-"""Manual 院內常見 lists kept by administrators (v10.145).
+"""Manual 院內常見 lists kept by administrators (v10.145; WES／WGS split v10.146).
 
-Two lists, shared by every host in ``DATA_ROOT/inhouse_common_lists.json``:
+Two lists, shared by every host in ``DATA_ROOT/inhouse_common_lists.json``,
+each kept separately for WES and for WGS cases (WGS includes TITAN-WGS),
+because many artefacts (indels in homopolymers) are common only in one
+assay:
 
-* ``common`` (院內常見清單): variants the callers miss in many BAMs (often
-  indels in repeats), so the automatic in-house frequencies undercount them.
-  A listed variant is treated as level-2 院內常見: badge, hidden on the main
-  screen (only a reviewer 1/2/C brings it back) and −8 ranking points, with
-  no exemption.
-* ``keep`` (不扣分清單): variants that really are common and pathogenic in
-  our population; they are never penalised or hidden as 院內常見.
+* ``common`` (院內常見清單): variants the callers miss in many BAMs, or
+  artefacts common in our data.  A listed variant is treated as level-2
+  院內常見 in cases of that assay: badge, hidden on the main screen (only a
+  reviewer 1/2/C brings it back) and −8 ranking points, with no exemption.
+* ``keep`` (真實致病變異清單): variants that really are common and
+  pathogenic in our population (for example NOTCH3 c.1630C>T); they are never
+  penalised or hidden as 院內常見.
 
-A variant is on at most one list (adding it to one list removes it from the
-other).  Variant keys are stored in the shortest form (common suffix, then
-common prefix removed, as ``bcftools norm`` does for the alleles), so the
-same indel written with a different anchor base still matches.  Only the
-ranking changes; the ACMG class, the tier and the rule engine do not.
+Within one assay a variant is on at most one list (adding it to one list
+removes it from the other).  Variant keys are stored in the shortest form
+(common suffix, then common prefix removed, as ``bcftools norm`` does for the
+alleles), so the same indel written with a different anchor base still
+matches.  Only the ranking changes; the ACMG class, the tier and the rule
+engine do not.
+
+File layout (schema 2)::
+
+    {"schema": 2, "revision": n,
+     "common": {"wes": {key: entry}, "wgs": {key: entry}},
+     "keep":   {"wes": {...}, "wgs": {...}}, "history": [...]}
+
+Schema 1 (one dict per list, used by every case) is read as the same entries
+in both WES and WGS.
 """
 from __future__ import annotations
 
@@ -30,7 +43,9 @@ from pathlib import Path
 from ..config import DATA_ROOT
 
 LISTS = ("common", "keep")
-LIST_LABEL = {"common": "院內常見清單", "keep": "不扣分清單"}
+SEQS = ("wes", "wgs")
+LIST_LABEL = {"common": "院內常見清單", "keep": "真實致病變異清單"}
+SEQ_LABEL = {"wes": "WES", "wgs": "WGS"}
 HISTORY_LIMIT = 500
 NOTE_LIMIT = 500
 
@@ -63,8 +78,39 @@ def normalize_key(value) -> str:
     return f"chr{chrom}-{pos}-{ref}-{alt}"
 
 
+def seq_for(test_type) -> str:
+    """'wes' for WES cases, 'wgs' for WGS and TITAN-WGS."""
+    return "wes" if str(test_type or "").strip().upper().startswith("WES") else "wgs"
+
+
+def parse_seqs(value) -> tuple[str, ...]:
+    """'wes' / 'wgs' / 'both' (or a list of them) → tuple of assays."""
+    items = value if isinstance(value, (list, tuple)) else [value]
+    out = []
+    for item in items:
+        text = str(item or "").strip().lower()
+        for seq in (SEQS if text in ("both", "all") else (text,)):
+            if seq not in SEQS:
+                raise ValueError("seq 只能是 wes、wgs 或 both")
+            if seq not in out:
+                out.append(seq)
+    if not out:
+        raise ValueError("請指定 WES 或 WGS")
+    return tuple(out)
+
+
 def _empty() -> dict:
-    return {"schema": 1, "revision": 0, "common": {}, "keep": {}, "history": []}
+    return {"schema": 2, "revision": 0, "common": {s: {} for s in SEQS},
+            "keep": {s: {} for s in SEQS}, "history": []}
+
+
+def _per_seq(value, legacy: bool) -> dict:
+    if not isinstance(value, dict):
+        return {s: {} for s in SEQS}
+    if legacy:
+        flat = {k: v for k, v in value.items() if isinstance(v, dict)}
+        return {s: dict(flat) for s in SEQS}
+    return {s: dict(value.get(s)) if isinstance(value.get(s), dict) else {} for s in SEQS}
 
 
 def _read_file() -> dict:
@@ -74,11 +120,12 @@ def _read_file() -> dict:
         return _empty()
     if not isinstance(data, dict):
         raise ValueError(f"{path()} 格式錯誤")
+    legacy = int(data.get("schema") or 1) < 2
     out = _empty()
-    out.update({k: data.get(k, out[k]) for k in out})
+    out["revision"] = data.get("revision", 0)
+    out["history"] = data.get("history") or []
     for name in LISTS:
-        if not isinstance(out[name], dict):
-            out[name] = {}
+        out[name] = _per_seq(data.get(name), legacy)
     return out
 
 
@@ -104,32 +151,53 @@ def load() -> dict:
 
 def signature() -> str:
     data = load()
-    return f"{data.get('revision', 0)}:{len(data['common'])}:{len(data['keep'])}"
+    sizes = ":".join(str(len(data[n][s])) for n in LISTS for s in SEQS)
+    return f"{data.get('revision', 0)}:{sizes}"
 
 
-def membership(variant_id) -> tuple[str, dict] | None:
-    """(list name, entry) for a variant on one of the lists, else None."""
+def lists_for(seq: str) -> tuple[dict, dict]:
+    """(院內常見清單, 真實致病變異清單) entries for one assay."""
+    data = load()
+    return data["common"].get(seq) or {}, data["keep"].get(seq) or {}
+
+
+def membership(variant_id, seq: str | None = None):
+    """With ``seq``: (list name, entry) or None.  Without: {list: {seq: entry}}."""
     try:
         key = normalize_key(variant_id)
     except ValueError:
         return None
     data = load()
-    for name in LISTS:
-        entry = data[name].get(key)
-        if isinstance(entry, dict):
-            return name, entry
-    return None
+    if seq is not None:
+        for name in LISTS:
+            entry = data[name].get(seq, {}).get(key)
+            if isinstance(entry, dict):
+                return name, entry
+        return None
+    return {name: {s: data[name][s][key] for s in SEQS if isinstance(data[name][s].get(key), dict)}
+            for name in LISTS}
 
 
 def view() -> dict:
+    """Rows per list, one per variant, with the WES / WGS entries under ``seqs``."""
     data = load()
     lists = {}
     for name in LISTS:
-        rows = [{"key": key, **entry} for key, entry in data[name].items() if isinstance(entry, dict)]
-        rows.sort(key=lambda r: str(r.get("added_at") or ""), reverse=True)
-        lists[name] = rows
+        rows: dict[str, dict] = {}
+        for seq in SEQS:
+            for key, entry in data[name][seq].items():
+                if not isinstance(entry, dict):
+                    continue
+                row = rows.setdefault(key, {"key": key, "gene": "", "hgvs": "", "seqs": {}})
+                row["gene"] = row["gene"] or entry.get("gene", "")
+                row["hgvs"] = row["hgvs"] or entry.get("hgvs", "")
+                row["seqs"][seq] = {f: entry.get(f) for f in
+                                    ("note", "added_by", "added_at", "updated_by", "updated_at")}
+        ordered = sorted(rows.values(), reverse=True, key=lambda r: max(
+            str(e.get("updated_at") or e.get("added_at") or "") for e in r["seqs"].values()))
+        lists[name] = ordered
     return {"revision": data.get("revision", 0), "lists": lists, "labels": LIST_LABEL,
-            "history": list(reversed(data.get("history") or []))[:100]}
+            "seq_labels": SEQ_LABEL, "history": list(reversed(data.get("history") or []))[:100]}
 
 
 def _write(data: dict) -> None:
@@ -173,41 +241,53 @@ def _clean(value, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit]
 
 
-def add(name: str, variant_id, *, user: str, note: str = "", gene: str = "", hgvs: str = "") -> dict:
+def add(name: str, variant_id, *, user: str, seqs=("wes", "wgs"), note: str = "", gene: str = "",
+        hgvs: str = "") -> dict:
     if name not in LISTS:
         raise ValueError("清單只能是 common 或 keep")
     key = normalize_key(variant_id)
-    entry = {"variant_id": str(variant_id).strip(), "gene": _clean(gene, 40), "hgvs": _clean(hgvs, 200),
-             "note": _clean(note, NOTE_LIMIT), "added_by": user, "added_at": _now()}
+    seqs = parse_seqs(seqs)
+    base = {"variant_id": str(variant_id).strip(), "gene": _clean(gene, 40), "hgvs": _clean(hgvs, 200),
+            "note": _clean(note, NOTE_LIMIT), "added_by": user, "added_at": _now()}
 
     def change(data):
-        moved_from = None
-        for other in LISTS:
-            if other != name and key in data[other]:
-                data[other].pop(key)
-                moved_from = other
-        previous = data[name].get(key)
-        if isinstance(previous, dict) and not moved_from:
-            entry["added_by"], entry["added_at"] = previous.get("added_by"), previous.get("added_at")
-            entry["updated_by"], entry["updated_at"] = user, _now()
-            for field in ("gene", "hgvs"):
-                entry[field] = entry[field] or previous.get(field, "")
-        data[name][key] = entry
-        return {"at": _now(), "by": user, "action": "update" if previous and not moved_from else "add",
-                "list": name, "key": key, "moved_from": moved_from, "note": entry["note"]}
+        moved_from, updated = {}, []
+        for seq in seqs:
+            entry = dict(base)
+            for other in LISTS:
+                if other != name and key in data[other][seq]:
+                    data[other][seq].pop(key)
+                    moved_from[seq] = other
+            previous = data[name][seq].get(key)
+            if isinstance(previous, dict) and seq not in moved_from:
+                entry["added_by"], entry["added_at"] = previous.get("added_by"), previous.get("added_at")
+                entry["updated_by"], entry["updated_at"] = user, _now()
+                for field in ("gene", "hgvs"):
+                    entry[field] = entry[field] or previous.get(field, "")
+                updated.append(seq)
+            data[name][seq][key] = entry
+        action = "update" if len(updated) == len(seqs) else "add"
+        return {"at": _now(), "by": user, "action": action, "list": name, "key": key,
+                "seqs": list(seqs), "moved_from": moved_from or None, "note": base["note"]}
 
-    return {"key": key, "list": name, "entry": entry, "event": _update(change)}
+    return {"key": key, "list": name, "seqs": list(seqs), "entry": base, "event": _update(change)}
 
 
-def remove(name: str, variant_id, *, user: str) -> dict:
+def remove(name: str, variant_id, *, user: str, seqs=("wes", "wgs")) -> dict:
+    """Remove from the given assays; KeyError when it is on none of them."""
     if name not in LISTS:
         raise ValueError("清單只能是 common 或 keep")
     key = normalize_key(variant_id)
+    seqs = parse_seqs(seqs)
+    removed: list[str] = []
 
     def change(data):
-        if key not in data[name]:
+        for seq in seqs:
+            if key in data[name][seq]:
+                data[name][seq].pop(key)
+                removed.append(seq)
+        if not removed:
             raise KeyError(key)
-        data[name].pop(key)
-        return {"at": _now(), "by": user, "action": "remove", "list": name, "key": key}
+        return {"at": _now(), "by": user, "action": "remove", "list": name, "key": key, "seqs": removed}
 
-    return {"key": key, "list": name, "event": _update(change)}
+    return {"key": key, "list": name, "seqs": removed, "event": _update(change)}
