@@ -10579,16 +10579,64 @@ async function somaticDetail(runId) {
   renderSomaticJobPanel(data);
 }
 
+// Review prompts only. Match the exact GRCh38 allele across transcript choices.
+// GeneReviews: GNAS NBK274564, PIK3CA NBK153722, AKT1 NBK99495.
+const SOMATIC_IGV_HOTSPOTS = new Map([
+  ["20-58909365-C-T", "GNAS p.Arg201Cys"],
+  ["20-58909365-C-G", "GNAS p.Arg201Gly"],
+  ["20-58909365-C-A", "GNAS p.Arg201Ser"],
+  ["20-58909366-G-A", "GNAS p.Arg201His"],
+  ["20-58909366-G-T", "GNAS p.Arg201Leu"],
+  ["20-58909540-C-A", "GNAS p.Gln227Lys"],
+  ["20-58909541-A-T", "GNAS p.Gln227Leu"],
+  ["20-58909541-A-G", "GNAS p.Gln227Arg"],
+  ["20-58909542-G-T", "GNAS p.Gln227His"],
+  ["3-179218294-G-A", "PIK3CA p.Glu542Lys"],
+  ["3-179218303-G-A", "PIK3CA p.Glu545Lys"],
+  ["3-179234297-A-G", "PIK3CA p.His1047Arg"],
+  ["3-179234297-A-T", "PIK3CA p.His1047Leu"],
+  ["14-104780214-C-T", "AKT1 p.Glu17Lys"],
+]);
+
+function somaticAltCount(pair) {
+  // The worker splits multiallelic records before exporting REF,ALT pairs.
+  const match = /^\d+,\s*(\d+)$/.exec(String(pair ?? "").trim());
+  const count = match ? Number(match[1]) : null;
+  return Number.isSafeInteger(count) ? count : null;
+}
+
+function somaticIgvReason(entry) {
+  const v = entry.variant;
+  if (v?.somatic_filter?.trim() !== "orientation") return "";
+  const qc = v.somatic_qc || {};
+  const alt = somaticAltCount(v.AD);
+  const f1 = somaticAltCount(qc.F1R2);
+  const f2 = somaticAltCount(qc.F2R1);
+  const tlod = Number(String(qc.TLOD ?? "").trim());
+  if (!(alt >= 5 && Number.isFinite(tlod) && tlod >= 10 && f1 >= 1 && f2 >= 1)) return "";
+  const hotspot = SOMATIC_IGV_HOTSPOTS.get(entry.id.replace(/^chr/i, "").toUpperCase());
+  const evidence = [_isClinvarPlp(v) && "ClinVar P/LP", hotspot && `已知熱點 ${hotspot}`].filter(Boolean);
+  if (!evidence.length) return "";
+  return `${evidence.join("、")} · 僅 orientation · ALT ${alt} · TLOD ${tlod} · ALT F1R2/F2R1 ${f1}/${f2}`;
+}
+
 function renderSomaticCandidates(data, runId) {
   const list = document.getElementById("somatic-candidates-list");
-  const rows = data.candidate_variants || [];
+  const priority = [], others = [];
+  for (const entry of data.candidate_variants || []) {
+    const reason = somaticIgvReason(entry);
+    (reason ? priority : others).push({ entry, reason });
+  }
+  const rows = priority.concat(others);
+  const notice = priority.length ? `，其中 ${priority.length} 個建議 IGV 確認` : "";
   document.getElementById("somatic-candidates-summary").textContent =
-    `${rows.length} 個候選；PASS 直接納入主畫面，其他 FILTER 可在卡片上人工加入判讀。`;
+    `${rows.length} 個候選${notice}。PASS 直接納入主畫面，其他 FILTER 可在卡片上人工加入判讀。`;
   list.innerHTML = "";
-  rows.forEach((entry, index) => {
+  rows.forEach(({ entry, reason }, index) => {
     const wrapper = document.createElement("section");
     wrapper.className = "somatic-candidate-item";
     wrapper.innerHTML = `<div class="somatic-candidate-action">
+      ${reason ? `<span class="somatic-igv-hint" title="${escapeAttr(reason)}"><span aria-hidden="true">🟠</span> 建議 IGV 確認</span>` : ""}
       <strong>${entry.included ? "已納入主畫面" : "尚未納入"}</strong>
       ${entry.included ? "" : `<button type="button" class="btn btn-primary somatic-include" data-run="${escapeAttr(runId)}" data-vid="${escapeAttr(entry.id)}">加入判讀</button>`}
     </div>`;
@@ -10610,7 +10658,9 @@ async function somaticCandidatesOpen(runId) {
   if (sid !== somaticSampleId()) return;
   somaticUi.candidateRun = runId;
   renderSomaticCandidates(data, runId);
-  document.getElementById("somatic-candidates-modal").classList.remove("hidden");
+  const modal = document.getElementById("somatic-candidates-modal");
+  if (modal.classList.contains("hidden")) modal.querySelector(".somatic-candidates-card").scrollTop = 0;
+  modal.classList.remove("hidden");
 }
 
 document.addEventListener("change", event => {

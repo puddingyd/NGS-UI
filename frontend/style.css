@@ -4910,7 +4910,11 @@ a.disease-needs-description-star:hover { background: #fff8c5; text-decoration: u
 .somatic-candidates-card h2 { margin-bottom: 4px; }
 .somatic-candidate-item { border-top: 1px solid #d8dee8; padding: 14px 0; }
 .somatic-candidate-item:first-child { border-top: 0; }
-.somatic-candidate-action { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-bottom: 8px; }
+.somatic-candidate-action { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 10px; margin-bottom: 8px; }
+.somatic-igv-hint {
+  margin-right: auto; padding: 3px 9px; border-radius: 12px; border: 1px solid #fdba74;
+  background: #fff7ed; color: #9a3412; font-size: 13px; font-weight: 600; cursor: help;
+}
 .somatic-candidate-preview { opacity: .88; }
 .somatic-candidate-preview .status-radio,
 .somatic-candidate-preview .comment-row { opacity: .55; }

@@ -12,6 +12,8 @@
 
 ## 0. 一句話總覽
 
+**Somatic 候選的 IGV 提醒（v10.150，2026-12-17）**。僅在前端候選視窗用 `somaticIgvReason` 判斷。唯一 FILTER 為 orientation、AD 的 ALT ≥ 5、TLOD ≥ 10、F1R2／F2R1 的 ALT 各 ≥ 1，且 `_isClinvarPlp` 或 `SOMATIC_IGV_HOTSPOTS` 命中（GRCh38 的 CHROM、POS、REF、ALT 精確比對，首版 GNAS、PIK3CA、AKT1 共 14 個等位變異）。橘色「建議 IGV 確認」列優先，兩組內保留原順序，已人工納入者仍提示。僅供排序，絕不改寫 FILTER、納入狀態或 IGV 驗證。既有結果重開視窗即可使用。測試 `tests/frontend_somatic.test.cjs`。
+
 **Documents 清理 EMR 文字（v10.149，2026-12-17）**。上傳 TXT、貼上新增及修改共用 `patient_documents._TxtCleaner`。先嚴格解碼 UTF-8，再移除 DEL（U+007F），將垂直定位與換頁（U+000B、U+000C）轉為換行。保留 BOM、Tab、CR/LF，拒絕其餘 C0 控制字元及清理後的空白內容。上傳逐塊處理，大小、SHA-256、重複檢查與稽核都以實際儲存內容為準。PDF 和圖片走 `_detect_pdf_or_image`。測試 `tests/test_patient_documents.py`。
 
 **Secondary findings 套用院內常見規則（v10.148，2026-12-17）**：前端 `idsForCandidateSection` 的 panel 區（ACMG SF／遺傳癌症／中風／Carrier）多 `_passesSecondaryCommonFilter(id)`：判讀者已勾 ✓（`_secondaryExplicitlySelected`）照常顯示，否則沿用主畫面 `_passesNckuhCommonFilter`（同一個「院內常見」勾選、同一套救回：本個案 1/2/C、其他個案標 1、ClinVar／有效 ACMG P/LP；院內常見清單只由 1/2/C 救回），Total 數也只算顯示者。預設勾選：`isSecondarySelected` 的 ClinVar P/LP 預設改為 `_isClinvarPlp(v) && !_isManualCommonHidden(v, id)`（在院內常見清單且本個案未標 1/2/C 者不預設勾）；健檢 DOCX `_health_default_selected()` 同一規則（`_health_combined_selected_ids`、`_health_selected_ids`），明確 selected 照舊列入。設定頁院內常見清單的基因／HGVS 分兩行、長 HGVS 欄內換行。不需重算。測試 `tests/frontend_secondary_findings.test.cjs`、`tests/test_health_report.py`。
