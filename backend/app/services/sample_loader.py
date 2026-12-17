@@ -1371,7 +1371,8 @@ def _promote_engine_to_inhouse(variants: dict) -> None:
 def _apply_inhouse_common_search(variants: dict, *, sample_id: str, test_type: str, meta: dict) -> None:
     """Gene search: mark 院內常見 and apply the ranking penalty to In-house → GeneBe points."""
     try:
-        inhouse_common.annotate(variants, sample_id=sample_id, test_type=test_type, mrn=meta.get("mrn") or "")
+        inhouse_common.annotate(variants, sample_id=sample_id, test_type=test_type, mrn=meta.get("mrn") or "",
+                                genome_build=meta.get("genome_build") or "hg38")
     except Exception as exc:  # noqa: BLE001
         print(f"[inhouse-common] search annotate failed sample={sample_id}: {type(exc).__name__}: {exc}", flush=True)
     for variant in variants.values():
@@ -1508,6 +1509,7 @@ def _apply_effective_acmg(
         sample_id=sample_id,
         test_type=_effective_test_type(meta, sample_id, default="WES"),
         mrn=meta.get("mrn") or "",
+        genome_build=genome_build,
     )
     common_elapsed = time.perf_counter() - common_started
     for variant_id, variant in list(variants.items()):

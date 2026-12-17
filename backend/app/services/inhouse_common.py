@@ -30,8 +30,11 @@ No penalty when the gnomAD East Asian AF explains the in-house frequency:
 in-house AF < ``EAS_EXPLAIN_RATIO`` (3) × max(gnomAD genome EAS, exome EAS AF),
 the in-house AF being the WGS AF or, for WES carriers, 1 − √(1 − fraction)
 (Hardy-Weinberg), whichever is higher.  Also no penalty for the ClinGen BA1
-exception list and for 真實致病變異清單.  Variants on 院內常見清單 are always
-penalised.
+exception list and for 真實致病變異清單, and none (and not hidden) when a
+reviewer marked the same variant Causative (status 1) in another case
+(``manual_acmg`` observations; 2 / C do not count), as for CNV.  Variants on
+院內常見清單 are always penalised and hidden; only this case's own 1/2/C
+brings them back.
 
 History: 2026-12-05 level 1 lowered to 2 %; 2026-12-17 (v10.145, user
 decision) WES level 2 lowered from 10 % to 5 %, and the blanket ClinVar ≥2★
@@ -39,7 +42,8 @@ P/LP exemption replaced by the gnomAD EAS rule (many ClinVar P/LP variants
 common in our WES are artefacts; true common pathogenic variants such as
 GJB2 c.109G>A are explained by gnomAD EAS, Taiwanese frequencies being at most
 about twice the East Asian ones); 2026-12-17 (v10.146) the manual lists
-split into WES and WGS, 不扣分清單 renamed 真實致病變異清單.  (The rule
+split into WES and WGS, 不扣分清單 renamed 真實致病變異清單; v10.147 a variant
+marked Causative in another case is neither hidden nor penalised.  (The rule
 engine's own recurrence guard for PVS1 / PM2 / PM6, ``rulebook recurrence``,
 is separate and unchanged.)
 """
@@ -127,7 +131,25 @@ def _list_lookup(seq: str):
         return {}, {}
 
 
-def annotate(variants: dict, *, sample_id: str, test_type: str, mrn: str = "") -> None:
+MARKED_LIST_LIMIT = 10
+
+
+def _marked_elsewhere(variant_ids, *, sample_id: str, genome_build: str) -> dict[str, list[str]]:
+    """Variant → other samples marking it Causative (status 1)."""
+    if not variant_ids:
+        return {}
+    try:
+        from . import manual_acmg
+        return manual_acmg.bulk_marked_samples(genome_build or "hg38", variant_ids, status="1",
+                                               exclude_sample_id=sample_id)
+    except Exception as exc:  # noqa: BLE001 — marking never blocks loading
+        print(f"[inhouse-common] marked lookup failed sample={sample_id}: {type(exc).__name__}: {exc}",
+              flush=True)
+        return {}
+
+
+def annotate(variants: dict, *, sample_id: str, test_type: str, mrn: str = "",
+             genome_build: str = "hg38") -> None:
     """Add ``wes_recurrence`` (WES cases), ``inhouse_common`` (level / basis) and
     ``inhouse_common_list`` (the manual list a variant is on for this case's
     assay: WES, or WGS for WGS / TITAN-WGS)."""
@@ -191,6 +213,20 @@ def annotate(variants: dict, *, sample_id: str, test_type: str, mrn: str = "") -
             "eas_af": eas,
             "explained": explained_by_eas(inhouse_af, eas),
         }
+    common = [vid for vid, v in variants.items() if isinstance(v, dict) and v.get("inhouse_common")]
+    marked = _marked_elsewhere(common, sample_id=sample_id, genome_build=genome_build)
+    if not marked:
+        return
+    from . import manual_acmg
+    for vid in common:
+        try:
+            samples = marked.get(manual_acmg.normalize_variant_id(vid))
+        except ValueError:
+            continue
+        if samples:
+            info = variants[vid]["inhouse_common"]
+            info["marked_count"] = len(samples)
+            info["marked"] = samples[:MARKED_LIST_LIMIT]
 
 
 def frequency_deduction(criteria_text) -> int:
@@ -225,6 +261,8 @@ def exemption(variant: dict, info: dict) -> str:
         return "真實致病變異清單"
     if info.get("manual"):
         return ""
+    if info.get("marked_count"):
+        return f"其他個案標為 Causative（{info['marked_count']} 例）"
     if info.get("explained"):
         return (f"gnomAD 東亞 AF {info.get('eas_af'):.3g} 可解釋院內頻率 {info.get('inhouse_af'):.3g}"
                 f"（低於 {EAS_EXPLAIN_RATIO:g} 倍）")

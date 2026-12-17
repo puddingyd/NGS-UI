@@ -5761,7 +5761,8 @@ const NCKUH_COMMON_AC_THRESHOLD = 50;
 // 院內常見: AF_NCKUH ≥ 0.02 & AC ≥ 50, or (WES cases) ≥ 2% of WES patients
 // carry the variant (backend sets inhouse_common.hide_wes), or the variant is on
 // the administrators' 院內常見清單 for this case's assay (WES / WGS).  Variants on
-// 真實致病變異清單 are never hidden.
+// 真實致病變異清單 are never hidden; variants marked Causative in another case are
+// brought back by _isNckuhCommonRescued (unless on 院內常見清單).
 function _isNckuhCommon(v) {
   if (v?.inhouse_common_list === "keep") return false;     // 真實致病變異清單: never hidden as 院內常見
   if (v?.inhouse_common_list === "common" || v?.inhouse_common?.manual) return true;
@@ -5953,9 +5954,18 @@ function _wesRecurrenceText(rec) {
   return `${rec.count}/${rec.patients} (${pct}%)`;
 }
 
+function _inhouseCommonMarkedText(info) {
+  const n = Number(info?.marked_count) || 0;
+  if (!n) return "";
+  const ids = (info.marked || []).join("、");
+  return `其他個案標為 Causative：${n} 例${ids ? `（${ids}${n > (info.marked || []).length ? "…" : ""}）` : ""}，照常顯示`;
+}
+
 function _inhouseCommonTip(v) {
   const info = v.inhouse_common || {};
   const lines = [`院內常見：${info.basis || ""}`];
+  const marked = _inhouseCommonMarkedText(info);
+  if (marked) lines.push(marked);
   if (info.pending) lines.push("清單已更新；重新載入個案後排序才會改變");
   else if (info.exempt) lines.push(`排序不扣分（${info.exempt}）`);
   else if (Number(info.penalty) > 0) lines.push(`排序扣 ${info.penalty} 點（ACMG 分類不變）`);
@@ -5966,9 +5976,10 @@ function _inhouseCommonTip(v) {
 function _inhouseCommonScoreLines(v) {
   const info = v.inhouse_common;
   if (!info) return [];
-  const head = `院內常見（${info.basis || ""}）：排序點數扣 4 點（WES ≥2% 病人／WGS AF ≥2%）或 8 點（≥5%／AF ≥5%；手動院內常見清單一律 8 點），已含的 BS1／BA1 點數抵扣；gnomAD 東亞 AF 可解釋院內頻率（院內 < 3 倍）或在真實致病變異清單者不扣`;
+  const head = `院內常見（${info.basis || ""}）：排序點數扣 4 點（WES ≥2% 病人／WGS AF ≥2%）或 8 點（≥5%／AF ≥5%；手動院內常見清單一律 8 點），已含的 BS1／BA1 點數抵扣；gnomAD 東亞 AF 可解釋院內頻率（院內 < 3 倍）、在真實致病變異清單或其他個案標為 Causative 者不扣`;
   if (info.pending) return [head, "清單已更新；重新載入個案後排序才會改變"];
-  if (info.exempt) return [head, `本變異不扣分：${info.exempt}`];
+  const marked = _inhouseCommonMarkedText(info);
+  if (info.exempt) return [head, `本變異不扣分：${info.exempt}`, marked].filter(Boolean);
   return [head, `本變異扣 ${Number(info.penalty) || 0} 點；ACMG 分類與 tier 不變`];
 }
 
@@ -6096,6 +6107,8 @@ function _isNckuhCommonRescued(v, id, kind) {
   if (_hasPrimaryReviewerStatus(id)) return true;
   // 院內常見清單: an administrator judged it an artefact; only a reviewer mark brings it back.
   if (v?.inhouse_common_list === "common" || v?.inhouse_common?.manual) return false;
+  // Marked Causative (1) in another case: shown, as for CNV (2 / C do not count).
+  if (Number(v?.inhouse_common?.marked_count) > 0) return true;
   if (_isClinvarPlp(v)) return true;
   if (kind === "mito") {
     return !!(v?.mitomap_pathogenic || v?.mitomap_reported)

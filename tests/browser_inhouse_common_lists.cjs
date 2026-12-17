@@ -52,7 +52,8 @@ window.ihcTest={state,show(){
   const host=document.createElement('div');host.id='ihc-host';document.body.prepend(host);
   host.append(renderVariantCard(v,'chr1-100-GA-G','candidate',{index:1}));
   return v;},common:id=>_isNckuhCommon(state.data.variants[id]),
-  rescued:id=>_isNckuhCommonRescued(state.data.variants[id],id,'snv')};`;
+  rescued:id=>_isNckuhCommonRescued(state.data.variants[id],id,'snv'),
+  tip:id=>_inhouseCommonTip(state.data.variants[id])};`;
     res.end(out);
   });
 });
@@ -98,6 +99,13 @@ window.ihcTest={state,show(){
     assert.equal(await page.evaluate(()=>ihcTest.rescued('chr1-100-GA-G')),false);
     await page.evaluate(()=>{ihcTest.state.reports.status['chr1-100-GA-G']='1';});
     assert.equal(await page.evaluate(()=>ihcTest.rescued('chr1-100-GA-G')),true);
+    // marked Causative in another case: shown (v10.147), unless on 院內常見清單
+    await page.evaluate(()=>{ihcTest.state.reports.status={};const v=ihcTest.state.data.variants['chr1-100-GA-G'];
+      v.CLNSIG='';v.inhouse_common={...v.inhouse_common,marked_count:2,marked:['24WE0011','25WE0002']};});
+    assert.equal(await page.evaluate(()=>ihcTest.rescued('chr1-100-GA-G')),false);   // still on 院內常見清單
+    await page.evaluate(()=>{const v=ihcTest.state.data.variants['chr1-100-GA-G'];delete v.inhouse_common_list;v.inhouse_common.manual=false;});
+    assert.equal(await page.evaluate(()=>ihcTest.rescued('chr1-100-GA-G')),true);
+    assert.match(await page.evaluate(()=>ihcTest.tip('chr1-100-GA-G')),/其他個案標為 Causative：2 例（24WE0011、25WE0002）/);
     // 真實致病變異清單: never hidden as 院內常見
     await page.evaluate(()=>{const v=ihcTest.state.data.variants['chr1-100-GA-G'];v.inhouse_common_list='keep';
       v.inhouse_common={...v.inhouse_common,manual:false,hide_wes:true};});

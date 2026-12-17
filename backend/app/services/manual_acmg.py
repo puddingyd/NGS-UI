@@ -738,6 +738,44 @@ def bulk_observed_counts(
     return out
 
 
+def bulk_marked_samples(
+    genome_build: Any,
+    variant_ids: Iterable[Any],
+    *,
+    status: str = "1",
+    exclude_sample_id: str = "",
+    path: Path | None = None,
+) -> dict[str, list[str]]:
+    """Other samples whose reviewer marked each variant with ``status`` (sorted IDs)."""
+    build = normalize_build(genome_build)
+    normalized = []
+    for value in variant_ids:
+        try:
+            normalized.append(normalize_variant_id(value))
+        except ValueError:
+            continue
+    if not normalized:
+        return {}
+    out: dict[str, list[str]] = {}
+    with _connect(path) as conn:
+        for start in range(0, len(normalized), 800):
+            chunk = normalized[start:start + 800]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"""
+                SELECT variant_id, sample_id
+                FROM observations
+                WHERE genome_build=? AND status=? AND sample_id<>?
+                  AND variant_id IN ({placeholders})
+                ORDER BY variant_id, sample_id
+                """,
+                (build, str(status), str(exclude_sample_id or ""), *chunk),
+            ).fetchall()
+            for row in rows:
+                out.setdefault(row["variant_id"], []).append(row["sample_id"])
+    return out
+
+
 def observed_cases(
     genome_build: Any,
     variant_id: Any,

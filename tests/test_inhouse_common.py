@@ -252,3 +252,36 @@ def test_effective_acmg_ranks_with_penalty_but_keeps_class_and_tier(store, monke
     assert common["total_score"] == manual_acmg.acmg_to_variant_score(-2) + 10
     assert other["total_score"] == manual_acmg.acmg_to_variant_score(6) + 10
     assert categories["1C"] == ["chr3-1-A-T", "chr2-5-G-A"]
+
+
+def test_marked_causative_elsewhere_is_shown_and_not_penalised(lists, tmp_path, monkeypatch):
+    """v10.147: marked 1 in another case → no penalty (2 / C do not count); 院內常見清單 still wins."""
+    db = tmp_path / "manual.sqlite"
+    monkeypatch.setattr(manual_acmg, "MANUAL_ACMG_DB", db)
+    manual_acmg.sync_observations("hg38", "24WE0011", {"chr19-1-C-T": "1", "chr19-2-C-T": "2"},
+                                  reviewer_user_id=1, reviewer_username="r")
+    manual_acmg.sync_observations("hg38", "25WE0002", {"chr19-1-C-T": "1"},
+                                  reviewer_user_id=1, reviewer_username="r")
+    manual_acmg.sync_observations("hg38", "25G00001", {"chr19-3-C-T": "1"},     # this case only
+                                  reviewer_user_id=1, reviewer_username="r")
+    assert manual_acmg.bulk_marked_samples("hg38", ["chr19-1-C-T", "chr19-2-C-T"]) == {
+        "chr19-1-C-T": ["24WE0011", "25WE0002"]}
+    lists.add("common", "chr19-4-C-T", user="boss", seqs="wgs")
+    manual_acmg.sync_observations("hg38", "26WE0001", {"chr19-4-C-T": "1"},
+                                  reviewer_user_id=1, reviewer_username="r")
+    common = {"inhouse_af": 0.06, "inhouse_an": 2800, "AF_eas": 0.001}
+    variants = {f"chr19-{i}-C-T": dict(common) for i in range(1, 5)}
+    inhouse_common.annotate(variants, sample_id="25G00001", test_type="WGS")
+    one = variants["chr19-1-C-T"]
+    assert one["inhouse_common"]["marked_count"] == 2
+    assert one["inhouse_common"]["marked"] == ["24WE0011", "25WE0002"]
+    assert inhouse_common.apply_penalty(one, scope="in_house", score=6, criteria_text="") == 6
+    assert one["inhouse_common"]["exempt"] == "其他個案標為 Causative（2 例）"
+    two = variants["chr19-2-C-T"]                                              # status 2 does not count
+    assert "marked_count" not in two["inhouse_common"]
+    assert inhouse_common.apply_penalty(two, scope="in_house", score=6, criteria_text="") == -2
+    own = variants["chr19-3-C-T"]                                              # this case's own mark
+    assert "marked_count" not in own["inhouse_common"]
+    listed = variants["chr19-4-C-T"]                                           # 院內常見清單 wins
+    assert listed["inhouse_common"]["marked_count"] == 1
+    assert inhouse_common.apply_penalty(listed, scope="in_house", score=6, criteria_text="") == -2
