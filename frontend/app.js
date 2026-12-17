@@ -6128,6 +6128,26 @@ function _passesNckuhCommonFilter(v, id, kind) {
   return _isNckuhCommonRescued(v, id, kind);
 }
 
+// On the 院內常見清單 (manual artefact list) and not marked 1/2/C in this case.
+// Such a variant is hidden on the main screen even when ClinVar calls it P/LP,
+// so Secondary findings do not pick it by default either.
+function _isManualCommonHidden(v, id) {
+  if (!(v?.inhouse_common_list === "common" || v?.inhouse_common?.manual)) return false;
+  return !_hasPrimaryReviewerStatus(id);
+}
+
+function _secondaryExplicitlySelected(id) {
+  return _secondaryPanelsForVariant(id).some(key =>
+    _secondarySection(key).selected.includes(String(id)) || _legacyPanelSelected(id, key));
+}
+
+// Secondary findings follow the main screen's 院內常見 rule; a variant the
+// reviewer ticked (✓) stays visible so it can still be unticked.
+function _passesSecondaryCommonFilter(id) {
+  if (_secondaryExplicitlySelected(id)) return true;
+  return _passesNckuhCommonFilter(state.data?.variants?.[id], id, "snv");
+}
+
 function _isSecondaryEligible(id) {
   const v = state.data?.variants?.[id];
   // Secondary analysis mirrors the main SNV retrieval buckets: retain all
@@ -6179,7 +6199,7 @@ function isSecondarySelected(id, panel) {
     return section.selected.includes(String(id)) || _legacyPanelSelected(id, key);
   })) return true;
   const v = state.data?.variants?.[id];
-  return _isClinvarPlp(v);
+  return _isClinvarPlp(v) && !_isManualCommonHidden(v, id);
 }
 
 // Secondary status is variant-specific across all retained panels. New state
@@ -7774,7 +7794,7 @@ function idsForReportSection(def) {
 function idsForCandidateSection(def, { ignoreInPanelOnly = false } = {}) {
   const ids = state.data.categories?.[def.category] || [];
   if (def.dropdown === "panel" && def.category) {
-    return ids.filter(id => _isSecondaryEligible(id));
+    return ids.filter(id => _isSecondaryEligible(id) && _passesSecondaryCommonFilter(id));
   }
   return ids.filter(id => _passesMainSnvDisplayFilters(
     state.data.variants?.[id],
