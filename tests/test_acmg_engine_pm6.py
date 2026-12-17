@@ -106,7 +106,7 @@ def _dn(groups, submitters=None):
 def test_pm6_on_in_rulebook():
     """v1.21 (user decision): on, both guards on, PS4 and PM6 may both be given."""
     rb = load_rulebook()
-    assert rb["version"] == "ngsui-acmg-v1.21"
+    assert rb["version"] >= "ngsui-acmg-v1.21"
     assert rb["pm6"]["enabled"] is True and rb["pm6"]["requires_pm2"] and rb["pm6"]["block_recurrent"]
     assert rb["pm6"]["exclusive_with_ps4"] is False
     variant = missense_row(CLINVAR_VARIATION_ID="40493")

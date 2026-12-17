@@ -160,6 +160,8 @@ RULE_VARIANTS.update({
     "pm6_off": {"pm6": {"enabled": False}},
     "pm6_on_loose": {"pm6": {"enabled": True, "requires_pm2": False, "block_recurrent": False}},
     "pm6_on_ps4x": {"pm6": {"enabled": True, "exclusive_with_ps4": True}},
+    # v1.22: PM2 downgraded only next to a Very strong PVS1; this restores v1.21 (any PVS1)
+    "pm2_pvs1_any": {"pm2": {"with_pvs1_min_strength": "supporting"}},
 })
 VARIANT_CRITERIA = ("PM1", "PP2", "BS1", "PM2", "PS4", "PM6")
 
@@ -504,7 +506,7 @@ def run(*, out_dir: Path, sample_ids=None, refs=None, recurrence=None, recurrenc
     # frequency-threshold variants are also replayed on every case variant (cohort impact)
     impact_rbs = {name: book for name, book in variant_rbs.items()
                   if book["frequency"] != rb["frequency"] or book.get("ps4") != rb.get("ps4")
-                  or book.get("pm6") != rb.get("pm6")}
+                  or book.get("pm6") != rb.get("pm6") or book.get("pm2") != rb.get("pm2")}
     impact = {name: _Impact() for name in impact_rbs}
     genes_seen: set[str] = set()
     t0 = load_t0_labels(t0_clinvar) if t0_clinvar else None
@@ -833,9 +835,10 @@ def _has_denovo(row, ctx) -> bool:
 
 
 def _replay_frequency(impact, books, rb, rows, row, key, gene, result, ctx, *, causative) -> None:
-    """Re-evaluate a case variant under each frequency / PS4 / PM6 rule variant whose
+    """Re-evaluate a case variant under each frequency / PS4 / PM6 / PM2 rule variant whose
     BS1 / PM2 decision (the thresholds alone decide that), PS4 strength
-    (variants with PM2 met) or PM6 strength differs from the current rules."""
+    (variants with PM2 met), PM6 strength or PM2-with-PVS1 setting (variants with
+    both met) differs from the current rules."""
     max_af = (result.get("frequency") or {}).get("max_af")
     criteria = result.get("criteria") or {}
     pm2_met = "PM2" in criteria
@@ -858,6 +861,8 @@ def _replay_frequency(impact, books, rb, rows, row, key, gene, result, ctx, *, c
                 if ps4_base is None:
                     ps4_base = (_ps4_strength(row, key, ctx, rb),)
                 same = _ps4_strength(row, key, ctx, book) == ps4_base[0]
+            if same and book.get("pm2") != rb.get("pm2"):
+                same = not (pm2_met and "PVS1" in criteria)     # only PVS1 + PM2 variants can change
             if same and book.get("pm6") != rb.get("pm6"):
                 if pm6_base is None:
                     pm6_base = (_has_denovo(row, ctx),)

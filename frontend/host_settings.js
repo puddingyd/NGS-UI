@@ -4,6 +4,7 @@
 // started with.  Plain DOM; every server value goes through textContent.
 
 import { renderAccounts } from "./account_admin.js";
+import { renderInhouseLists } from "./inhouse_common_admin.js";
 
 const API = "/api/host/settings";
 let view = null;      // last GET/PUT result
@@ -37,9 +38,12 @@ function buildModal() {
       el("button", { type: "button", class: "host-settings-tab active", role: "tab", "data-tab": "hosts",
                      text: "各主機路徑", onclick: () => showTab("hosts") }),
       el("button", { type: "button", class: "host-settings-tab", role: "tab", "data-tab": "accounts",
-                     text: "帳號管理", onclick: () => showTab("accounts") })),
+                     text: "帳號管理", onclick: () => showTab("accounts") }),
+      el("button", { type: "button", class: "host-settings-tab", role: "tab", "data-tab": "inhouse-lists",
+                     text: "院內常見清單", onclick: () => showTab("inhouse-lists") })),
     el("div", { id: "host-settings-body", "data-panel": "hosts" }),
-    el("div", { id: "account-admin-body", "data-panel": "accounts", hidden: true })));
+    el("div", { id: "account-admin-body", "data-panel": "accounts", hidden: true }),
+    el("div", { id: "inhouse-lists-body", "data-panel": "inhouse-lists", hidden: true })));
   modal.addEventListener("click", (ev) => { if (window.NgsModalBackdrop?.isClick(ev, modal)) close(); });
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && modal && !modal.classList.contains("hidden")) close();
@@ -55,6 +59,7 @@ function showTab(name) {
   });
   modal.querySelectorAll("[data-panel]").forEach((p) => { p.hidden = p.dataset.panel !== name; });
   if (name === "accounts") renderAccounts(document.getElementById("account-admin-body"));
+  if (name === "inhouse-lists") renderInhouseLists(document.getElementById("inhouse-lists-body"));
 }
 
 function close() {

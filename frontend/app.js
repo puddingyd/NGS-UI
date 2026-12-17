@@ -5149,7 +5149,7 @@ function _reportPrintBlock(sectionId, { omitWhenEmpty = false } = {}) {
   // the UI. Drop controls, comments, external links, and collapsed
   // drill-down content before serialising the print window.
   clone.querySelectorAll([
-    ".status-radio", ".ext-links", ".btn-copy", ".btn-more",
+    ".status-radio", ".ihc-plus", ".ext-links", ".btn-copy", ".btn-more",
     ".more-extras", ".comment-row", ".cnv-sv-comment", ".transcript-picker",
     ".btn-add-manual", ".btn-remove-manual", ".same-gene-btn",
     ".disease-detail", ".disease-collapse",
@@ -5759,8 +5759,11 @@ const NCKUH_COMMON_AF_THRESHOLD = 0.02;   // 2026-12-05: was 0.05
 const NCKUH_COMMON_AC_THRESHOLD = 50;
 
 // 院內常見: AF_NCKUH ≥ 0.02 & AC ≥ 50, or (WES cases) ≥ 2% of WES patients
-// carry the variant (backend sets inhouse_common.hide_wes).
+// carry the variant (backend sets inhouse_common.hide_wes), or the variant is on
+// the administrators' 院內常見清單.  Variants on 不扣分清單 are never hidden.
 function _isNckuhCommon(v) {
+  if (v?.inhouse_common_list === "keep") return false;     // 不扣分清單: never hidden as 院內常見
+  if (v?.inhouse_common_list === "common" || v?.inhouse_common?.manual) return true;
   if (v?.inhouse_common?.hide_wes) return true;
   const af = _numericValue(v?.inhouse_af);
   const ac = _numericValue(v?.inhouse_ac);
@@ -5768,6 +5771,130 @@ function _isNckuhCommon(v) {
     && af >= NCKUH_COMMON_AF_THRESHOLD
     && ac >= NCKUH_COMMON_AC_THRESHOLD;
 }
+
+// ---------- 院內常見清單／不扣分清單 (admin-only "+" menu next to 1/2/C/0) ----------
+// POST/DELETE /api/inhouse-common-lists/{common|keep}.  The badge and hiding
+// update at once; the ranking (computed by the backend) follows the next load.
+const INHOUSE_LIST_LABEL = { common: "院內常見清單", keep: "不扣分清單" };
+const _INHOUSE_LIST_ID = /^(?:chr)?(?:[0-9]{1,2}|[XY])-\d+-[ACGTN]+-[ACGTN]+$/i;
+
+function _inhouseListButton(id, v) {
+  if (!v || v.somatic || !_INHOUSE_LIST_ID.test(String(id || ""))) return "";
+  const listed = v.inhouse_common_list;
+  const title = listed ? `已在${INHOUSE_LIST_LABEL[listed]}（管理者）` : "院內常見清單／不扣分清單（管理者）";
+  return `<button type="button" class="ihc-plus admin-only${listed ? ` ihc-listed-${listed}` : ""}" data-id="${escapeAttr(id)}" title="${escapeAttr(title)}" aria-haspopup="menu">+</button>`;
+}
+
+function _closeInhouseListMenu() {
+  document.getElementById("ihc-menu")?.remove();
+}
+
+function _openInhouseListMenu(button) {
+  _closeInhouseListMenu();
+  const id = button.dataset.id;
+  const { v } = lookupAnyVariant(id);
+  if (!v) return;
+  const listed = v.inhouse_common_list;
+  const menu = document.createElement("div");
+  menu.id = "ihc-menu";
+  menu.className = "ihc-menu";
+  menu.setAttribute("role", "menu");
+  const items = [];
+  for (const name of ["common", "keep"]) {
+    const on = listed === name;
+    items.push({ name, action: on ? "remove" : "add",
+                 text: on ? `移出${INHOUSE_LIST_LABEL[name]}` : `加入${INHOUSE_LIST_LABEL[name]}`,
+                 hint: name === "common" ? "比照院內常見：隱藏、排序扣 8 點" : "確認為真實常見變異：排序不扣分、不隱藏" });
+  }
+  for (const item of items) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("role", "menuitem");
+    b.className = "ihc-menu-item";
+    b.title = item.hint;
+    b.textContent = item.text;
+    b.addEventListener("click", () => { _closeInhouseListMenu(); _changeInhouseList(id, item.name, item.action); });
+    menu.append(b);
+  }
+  document.body.append(menu);
+  const rect = button.getBoundingClientRect();
+  menu.style.top = `${rect.bottom + 4}px`;
+  menu.style.left = `${Math.max(8, Math.min(rect.left, document.documentElement.clientWidth - menu.offsetWidth - 8))}px`;
+  menu.querySelector("button")?.focus();
+}
+
+async function _changeInhouseList(id, name, action) {
+  const { v } = lookupAnyVariant(id);
+  if (!v) return;
+  let note = "";
+  if (action === "add") {
+    const entered = window.prompt(`加入${INHOUSE_LIST_LABEL[name]}：備註（可留白，例如 BAM 多數檢體可見）`, "");
+    if (entered === null) return;
+    note = entered.trim();
+  } else if (!window.confirm(`把 ${v.gene_symbol || ""} ${id} 移出${INHOUSE_LIST_LABEL[name]}？`)) {
+    return;
+  }
+  try {
+    if (action === "add") {
+      await apiFetch(`/inhouse-common-lists/${name}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ variant_id: id, note, gene: v.gene_symbol || "", hgvs: v.HGVS || "" }),
+      });
+    } else {
+      await apiFetch(`/inhouse-common-lists/${name}/${encodeURIComponent(id)}`, { method: "DELETE" });
+    }
+  } catch (err) {
+    alert(`更新${INHOUSE_LIST_LABEL[name]}失敗：${err.message || err}`);
+    return;
+  }
+  _applyInhouseListLocally(v, action === "add" ? name : null, note);
+  renderTierTabBar();
+  renderActiveSnvTier();
+  renderReportSections();
+  updateInPanelCount();
+}
+
+// Mirror the backend for the badge and the hiding; the ranking needs a reload.
+function _applyInhouseListLocally(v, name, note) {
+  const before = v.inhouse_common_list;
+  if (name) v.inhouse_common_list = name;
+  else delete v.inhouse_common_list;
+  const info = v.inhouse_common ? { ...v.inhouse_common } : null;
+  if (name === "common") {
+    v.inhouse_common = { ...(info || {}), level: 2, target: 8, manual: true, keep: false, pending: true,
+                         basis: ["手動院內常見清單" + (note ? `（${note}）` : ""), info?.basis].filter(Boolean).join("；") };
+  } else if (info) {
+    info.keep = name === "keep";
+    info.pending = true;
+    if (before === "common") info.manual = false;
+    v.inhouse_common = info;
+  }
+}
+
+document.addEventListener("click", ev => {
+  const plus = ev.target.closest?.(".ihc-plus");
+  if (plus) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (document.getElementById("ihc-menu") && document.getElementById("ihc-menu").dataset.for === plus.dataset.id) {
+      _closeInhouseListMenu();
+      return;
+    }
+    _openInhouseListMenu(plus);
+    const menu = document.getElementById("ihc-menu");
+    if (menu) menu.dataset.for = plus.dataset.id;
+    return;
+  }
+  if (!ev.target.closest?.("#ihc-menu")) _closeInhouseListMenu();
+}, true);
+
+document.addEventListener("keydown", ev => {
+  if (ev.key === "Escape" && document.getElementById("ihc-menu")) {
+    ev.stopPropagation();
+    _closeInhouseListMenu();
+  }
+}, true);
+document.addEventListener("scroll", _closeInhouseListMenu, { passive: true, capture: true });
 
 function _wesRecurrenceText(rec) {
   const pct = (Number(rec.fraction) * 100).toFixed(1);
@@ -5777,7 +5904,8 @@ function _wesRecurrenceText(rec) {
 function _inhouseCommonTip(v) {
   const info = v.inhouse_common || {};
   const lines = [`院內常見：${info.basis || ""}`];
-  if (info.exempt) lines.push(`排序不扣分（${info.exempt}）`);
+  if (info.pending) lines.push("清單已更新；重新載入個案後排序才會改變");
+  else if (info.exempt) lines.push(`排序不扣分（${info.exempt}）`);
   else if (Number(info.penalty) > 0) lines.push(`排序扣 ${info.penalty} 點（ACMG 分類不變）`);
   else lines.push(`已含 BS1／BA1 ${info.already || 0} 點，排序不再另扣`);
   return lines.join("\n");
@@ -5786,7 +5914,8 @@ function _inhouseCommonTip(v) {
 function _inhouseCommonScoreLines(v) {
   const info = v.inhouse_common;
   if (!info) return [];
-  const head = `院內常見（${info.basis || ""}）：排序點數扣 4 點（WES ≥2% 病人／WGS AF ≥2%）或 8 點（≥10%／AF ≥5%），已含的 BS1／BA1 點數抵扣`;
+  const head = `院內常見（${info.basis || ""}）：排序點數扣 4 點（WES ≥2% 病人／WGS AF ≥2%）或 8 點（≥5%／AF ≥5%；手動院內常見清單一律 8 點），已含的 BS1／BA1 點數抵扣；gnomAD 東亞 AF 可解釋院內頻率（院內 < 3 倍）或在不扣分清單者不扣`;
+  if (info.pending) return [head, "清單已更新；重新載入個案後排序才會改變"];
   if (info.exempt) return [head, `本變異不扣分：${info.exempt}`];
   return [head, `本變異扣 ${Number(info.penalty) || 0} 點；ACMG 分類與 tier 不變`];
 }
@@ -5912,7 +6041,10 @@ function _hasPrimaryReviewerStatus(id) {
 }
 
 function _isNckuhCommonRescued(v, id, kind) {
-  if (_hasPrimaryReviewerStatus(id) || _isClinvarPlp(v)) return true;
+  if (_hasPrimaryReviewerStatus(id)) return true;
+  // 院內常見清單: an administrator judged it an artefact; only a reviewer mark brings it back.
+  if (v?.inhouse_common_list === "common" || v?.inhouse_common?.manual) return false;
+  if (_isClinvarPlp(v)) return true;
   if (kind === "mito") {
     return !!(v?.mitomap_pathogenic || v?.mitomap_reported)
       || _isPlpClass(getEdit(id, "ACMG_classification_mito"));
@@ -6256,7 +6388,7 @@ function renderVariantCard(v, id, dropdownKind, opts = {}) {
   card.innerHTML = `
     <div class="variant-head">
       ${idxTxt ? `<span class="card-idx">${idxTxt}</span>` : ""}
-      ${_renderStatusRadio(id, curStatus, options, panelAttr)}
+      ${_renderStatusRadio(id, curStatus, options, panelAttr)}${isPanel ? "" : _inhouseListButton(id, v)}
       <span class="hgvs">${escapeHtml(hgvsLabel)}<button class="btn-copy" data-copy="${escapeAttr(hgvsLabel)}" title="複製 HGVS">${COPY_ICON_SVG}</button>${renderTranscriptPicker(v, id)} ${(v.gba || v.specialized) ? `<span class="gba-composition-header">${escapeHtml(v.specialized_composition || v.gba_composition || v.gba?.name || v.specialized?.name || "specialized caller allele")}</span>` : `<span class="variant-tag">([${escapeHtml(state.data?.genome_build || "hg38")}] ${escapeHtml(id)}<button class="btn-copy" data-copy="${escapeAttr(id)}" title="複製 chr-pos-ref-alt">${COPY_ICON_SVG}</button>)</span>`}</span>
       <span class="ext-links">${links}</span>
     </div>

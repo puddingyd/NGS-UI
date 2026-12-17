@@ -92,3 +92,13 @@
   .account-admin-table td { border: none; padding: 2px 0; }
   .account-admin-actions { justify-content: flex-start; }
 }
+
+/* 設定 → 院內常見清單 (v10.145) */
+.ihc-admin-section h3 { font-size: 15px; margin: 14px 0 4px; }
+.ihc-admin-table th:nth-child(1) { width: 22%; }
+.ihc-admin-table th:nth-child(2) { width: 24%; }
+.ihc-admin-table th:nth-child(4) { width: 18%; }
+.ihc-admin-table th:nth-child(5) { width: 70px; }
+.ihc-admin-table code { word-break: break-all; }
+.ihc-admin-add { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 4px 0 8px; }
+.modal-card .ihc-admin-add input[type="text"] { width: auto; flex: 1 1 180px; padding: 5px 6px; font-size: 13px; }

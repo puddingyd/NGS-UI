@@ -1,5 +1,5 @@
 {
-  "version": "ngsui-acmg-v1.21",
+  "version": "ngsui-acmg-v1.22",
   "description": "NGS-UI ACMG rule engine thresholds (plan docs/research/NGS_Integrated_Prioritization_Plan_v3.md section 5.2). Values marked provisional must be validated (section 5.2.10).",
   "points": {
     "supporting": 1,
@@ -330,11 +330,12 @@
     "note": "2026-11-26 v1.13 (user decision): PS3 from ClinVar submissions (any method, not B/LB, current) whose comment text reports a functional study (experimental, in vitro, RNA / minigene, enzyme activity, patient cells) with an abnormal result for this variant (clinvar_cases.sqlite schema 3). In-silico predictions and modelling, other variants (different substitution, same codon), normal / conflicting / insufficient results and studies not performed are skipped. Assay validation (controls, OddsPath; Brnich 2019) cannot be checked, so Supporting only. Not with PVS1 (the assay usually confirms the predicted loss of function) or BA1/BS1. BS3 not evaluated. Validate against ClinGen ERepo / VCEP-applied PS3 and a manual review of 50 snippets; ClinVar-label validation would be circular."
   },
   "pm2": {
-    "_note": "ACMG 2015: absent from controls (or extremely low frequency if recessive, incl. X-linked recessive) = Moderate. Present at a low frequency otherwise = Supporting. With PVS1, PM2 counts as Supporting (ClinGen SVI 2020) so PVS1+PM2 alone stays Likely pathogenic. VCEP specs still cap the strength.",
+    "_note": "ACMG 2015: absent from controls (or extremely low frequency if recessive, incl. X-linked recessive) = Moderate. Present at a low frequency otherwise = Supporting. With PVS1, PM2 counts as Supporting (ClinGen SVI 2020) so PVS1+PM2 alone stays Likely pathogenic. v1.22 (2026-12-17, user decision): only next to a Very strong PVS1 (with_pvs1_min_strength); PVS1_Strong or Moderate + PM2_Moderate cannot reach Pathogenic, so PM2 keeps Moderate. VCEP specs still cap the strength.",
     "absent_strength": "moderate",
     "recessive_low_strength": "moderate",
     "rare_strength": "supporting",
-    "with_pvs1_strength": "supporting"
+    "with_pvs1_strength": "supporting",
+    "with_pvs1_min_strength": "very_strong"
   },
   "pm6": {
     "enabled": true,

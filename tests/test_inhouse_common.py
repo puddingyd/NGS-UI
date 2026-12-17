@@ -42,10 +42,10 @@ def test_annotate_wes_levels_and_hiding(store):
                 "chr1-300-G-T": {}, "chr1-400-C-A": {}}
     inhouse_common.annotate(variants, sample_id="25WE0001", test_type="WES", mrn="mrn:new")
     assert variants["chr1-100-A-G"]["wes_recurrence"] == {"count": 12, "patients": 121, "fraction": 0.0992}
-    assert variants["chr1-100-A-G"]["inhouse_common"]["level"] == 1       # 9.9% < 10%
+    assert variants["chr1-100-A-G"]["inhouse_common"]["level"] == 2       # 9.9% ≥ 5% (v10.145)
     assert variants["chr2-5-G-A"]["inhouse_common"]["level"] == 2
     assert variants["chr2-5-G-A"]["inhouse_common"]["hide_wes"] is True
-    assert variants["chr1-200-C-T"]["inhouse_common"]["target"] == 4
+    assert variants["chr1-200-C-T"]["inhouse_common"]["target"] == 8       # 5.8% ≥ 5%
     assert "inhouse_common" not in variants["chr3-1-A-T"]
     assert variants["chr3-1-A-T"]["wes_recurrence"]["count"] == 0
     assert variants["chr1-300-G-T"]["inhouse_common"]["level"] == 1        # 2.5% ≥ 2%
@@ -91,10 +91,110 @@ def test_penalty_counts_existing_bs1_ba1_and_exemptions():
     v = {"inhouse_common": {"level": 1, "target": 4}}
     assert inhouse_common.apply_penalty(v, scope="sample", score=7, criteria_text="") == 7
     assert v["inhouse_common"]["exempt"]
+    # v10.145: ClinVar ≥2★ P/LP alone no longer exempts
     v = {"inhouse_common": {"level": 1, "target": 4}, "CLNSIG": "Pathogenic", "clinvar_stars": 2}
-    assert inhouse_common.apply_penalty(v, scope="in_house", score=7, criteria_text="") == 7
-    v = {"inhouse_common": {"level": 1, "target": 4}, "CLNSIG": "Pathogenic", "clinvar_stars": 1}
     assert inhouse_common.apply_penalty(v, scope="in_house", score=7, criteria_text="") == 3
+    # gnomAD EAS explains the in-house AF (< 3 ×)
+    v = {"inhouse_common": {"level": 2, "target": 8, "inhouse_af": 0.06, "eas_af": 0.03, "explained": True}}
+    assert inhouse_common.apply_penalty(v, scope="in_house", score=7, criteria_text="") == 7
+    assert "gnomAD 東亞" in v["inhouse_common"]["exempt"]
+    v = {"inhouse_common": {"level": 2, "target": 8, "keep": True}}
+    assert inhouse_common.apply_penalty(v, scope="in_house", score=7, criteria_text="") == 7
+    assert v["inhouse_common"]["exempt"] == "不扣分清單"
+    v = {"inhouse_common": {"level": 2, "target": 8, "manual": True, "explained": True, "eas_af": 0.1,
+                            "inhouse_af": 0.1}}
+    assert inhouse_common.apply_penalty(v, scope="in_house", score=7, criteria_text="") == -1
+
+
+def test_eas_explains_inhouse_frequency():
+    assert inhouse_common.explained_by_eas(0.059, 0.02)          # < 3 ×
+    assert not inhouse_common.explained_by_eas(0.06, 0.02)       # = 3 ×
+    assert not inhouse_common.explained_by_eas(0.03, None)
+    assert not inhouse_common.explained_by_eas(0.03, 0.0)
+    assert inhouse_common.explained_by_eas(0.03, 0.02, ratio=2)
+    assert abs(inhouse_common.carrier_af(0.19) - 0.1) < 1e-9     # 1 − √0.81
+    wgs = {"chr1-1-A-G": {"inhouse_af": 0.06, "inhouse_an": 2800, "AF_eas": 0.01, "AF_exome_eas": 0.025},
+           "chr1-2-A-G": {"inhouse_af": 0.06, "inhouse_an": 2800, "AF_eas": 0.01}}
+    inhouse_common.annotate(wgs, sample_id="25G00001", test_type="WGS")
+    assert wgs["chr1-1-A-G"]["inhouse_common"]["explained"] is True       # 0.06 < 3 × 0.025
+    assert wgs["chr1-1-A-G"]["inhouse_common"]["eas_af"] == 0.025
+    assert wgs["chr1-2-A-G"]["inhouse_common"]["explained"] is False      # 0.06 ≥ 3 × 0.01
+
+
+@pytest.fixture
+def lists(tmp_path, monkeypatch):
+    from app.services import inhouse_common_lists
+    monkeypatch.setenv("NGS_UI_INHOUSE_COMMON_LISTS", str(tmp_path / "lists.json"))
+    return inhouse_common_lists
+
+
+def test_normalize_key_shortest_form(lists):
+    assert lists.normalize_key("1-100-A-G") == "chr1-100-A-G"
+    assert lists.normalize_key("chr2-100-CAAT-CAT") == "chr2-100-CA-C"        # common suffix
+    assert lists.normalize_key("chr2-100-GCA-GC") == "chr2-101-CA-C"          # suffix, then prefix
+    assert lists.normalize_key("chrMT-3-a-t") == "chrM-3-A-T"
+    with pytest.raises(ValueError):
+        lists.normalize_key("chr1-1-A-A")
+    with pytest.raises(ValueError):
+        lists.normalize_key("GBA1-abc")
+
+
+def test_lists_add_move_remove(lists):
+    out = lists.add("common", "chr2-100-CAAT-CAT", user="boss", note="BAM 多數有", gene="G", hgvs="c.1del")
+    assert out["key"] == "chr2-100-CA-C"
+    assert lists.membership("chr2-100-CA-C")[0] == "common"
+    lists.add("keep", "chr2-100-CA-C", user="boss")                          # moves between lists
+    view = lists.view()
+    assert not view["lists"]["common"] and view["lists"]["keep"][0]["key"] == "chr2-100-CA-C"
+    assert view["history"][0]["moved_from"] == "common"
+    lists.remove("keep", "chr2-100-CA-C", user="boss")
+    assert lists.membership("chr2-100-CA-C") is None
+    with pytest.raises(KeyError):
+        lists.remove("keep", "chr2-100-CA-C", user="boss")
+    with pytest.raises(ValueError):
+        lists.add("other", "chr1-1-A-G", user="boss")
+
+
+def test_manual_lists_in_annotate_and_penalty(lists):
+    lists.add("common", "chr3-50-GAT-GT", user="boss", note="indel")
+    lists.add("keep", "chr3-60-A-G", user="boss")
+    variants = {"chr3-50-GAT-GT": {"CLNSIG": "Pathogenic", "clinvar_stars": 3, "AF_eas": 0.2},
+                "chr3-60-A-G": {"inhouse_af": 0.06, "inhouse_an": 2800}, "chr3-70-A-G": {}}
+    inhouse_common.annotate(variants, sample_id="25G00001", test_type="WGS")
+    listed = variants["chr3-50-GAT-GT"]
+    assert listed["inhouse_common_list"] == "common"
+    info = listed["inhouse_common"]
+    assert info["level"] == 2 and info["manual"] and info["basis"].startswith("手動院內常見清單（indel）")
+    assert inhouse_common.apply_penalty(listed, scope="in_house", score=10, criteria_text="") == 2
+    keep = variants["chr3-60-A-G"]
+    assert keep["inhouse_common_list"] == "keep" and keep["inhouse_common"]["keep"]
+    assert inhouse_common.apply_penalty(keep, scope="in_house", score=10, criteria_text="") == 10
+    assert "inhouse_common" not in variants["chr3-70-A-G"]
+
+
+def test_lists_api_admin_only(lists, tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.services import admin_audit, users
+    monkeypatch.setattr(users, "_DB_PATH", tmp_path / "users.db")
+    monkeypatch.setattr(users, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(admin_audit, "AUDIT_PATH", tmp_path / "audit.jsonl")
+    users.create_user("boss", "pw")
+    users.update_user(users.get_by_username("boss")["id"], role="admin")
+    users.create_user("alice", "pw")
+    client = TestClient(app)
+    assert client.post("/api/auth/login", json={"username": "alice", "password": "pw"}).status_code == 200
+    assert client.get("/api/inhouse-common-lists").status_code == 200
+    assert client.post("/api/inhouse-common-lists/common", json={"variant_id": "chr1-1-A-G"}).status_code == 403
+    client.post("/api/auth/logout")
+    assert client.post("/api/auth/login", json={"username": "boss", "password": "pw"}).status_code == 200
+    r = client.post("/api/inhouse-common-lists/common", json={"variant_id": "chr1-1-A-G", "note": "n"})
+    assert r.status_code == 200 and r.json()["lists"]["common"][0]["key"] == "chr1-1-A-G"
+    assert client.post("/api/inhouse-common-lists/common", json={"variant_id": "x"}).status_code == 400
+    assert client.delete("/api/inhouse-common-lists/keep/chr1-1-A-G").status_code == 404
+    r = client.delete("/api/inhouse-common-lists/common/chr1-1-A-G")
+    assert r.status_code == 200 and not r.json()["lists"]["common"]
+    assert "inhouse_common_list_remove" in (tmp_path / "audit.jsonl").read_text()
 
 
 def test_effective_acmg_ranks_with_penalty_but_keeps_class_and_tier(store, monkeypatch):
