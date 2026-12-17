@@ -123,7 +123,9 @@ function listSection(name) {
     }
     tbody.append(el("tr", {},
       el("td", { "data-label": "變異" }, el("code", { text: row.key })),
-      el("td", { "data-label": "基因／HGVS", text: [row.gene, String(row.hgvs || "").replace(/^[^:]+:/, "")].filter(Boolean).join(" ") }),
+      el("td", { "data-label": "基因／HGVS", class: "ihc-admin-gene" },
+        row.gene ? el("div", { text: row.gene }) : null,
+        row.hgvs ? el("div", { class: "ihc-admin-hgvs", text: String(row.hgvs).replace(/^[^:]+:/, "") }) : null),
       scope,
       el("td", { "data-label": "備註", text: noteText(row) }),
       el("td", { "data-label": "加入", class: "host-settings-path ihc-admin-added", text: addedText(row) })));

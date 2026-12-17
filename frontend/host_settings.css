@@ -100,6 +100,8 @@
 .ihc-admin-table th:nth-child(3) { width: 130px; }
 .ihc-admin-table th:nth-child(5) { width: 20%; }
 .ihc-admin-table code { word-break: break-all; }
+.ihc-admin-table td { overflow-wrap: anywhere; }
+.ihc-admin-hgvs { font-size: 12px; color: #57606a; word-break: break-all; }
 .ihc-admin-add { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 4px 0 8px; }
 .modal-card .ihc-admin-add input[type="text"] { width: auto; flex: 1 1 180px; padding: 5px 6px; font-size: 13px; }
 .ihc-admin-seqs { white-space: nowrap; }
