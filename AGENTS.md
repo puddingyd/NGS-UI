@@ -12,6 +12,8 @@
 
 ## 0. 一句話總覽
 
+**Documents 清理 EMR 文字（v10.149，2026-12-17）**。上傳 TXT、貼上新增及修改共用 `patient_documents._TxtCleaner`。先嚴格解碼 UTF-8，再移除 DEL（U+007F），將垂直定位與換頁（U+000B、U+000C）轉為換行。保留 BOM、Tab、CR/LF，拒絕其餘 C0 控制字元及清理後的空白內容。上傳逐塊處理，大小、SHA-256、重複檢查與稽核都以實際儲存內容為準。PDF 和圖片走 `_detect_pdf_or_image`。測試 `tests/test_patient_documents.py`。
+
 **Secondary findings 套用院內常見規則（v10.148，2026-12-17）**：前端 `idsForCandidateSection` 的 panel 區（ACMG SF／遺傳癌症／中風／Carrier）多 `_passesSecondaryCommonFilter(id)`：判讀者已勾 ✓（`_secondaryExplicitlySelected`）照常顯示，否則沿用主畫面 `_passesNckuhCommonFilter`（同一個「院內常見」勾選、同一套救回：本個案 1/2/C、其他個案標 1、ClinVar／有效 ACMG P/LP；院內常見清單只由 1/2/C 救回），Total 數也只算顯示者。預設勾選：`isSecondarySelected` 的 ClinVar P/LP 預設改為 `_isClinvarPlp(v) && !_isManualCommonHidden(v, id)`（在院內常見清單且本個案未標 1/2/C 者不預設勾）；健檢 DOCX `_health_default_selected()` 同一規則（`_health_combined_selected_ids`、`_health_selected_ids`），明確 selected 照舊列入。設定頁院內常見清單的基因／HGVS 分兩行、長 HGVS 欄內換行。不需重算。測試 `tests/frontend_secondary_findings.test.cjs`、`tests/test_health_report.py`。
 
 **SNV 院內常見：其他個案標 1 照常顯示且不扣分（v10.147，2026-12-17）**：依使用者決定比照 CNV 院內頻率（v10.143 `marked`）。`manual_acmg.bulk_marked_samples(build, ids, status="1", exclude_sample_id=)` 讀 observations 表（報告儲存時同步、只有 SNV 的 1／2），`inhouse_common.annotate(..., genome_build=)` 對院內常見變異查其他檢體標為 1 者，`inhouse_common.marked_count`／`marked`（最多 10 個檢體編號，不含本個案）；`exemption()` 順序：真實致病變異清單 → 院內常見清單（一律扣）→ 其他個案標 Causative →東亞可解釋 → BA1 例外。標 2 或 C 不算；同一變異以 `normalize_variant_id` 比對（同一位置、同一 allele）。前端 `_isNckuhCommonRescued` 在本個案 1/2/C 之後、院內常見清單之後加入 `marked_count > 0`，`_inhouseCommonMarkedText()` 在院內常見提示與 Score ⓘ 列出其他個案。粒線體不適用。不需重算，更新服務後重新載入即生效。測試 `tests/test_inhouse_common.py`、`tests/browser_inhouse_common_lists.cjs`。

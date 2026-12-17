@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import io
 import json
 import sqlite3
@@ -268,7 +269,11 @@ def test_utf8_text_round_trip_rename_archive_and_delete(document_store, monkeypa
     assert (documents / "trash" / path.name).read_bytes() == content
 
 
-@pytest.mark.parametrize("content", [b"", b" \r\n\t", b"\xef\xbb\xbf", b"\xff", b"abc\xe4", b"hello\x00world", b"\x89PNG\r\n\x1a\n"])
+@pytest.mark.parametrize("content", [
+    b"", b" \r\n\t", b"\xef\xbb\xbf", b"\xff", b"abc\xe4", b"hello\x00world",
+    b"\x89PNG\r\n\x1a\n", b"\x7f\x7f \v\f", b"\xef\xbb\xbf\x7f", b"abc\x1b",
+    b"\xe4\x7f\xb8\xad",  # Removing DEL before validation would hide broken UTF-8.
+])
 def test_invalid_text_is_rejected_without_leaving_files(document_store, content):
     documents, _ = document_store
     with pytest.raises(store.InvalidDocument):
@@ -326,6 +331,36 @@ def _edit(saved, content="更新後的內容\n第二行 🧬\n", display_name="�
         expected_sha256=saved["sha256"], expected_display_name=saved["display_name"],
         user={"id": 8, "username": "editor"}, **kwargs,
     )
+
+
+def test_emr_text_cleaned_before_hashing_upload_and_edit(document_store, monkeypatch):
+    monkeypatch.setattr(store, "_CHUNK_SIZE", 1)
+    raw = "\ufeff摘要 \x7f\x7f中文\tA±B\r\n🧬\v第二行\f新頁\n"
+    clean = "\ufeff摘要 中文\tA±B\r\n🧬\n第二行\n新頁\n"
+    saved = _upload("EMR.TXT", raw.encode())
+    path, _ = store.document_file(saved["id"])
+    assert path.read_bytes() == clean.encode()
+    assert saved["size_bytes"] == len(clean.encode())
+    assert saved["sha256"] == hashlib.sha256(clean.encode()).hexdigest()
+    with pytest.raises(store.DocumentConflict, match="相同檔案"):
+        _upload("paste.txt", clean.encode())
+
+    updated = _edit(saved, content=raw + "補充\x7f")
+    expected = (clean + "補充").encode()
+    path, _ = store.document_file(updated["id"])
+    assert path.read_bytes() == expected
+    assert updated["size_bytes"] == len(expected)
+    assert updated["sha256"] == hashlib.sha256(expected).hexdigest()
+    with pytest.raises(store.InvalidDocument, match="空白"):
+        _edit(updated, content="\x7f\t\v\f")
+    assert path.read_bytes() == expected
+
+
+def test_pdf_bytes_not_subject_to_txt_cleanup(document_store):
+    content = b"%PDF-1.4\n\x7f\x0b\x0c\x00\xff\n%%EOF"
+    saved = _upload("scan.pdf", content)
+    path, _ = store.document_file(saved["id"])
+    assert path.read_bytes() == content
 
 
 def test_edit_text_keeps_identity_and_archives_previous_content(document_store):
