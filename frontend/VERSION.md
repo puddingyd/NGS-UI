@@ -6,11 +6,19 @@
 
 ## 版本紀錄
 
-### v10.149 — 2026-12-19
+### v10.151 — 2026-12-19
 
 - 三級 Research-only 的 flank rescue 加快：每例先以 samtools 讀二級 BAM 在 ClinVar P/LP 位點的 reads，數帶 ClinVar ALT 的 read；有 ≥4 條的位點才跑 HaplotypeCaller 與 DeepVariant（只跑這些位點的視窗，兩者同時跑），沒有的個案不跑。36 例 WES 原本約 40 分鐘，其中 34 例沒有呼叫到任何位點。
 - 門檻 4 條：ALT read ≤3 條的呼叫，不是深度 <20（WES 不列入 review），就是 VAF <0.2（主畫面與候選清單預設隱藏），所以預設看得到的結果不變。
 - 三級 Log 的 flank rescue 行改為「screen n/3151 sites with ≥4 ALT reads」與呼叫結果。
+
+### v10.150 — 2026-12-17
+
+- Somatic 候選視窗將「🟠 建議 IGV 確認」的卡片排在前面，滑鼠移到標示可查看原因。條件為唯一 FILTER 是 orientation、ALT ≥ 5、TLOD ≥ 10、兩個方向都有 ALT 支持，且 ClinVar 為 P／LP 或符合內建的 GNAS、PIK3CA、AKT1 熱點。原始 FILTER 保留，仍需手動加入判讀。舊結果不必重跑。
+
+### v10.149 — 2026-12-17
+
+- 修正 Documents 上傳或貼上 EMR 文字時，因隱藏的 DEL 字元而誤報 UTF-8 編碼錯誤的問題。新增和修改 TXT 都會自動移除 DEL，並將垂直定位與換頁轉為換行。原有換行和 Tab 會保留。
 
 ### v10.148 — 2026-12-17
 

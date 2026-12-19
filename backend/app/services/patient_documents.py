@@ -300,32 +300,29 @@ def _stored_path(row: sqlite3.Row | dict) -> Path:
     return path
 
 
-def _detect(path: Path, *, filename: str = "") -> dict:
-    if Path(_clean_leaf_name(filename)).suffix.lower() == ".txt":
-        # Validate incrementally so uploaded text keeps the same streaming
-        # memory use as other documents, including split UTF-8 characters.
-        decoder = codecs.getincrementaldecoder("utf-8-sig")()
-        has_text = False
+class _TxtCleaner:
+    """Validate the original UTF-8 stream before cleaning EMR formatting."""
+
+    def __init__(self):
+        self.decoder = codecs.getincrementaldecoder("utf-8")()
+        self.has_text = False
+
+    def clean(self, chunk: bytes, *, final: bool = False) -> bytes:
         try:
-            with path.open("rb") as fh:
-                for chunk in iter(lambda: fh.read(_CHUNK_SIZE), b""):
-                    text = decoder.decode(chunk)
-                    if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", text):
-                        raise InvalidDocument("TXT 檔案須為 UTF-8 純文字")
-                    has_text = has_text or bool(text.strip())
-                decoder.decode(b"", final=True)
+            text = self.decoder.decode(chunk, final=final)
         except UnicodeDecodeError as exc:
             raise InvalidDocument("TXT 檔案須為 UTF-8 純文字") from exc
-        if not has_text:
+        if re.search(r"[\x00-\x08\x0e-\x1f]", text):
+            raise InvalidDocument("TXT 含不支援的控制字元，請確認檔案為純文字")
+        # Drop DEL, but keep lines separated at vertical tabs and page breaks.
+        text = text.replace("\x7f", "").replace("\v", "\n").replace("\f", "\n")
+        self.has_text = self.has_text or bool(text.replace("\ufeff", "").strip())
+        if final and not self.has_text:
             raise InvalidDocument("文字內容不可為空白")
-        return {
-            "file_format": "TXT",
-            "content_type": _FORMATS["TXT"]["content_type"],
-            "extension": ".txt",
-            "image_width": None,
-            "image_height": None,
-            "image_pages": None,
-        }
+        return text.encode("utf-8")
+
+
+def _detect_pdf_or_image(path: Path) -> dict:
     with path.open("rb") as fh:
         prefix = fh.read(8)
     if prefix.startswith(b"%PDF-"):
@@ -445,6 +442,8 @@ async def save_upload(
     incoming = _incoming_root() / f"{uuid.uuid4().hex}.upload"
     size = 0
     try:
+        original_name = _clean_leaf_name(upload.filename or "")
+        cleaner = _TxtCleaner() if Path(original_name).suffix.lower() == ".txt" else None
         with incoming.open("xb") as out:
             try:
                 incoming.chmod(0o600)
@@ -453,16 +452,28 @@ async def save_upload(
             while True:
                 chunk = await upload.read(_CHUNK_SIZE)
                 if not chunk:
+                    if cleaner:
+                        cleaner.clean(b"", final=True)
                     break
+                if cleaner:
+                    chunk = cleaner.clean(chunk)
                 _check_disk_reserve(len(chunk))
                 out.write(chunk)
                 size += len(chunk)
         if size <= 0:
             raise InvalidDocument("空白檔案")
-        detected = _detect(incoming, filename=upload.filename or "")
-        original_name = _clean_leaf_name(upload.filename or "") or (
-            "Document" + detected["extension"]
-        )
+        if cleaner:
+            detected = {
+                "file_format": "TXT",
+                "content_type": _FORMATS["TXT"]["content_type"],
+                "extension": ".txt",
+                "image_width": None,
+                "image_height": None,
+                "image_pages": None,
+            }
+        else:
+            detected = _detect_pdf_or_image(incoming)
+        original_name = original_name or ("Document" + detected["extension"])
         final_display_name = normalize_display_name(
             display_name,
             original_name=original_name,
@@ -660,7 +671,7 @@ def update_text_document(
     if not content.strip():
         raise InvalidDocument("文字內容不可為空白")
     try:
-        body = content.encode("utf-8")
+        body = _TxtCleaner().clean(content.encode("utf-8"), final=True)
     except UnicodeEncodeError as exc:
         raise InvalidDocument("TXT 檔案須為 UTF-8 純文字") from exc
     _check_disk_reserve(len(body))
@@ -672,7 +683,6 @@ def update_text_document(
         with incoming.open("xb") as out:
             incoming.chmod(0o600)
             out.write(body)
-        _detect(incoming, filename="edit.txt")
         digest = hashlib.sha256(body).hexdigest()
         with _WRITE_LOCK, _conn() as conn:
             conn.execute("BEGIN IMMEDIATE")

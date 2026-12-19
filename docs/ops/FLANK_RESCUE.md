@@ -16,7 +16,7 @@ in-house 二級（DGX，pipeline_code）的 DeepVariant 與 HaplotypeCaller 在 
 1. 位點清單：ClinVar latest 的 P/LP（不含 conflicting、不分星等、去掉 MT 與非 ACGT）在 BED 外
    100 bp 內者，存 `<ref>/ngs_ui/flank_rescue/`；每週 ClinVar 更新後重建，三級執行時若過期也會重建。
    三級 Log 的「N ClinVar P/LP sites ≤100 bp outside the target」就是這份清單的位點數。
-2. 主三級 Nextflow 完成後先篩檢（v10.149，見下一節）：只有帶 ClinVar ALT 的 read ≥4 條的位點才呼叫。
+2. 主三級 Nextflow 完成後先篩檢（v10.151，見下一節）：只有帶 ClinVar ALT 的 read ≥4 條的位點才呼叫。
    讀二級 BAM 與 `recal.txt`（只讀），在這些位點前後 100 bp（合併成區段）同時跑：
    GATK `ApplyBQSR` → `HaplotypeCaller`；DeepVariant 1.6.1 CPU 版（WES 模型）。
    照二級 `BCFTOOLS_ENSEMBLE` 合併（性別取二級 samplesheet，unknown 當女性，同二級），
@@ -27,7 +27,7 @@ in-house 二級（DGX，pipeline_code）的 DeepVariant 與 HaplotypeCaller 在 
 4. 二級輸出與個案的 00–07 都不寫入。任何失敗只在三級視窗顯示提醒，不影響發布。
 5. 卡片標示「flank rescue」。WES 的 DP ≥ 20 門檻照舊，所以深度太低的點仍不顯示。
 
-## 呼叫前篩檢（v10.149）
+## 呼叫前篩檢（v10.151）
 2026-12-19 的 36 例 WES：呼叫共約 40 分鐘（每例 HC 54–122 秒、DV 116–232 秒，一次 4 例），第二次三級註解只 21 秒；
 34 例沒有呼叫到任何位點。所以先篩檢，沒有證據的個案不跑 caller。
 

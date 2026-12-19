@@ -20,7 +20,7 @@ For an in-house WES case started with Research-only, the tertiary worker:
 3. keeps only records whose allele equals a ClinVar P/LP allele and that one
    caller genotyped as carrying it.
 
-Before step 2 each case is screened (v10.149): ``samtools view`` reads only
+Before step 2 each case is screened (v10.151): ``samtools view`` reads only
 the reads at the sites (through the BAM index) and counts the reads carrying
 each ClinVar allele.  Only sites with at least ``min_alt_reads()`` (4) such
 reads -- and only their calling windows -- go to the two callers; a case with

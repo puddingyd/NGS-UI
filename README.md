@@ -1,6 +1,12 @@
 # NGS 分析平台 (NGS-UI)
 
-**v10.149** flank rescue 先篩檢：每例先用 samtools 數 3,151 個位點上帶 ClinVar ALT 的 read，≥4 條的位點才跑 HaplotypeCaller／DeepVariant（只跑那幾個位點的視窗，兩者同時跑），沒有的個案不跑。
+**v10.151** flank rescue 先篩檢：每例先用 samtools 數 3,151 個位點上帶 ClinVar ALT 的 read，≥4 條的位點才跑 HaplotypeCaller／DeepVariant（只跑那幾個位點的視窗，兩者同時跑），沒有的個案不跑。
+
+**v10.150** Somatic 候選視窗將「🟠 建議 IGV 確認」排在前面。僅當 FILTER 只有 `orientation`、AD 的 ALT ≥ 5、TLOD ≥ 10、F1R2 和 F2R1 各有至少 1 個 ALT，且 ClinVar 為 P／LP 或符合下列熱點才提醒。這些是人工複核的提示門檻，不改變 PASS、FILTER、人工納入或 IGV 驗證結果。將滑鼠移到提示可查看原因。更新前端後重新整理即可套用舊資料。
+
+熱點以 GRCh38 精確等位變異比對，清單在 `frontend/app.js` 的 `SOMATIC_IGV_HOTSPOTS`。首版參照 GeneReviews，涵蓋 [GNAS](https://www.ncbi.nlm.nih.gov/books/NBK274564/) Arg201、Gln227 的 9 個替換，[PIK3CA](https://www.ncbi.nlm.nih.gov/books/NBK153722/) Glu542Lys、Glu545Lys、His1047Arg、His1047Leu 與 [AKT1](https://www.ncbi.nlm.nih.gov/books/NBK99495/) Glu17Lys。其他基因仍可透過 ClinVar P／LP 觸發提醒。清單未涵蓋所有致病熱點。
+
+**v10.149** Documents 上傳、貼上或修改 TXT 時會自動移除 EMR 文字中的隱藏 DEL 字元，將垂直定位與換頁轉為換行。保留原有換行和 Tab。仍會拒絕無效的 UTF-8、其他不支援的控制字元及清理後的空白內容。更新後端服務即可生效，已存文件不變。
 
 **v10.148** Secondary findings 套用主畫面的院內常見隱藏規則；院內常見清單上的變異即使 ClinVar P/LP 也不預設勾選、健檢報告不自動帶入。
 
