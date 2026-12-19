@@ -1,5 +1,7 @@
 # NGS 分析平台 (NGS-UI)
 
+**v10.149** flank rescue 先篩檢：每例先用 samtools 數 3,151 個位點上帶 ClinVar ALT 的 read，≥4 條的位點才跑 HaplotypeCaller／DeepVariant（只跑那幾個位點的視窗，兩者同時跑），沒有的個案不跑。
+
 **v10.148** Secondary findings 套用主畫面的院內常見隱藏規則；院內常見清單上的變異即使 ClinVar P/LP 也不預設勾選、健檢報告不自動帶入。
 
 **v10.147** SNV 院內常見：其他個案標為 1（Causative）的同一變異，在新個案照常顯示、排序也不扣分（比照 CNV；標 2 或 C 不算；在院內常見清單者仍隱藏與扣分）。

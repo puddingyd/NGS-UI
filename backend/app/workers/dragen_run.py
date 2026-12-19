@@ -1816,9 +1816,7 @@ def _run_flank_rescue(
             try:
                 sid, summary = future.result()
                 summaries[sid] = summary
-                seconds = summary.get("seconds") or {}
-                event(sid, "info", f"called {summary.get('called')}/{summary.get('sites_tested')} sites "
-                                   f"(HC {seconds.get('haplotypecaller')}s, DV {seconds.get('deepvariant')}s)")
+                event(sid, "info", flank_rescue.describe(summary))
             except Exception as exc:  # noqa: BLE001
                 event(sample["sample_id"], "failed", f"calling: {str(exc).splitlines()[0][:500]}")
                 warnings.append(f"flank rescue {sample['sample_id']} 失敗：{str(exc).splitlines()[0]}")

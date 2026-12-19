@@ -6,6 +6,12 @@
 
 ## 版本紀錄
 
+### v10.149 — 2026-12-19
+
+- 三級 Research-only 的 flank rescue 加快：每例先以 samtools 讀二級 BAM 在 ClinVar P/LP 位點的 reads，數帶 ClinVar ALT 的 read；有 ≥4 條的位點才跑 HaplotypeCaller 與 DeepVariant（只跑這些位點的視窗，兩者同時跑），沒有的個案不跑。36 例 WES 原本約 40 分鐘，其中 34 例沒有呼叫到任何位點。
+- 門檻 4 條：ALT read ≤3 條的呼叫，不是深度 <20（WES 不列入 review），就是 VAF <0.2（主畫面與候選清單預設隱藏），所以預設看得到的結果不變。
+- 三級 Log 的 flank rescue 行改為「screen n/3151 sites with ≥4 ALT reads」與呼叫結果。
+
 ### v10.148 — 2026-12-17
 
 - Secondary findings 套用主畫面的院內常見規則：主畫面會隱藏的院內常見點位，在 ACMG SF／遺傳癌症／中風／Carrier 分析區也隱藏（「院內常見」勾選後一起顯示）；本個案標 1/2/C、ClinVar P/LP、有效 ACMG P/LP、其他個案標 1 照常顯示，判讀者已勾 ✓ 者也照常顯示。院內常見清單（管理者加入的假訊號）上的變異即使 ClinVar P/LP 也不再預設勾 ✓，健檢報告同樣不自動帶入；本個案標 1/2/C 或手動勾 ✓ 才列入。
