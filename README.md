@@ -1,5 +1,7 @@
 # NGS 分析平台 (NGS-UI)
 
+**v10.152** 三級進度條加入 flank rescue 階段（Nextflow 與後處理之間，依完成例數與預估時間前進，時間從每次執行學習）；原本整段停在同一個百分比。
+
 **v10.151** flank rescue 先篩檢：每例先用 samtools 數 3,151 個位點上帶 ClinVar ALT 的 read，≥4 條的位點才跑 HaplotypeCaller／DeepVariant（只跑那幾個位點的視窗，兩者同時跑），沒有的個案不跑。
 
 **v10.150** Somatic 候選視窗將「🟠 建議 IGV 確認」排在前面。僅當 FILTER 只有 `orientation`、AD 的 ALT ≥ 5、TLOD ≥ 10、F1R2 和 F2R1 各有至少 1 個 ALT，且 ClinVar 為 P／LP 或符合下列熱點才提醒。這些是人工複核的提示門檻，不改變 PASS、FILTER、人工納入或 IGV 驗證結果。將滑鼠移到提示可查看原因。更新前端後重新整理即可套用舊資料。

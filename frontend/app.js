@@ -16055,6 +16055,12 @@ function _dragenJobStepLabel(state) {
   const step = String(state?.step || "");
   if (step === "post-processing:prs") return `PRS 後處理 · ${state.prs_sample || ''} · ${state.prs_phase || '準備中'}`;
   if (step === "post-processing:cnv-rescue") return "DRAGEN CNV 整合註解";
+  if (step === "flank-rescue") {
+    const fr = state?.flank_rescue_progress || {};
+    if (fr.annotating) return "flank rescue · 三級註解";
+    const total = Number(fr.total);
+    return Number.isFinite(total) && total > 0 ? `flank rescue · ${Number(fr.done) || 0}/${total}` : "flank rescue";
+  }
   if (step !== "nextflow" && !step.startsWith("nextflow:")) return step;
   const current = state?.nextflow_current;
   if (!current?.step) return step;
@@ -16106,6 +16112,7 @@ function _dragenProgressPercent(state) {
     "nextflow:acmg-classify": 76,
     "nextflow:vep-annotate-done": 52,
     "copy-pipeline-tsv": 82,
+    "flank-rescue": 82,
     "prepare-postprocessing": 82,
     "post-processing": 82,
     "promote-output": state.with_prs ? 95 : 99,

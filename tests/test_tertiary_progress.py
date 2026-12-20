@@ -160,6 +160,49 @@ def test_phase_bands_depend_on_batch_size():
         round((bands["postprocessing"][0] + bands["postprocessing"][1]) / 2, 1))
 
 
+def test_phase_bands_include_flank_rescue_between_nextflow_and_postprocessing():
+    empty = {"version": 1, "kinds": {}}
+    plain = tp.phase_bands(empty, ["nckuh:WES"] * 36, with_prs=False)
+    assert "flank_rescue" not in plain
+    bands = tp.phase_bands(empty, ["nckuh:WES"] * 36, with_prs=False,
+                           flank_rescue_kinds=["nckuh:WES"] * 36)
+    assert bands["nextflow"][1] == bands["flank_rescue"][0]
+    assert bands["flank_rescue"][1] == bands["postprocessing"][0]
+    assert bands["promote"][1] == 99.0
+    width = bands["flank_rescue"][1] - bands["flank_rescue"][0]
+    assert 1.0 < width < 10.0  # ~12 min of a ~6 h batch
+    learned = {"version": 1, "kinds": {"nckuh:WES": {"observations": {
+        "phase:flank_rescue": [[36, 2386.0]]}}}}
+    wider = tp.phase_bands(learned, ["nckuh:WES"] * 36, with_prs=False,
+                           flank_rescue_kinds=["nckuh:WES"] * 36)
+    assert wider["flank_rescue"][1] - wider["flank_rescue"][0] > width
+
+
+def test_update_profile_learns_flank_rescue_time():
+    profile = {"version": 1, "kinds": {}}
+    tp.update_profile(profile, "nckuh:WES", sample_count=36, flank_rescue_count=36, flank_rescue_seconds=716.0)
+    assert profile["kinds"]["nckuh:WES"]["observations"]["phase:flank_rescue"] == [[36.0, 716.0]]
+    other = {"version": 1, "kinds": {}}
+    tp.update_profile(other, "nckuh:WES", sample_count=36)
+    assert "phase:flank_rescue" not in other["kinds"]["nckuh:WES"].get("observations", {})
+
+
+def test_flank_rescue_progress_moves_with_cases_and_time():
+    tracker = tp.FlankRescueProgress(total=8, expected_seconds=200.0, workers=4)
+    start = tracker._started
+    assert tracker.fraction(now=start) == 0.0
+    # time credit, capped at the 4 cases running
+    assert tracker.fraction(now=start + 40) == pytest.approx(tp.FLANK_CALL_SHARE * 40 / 170)
+    assert tracker.fraction(now=start + 10_000) == pytest.approx(tp.FLANK_CALL_SHARE * (4 * 0.9) / 8)
+    for _ in range(8):
+        tracker.case_done()
+    assert tracker.fraction(now=start + 10_000) == pytest.approx(tp.FLANK_CALL_SHARE)
+    tracker.start_annotation()
+    assert tp.FLANK_CALL_SHARE < tracker.fraction() < 1.0
+    tracker.finish()
+    assert tracker.fraction() == 1.0
+
+
 def test_postprocessing_progress_uses_chunk_cost_and_parallel_sample_steps():
     pp = tp.PostprocessingProgress(chunks=[["nckuh:WES"] * 4], profile={"version": 1, "kinds": {}}, workers=2)
     plan = pp._chunk_plan(0)

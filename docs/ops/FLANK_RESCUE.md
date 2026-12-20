@@ -27,6 +27,12 @@ in-house 二級（DGX，pipeline_code）的 DeepVariant 與 HaplotypeCaller 在 
 4. 二級輸出與個案的 00–07 都不寫入。任何失敗只在三級視窗顯示提醒，不影響發布。
 5. 卡片標示「flank rescue」。WES 的 DP ≥ 20 門檻照舊，所以深度太低的點仍不顯示。
 
+## 進度條（v10.152）
+三級進度條在 Nextflow 與後處理之間有一段 `flank_rescue`（`tertiary_progress.phase_bands(flank_rescue_kinds=)`，
+只在勾 Research-only 且有院內 WES 時出現），寬度依預估時間 `phase:flank_rescue`（預設 40 秒＋每例 18 秒，
+2026-12-20 36 例 716 秒）。`FlankRescueProgress`：前 85% 依完成例數，執行中依經過時間給部分進度
+（上限為正在跑的例數），三級註解佔最後 15%。每次成功的工作記錄（例數, 秒數）學習時間，同其他階段。
+
 ## 呼叫前篩檢（v10.151）
 2026-12-19 的 36 例 WES：呼叫共約 40 分鐘（每例 HC 54–122 秒、DV 116–232 秒，一次 4 例），第二次三級註解只 21 秒；
 34 例沒有呼叫到任何位點。所以先篩檢，沒有證據的個案不跑 caller。

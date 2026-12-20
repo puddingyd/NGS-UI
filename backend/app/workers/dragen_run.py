@@ -1632,6 +1632,8 @@ def _record_timing_profile(
     postprocessing_elapsed: float | None,
     promote_elapsed: float | None,
     pp_progress: "tertiary_progress.PostprocessingProgress | None",
+    flank_rescue_count: int = 0,
+    flank_rescue_elapsed: float | None = None,
 ) -> None:
     """Learn per-process / per-step / per-phase durations for the progress bar.
 
@@ -1660,6 +1662,8 @@ def _record_timing_profile(
                 nextflow_seconds=nextflow_elapsed,
                 postprocessing_seconds=postprocessing_elapsed,
                 promote_seconds=promote_elapsed,
+                flank_rescue_count=flank_rescue_count,
+                flank_rescue_seconds=flank_rescue_elapsed,
                 step_observations=pp_progress.step_observations if pp_progress else None,
                 sample_step_seconds_seen=pp_progress.sample_seconds if pp_progress else None,
             )
@@ -1748,6 +1752,10 @@ def _add_annotation_warnings(job_id: str, warnings: list[str]) -> None:
     _update(job_id, annotation_warnings=list(dict.fromkeys(existing + warnings)))
 
 
+def _flank_rescue_eligible(samples: list[dict], mode: str) -> list[dict]:
+    return [s for s in samples if mode == "inhouse" and str(s.get("seq_type")).upper() == "WES"]
+
+
 def _run_flank_rescue(
     job_id: str,
     *,
@@ -1757,6 +1765,8 @@ def _run_flank_rescue(
     nf_config: Path,
     nf_work: Path,
     nf_launch: Path,
+    progress=None,
+    expected_seconds: float = 0.0,
 ) -> dict[str, Path]:
     """Research-only rescue of ClinVar P/LP sites just outside the capture
     target (in-house WES only; see services/flank_rescue.py).
@@ -1766,10 +1776,10 @@ def _run_flank_rescue(
     staged sample directory and returns ``{SID: rescue raw TSV}``.  Secondary
     output and the case's 00-07 are only read.
     """
-    eligible = [s for s in samples if mode == "inhouse" and str(s.get("seq_type")).upper() == "WES"]
+    eligible = _flank_rescue_eligible(samples, mode)
     if not eligible:
         return {}
-    _set_step(job_id, "flank-rescue")
+    _set_step(job_id, "flank-rescue", flank_rescue_progress={"done": 0, "total": len(eligible)})
     started = time.monotonic()
     warnings: list[str] = []
     # Job log: three lines per case (start / called / result).  Tool and
@@ -1809,10 +1819,23 @@ def _run_flank_rescue(
         )
 
     workers = max(1, min(len(eligible), (os.cpu_count() or 2) // max(1, flank_rescue.threads()), 4))
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    tracker = tertiary_progress.FlankRescueProgress(
+        total=len(eligible), expected_seconds=expected_seconds or 60.0 * len(eligible), workers=workers,
+    )
+
+    def publish(**extra) -> None:
+        if progress is None:
+            return
+        try:
+            progress(tracker.fraction(), **extra)
+        except Exception:  # noqa: BLE001 — progress must never break the job
+            pass
+
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    with tertiary_progress.Ticker(publish), ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {pool.submit(call, sample): sample for sample in eligible}
-        for future, sample in futures.items():
+        for future in as_completed(futures):
+            sample = futures[future]
             try:
                 sid, summary = future.result()
                 summaries[sid] = summary
@@ -1820,10 +1843,14 @@ def _run_flank_rescue(
             except Exception as exc:  # noqa: BLE001
                 event(sample["sample_id"], "failed", f"calling: {str(exc).splitlines()[0][:500]}")
                 warnings.append(f"flank rescue {sample['sample_id']} 失敗：{str(exc).splitlines()[0]}")
+            tracker.case_done()
+            publish(flank_rescue_progress={"done": tracker.done, "total": tracker.total})
     called = [sample for sample in eligible if (summaries.get(sample["sample_id"]) or {}).get("called")]
     nextflow_status = "not_needed"
     annotation_seconds = 0.0
     if called:
+        tracker.start_annotation()
+        publish(flank_rescue_progress={"done": tracker.total, "total": tracker.total, "annotating": True})
         sheet = TERTIARY_JOBS_DIR / job_id / "flank_rescue_samplesheet.csv"
         with sheet.open("w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=["sample_id", "pipeline_type", "input_dir", "seq_type", "hpo"])
@@ -1888,6 +1915,8 @@ def _run_flank_rescue(
                   "annotation_failed": "tertiary annotation failed (see tool_log)"}[status]
         event(sid, status, detail, elapsed=time.monotonic() - started)
     shutil.rmtree(rescue_root, ignore_errors=True)
+    tracker.finish()
+    publish(flank_rescue_progress={"done": tracker.total, "total": tracker.total})
     _update(job_id, flank_rescue={sid: {k: summaries[sid].get(k) for k in ("called", "sites_tested", "seconds")}
                                     for sid in summaries})
     _add_annotation_warnings(job_id, warnings)
@@ -1991,10 +2020,17 @@ def main() -> int:
     sample_kinds = [
         tertiary_progress.kind_key(pipeline_type, sample["seq_type"]) for sample in samples
     ]
+    flank_rescue_kinds = [
+        tertiary_progress.kind_key(pipeline_type, sample["seq_type"])
+        for sample in (_flank_rescue_eligible(samples, mode) if args.research_only else [])
+    ]
     progress_bands = tertiary_progress.phase_bands(
         timing_profile, sample_kinds, with_prs=bool(args.with_prs),
+        flank_rescue_kinds=flank_rescue_kinds,
     )
     nextflow_elapsed: float | None = None
+    flank_rescue_count = 0
+    flank_rescue_elapsed: float | None = None
     postprocessing_elapsed: float | None = None
 
     # ETA baseline: (monotonic time, pct) where real work started. Cached
@@ -2258,10 +2294,21 @@ def main() -> int:
                     )
                     existing_by_sid[sid] = outputs
                 if args.research_only:
+                    flank_rescue_count = len(_flank_rescue_eligible(pending_samples, mode))
+                    flank_rescue_started = time.monotonic()
                     rescue_raw_by_sid = _run_flank_rescue(
                         job_id, samples=pending_samples, mode=mode, staging_root=staging_root,
                         nf_config=nf_config, nf_work=nf_work, nf_launch=nf_launch,
+                        progress=(lambda fraction, **extra: set_progress("flank_rescue", fraction, **extra))
+                        if "flank_rescue" in progress_bands else None,
+                        expected_seconds=tertiary_progress.estimate_phase_seconds(
+                            timing_profile, "flank_rescue",
+                            [tertiary_progress.kind_key(pipeline_type, s["seq_type"])
+                             for s in _flank_rescue_eligible(pending_samples, mode)],
+                        ),
                     )
+                    if flank_rescue_count:
+                        flank_rescue_elapsed = time.monotonic() - flank_rescue_started
         # 4. Prepare job-private 08_postprocessing beside staged 00-07.
         _set_step(job_id, "prepare-postprocessing")
         postprocessing_started = time.monotonic()
@@ -2695,6 +2742,8 @@ def main() -> int:
             nextflow_elapsed=nextflow_elapsed,
             postprocessing_elapsed=postprocessing_elapsed,
             promote_elapsed=time.monotonic() - promote_started,
+            flank_rescue_count=flank_rescue_count,
+            flank_rescue_elapsed=flank_rescue_elapsed,
             pp_progress=pp_progress,
         )
 

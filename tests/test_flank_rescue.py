@@ -426,10 +426,17 @@ def test_worker_rescue_runs_annotation_and_stages_08_files(tmp_path, monkeypatch
         {"sample_id": "C-nckuh", "source_sample_id": "C", "seq_type": "WGS",
          "vcf_path": str(tmp_path / "b" / "C" / "04_snv_indel" / "C.ensemble.fixed.vcf.gz")},
     ]
+    progress = []
     result = dragen_run._run_flank_rescue(
         "J", samples=samples, mode="inhouse", staging_root=staging,
-        nf_config=tmp_path / "nf.config", nf_work=tmp_path / "work", nf_launch=tmp_path / "launch")
+        nf_config=tmp_path / "nf.config", nf_work=tmp_path / "work", nf_launch=tmp_path / "launch",
+        progress=lambda fraction, **extra: progress.append((fraction, extra)), expected_seconds=120.0)
     assert list(result) == ["A-nckuh"] and len(runs) == 1
+    # Progress moves as each case finishes, through annotation, to the end.
+    fractions = [f for f, _e in progress]
+    assert fractions == sorted(fractions) and fractions[-1] == 1.0
+    assert [e["flank_rescue_progress"]["done"] for _f, e in progress[:2]] == [1, 2]
+    assert any(e["flank_rescue_progress"].get("annotating") for _f, e in progress)
     assert "--run_pgx false" in " ".join(runs[0]) and "--academic_dbnsfp true" in " ".join(runs[0])
     post_a = staging / "A" / "08_postprocessing"
     assert (post_a / "A-nckuh.flank_rescue.acmg.tsv").read_text() == RESCUE

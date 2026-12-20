@@ -116,6 +116,10 @@ DEFAULT_LINEAR: dict[str, tuple[float, float]] = {
     "phase:nextflow": (114.0, 473.0),
     "phase:postprocessing": (650.0, 60.0),
     "phase:promote": (5.0, 10.0),
+    # Research-only flank rescue (in-house WES only): screen + callers per
+    # case, up to 4 cases at a time, then one short annotation run. Fitted
+    # from the 36-case run of 2026-12-20 (716 s).
+    "phase:flank_rescue": (40.0, 18.0),
     "step:clinvar-latest": (30.0, 0.95),
     "step:genebe": (315.0, 15.0),
     "step:spliceai": (98.0, 10.0),
@@ -386,6 +390,8 @@ def update_profile(
     nextflow_seconds: float | None = None,
     postprocessing_seconds: float | None = None,
     promote_seconds: float | None = None,
+    flank_rescue_count: int = 0,
+    flank_rescue_seconds: float | None = None,
     step_observations: list[tuple[str, float, float]] | None = None,
     sample_step_seconds_seen: dict[str, list[float]] | None = None,
 ) -> dict:
@@ -428,6 +434,8 @@ def update_profile(
             _observe(entry, "phase:postprocessing", sample_count, postprocessing_seconds)
         if promote_seconds is not None:
             _observe(entry, "phase:promote", sample_count, promote_seconds)
+    if flank_rescue_count > 0 and flank_rescue_seconds and flank_rescue_seconds >= 1:
+        _observe(entry, "phase:flank_rescue", flank_rescue_count, flank_rescue_seconds)
     for step, n, seconds in step_observations or []:
         if f"step:{step}" in DEFAULT_LINEAR:
             _observe(entry, f"step:{step}", n, seconds)
@@ -453,30 +461,41 @@ def _kind_counts(kinds: list[str]) -> dict[str, int]:
     return counts
 
 
-def phase_bands(profile: dict, kinds: list[str], *, with_prs: bool) -> dict[str, tuple[float, float]]:
+def estimate_phase_seconds(profile: dict, phase: str, kinds: list[str]) -> float:
+    """Expected wall seconds of ``phase`` for a batch (one kind per sample)."""
+    return sum(estimate_seconds(profile, kind, f"phase:{phase}", n) for kind, n in _kind_counts(kinds).items())
+
+
+def phase_bands(
+    profile: dict,
+    kinds: list[str],
+    *,
+    with_prs: bool,
+    flank_rescue_kinds: list[str] | None = None,
+) -> dict[str, tuple[float, float]]:
     """Split 0-100% into phases by expected wall time for this batch size.
 
     ``kinds`` has one entry per sample. 0-2% covers start-up and the PRS tail
-    keeps 95-99%; Nextflow, post-processing and promotion share the rest in
-    proportion to their ``fixed + per_sample * n`` estimates, so a single
-    sample (fixed costs dominate) and a large batch get different splits.
+    keeps 95-99%; Nextflow, flank rescue (Research-only in-house WES; one
+    entry per eligible sample in ``flank_rescue_kinds``), post-processing and
+    promotion share the rest in proportion to their ``fixed + per_sample * n``
+    estimates, so a single sample (fixed costs dominate) and a large batch
+    get different splits.
     """
-    counts = _kind_counts(kinds)
-    est = {
-        phase: sum(estimate_seconds(profile, kind, f"phase:{phase}", n) for kind, n in counts.items()) or 1.0
-        for phase in ("nextflow", "postprocessing", "promote")
-    }
+    phases = ["nextflow", "postprocessing", "promote"]
+    est = {phase: estimate_phase_seconds(profile, phase, kinds) or 1.0 for phase in phases}
+    if flank_rescue_kinds:
+        est["flank_rescue"] = estimate_phase_seconds(profile, "flank_rescue", flank_rescue_kinds) or 1.0
+        phases.insert(1, "flank_rescue")
     start = 2.0
     end = 95.0 if with_prs else 99.0
     total = sum(est.values())
-    nf_end = start + (end - start) * est["nextflow"] / total
-    pp_end = nf_end + (end - start) * est["postprocessing"] / total
-    bands = {
-        "pre": (0.0, start),
-        "nextflow": (start, nf_end),
-        "postprocessing": (nf_end, pp_end),
-        "promote": (pp_end, end),
-    }
+    bands = {"pre": (0.0, start)}
+    position = start
+    for index, phase in enumerate(phases):
+        upper = end if index == len(phases) - 1 else position + (end - start) * est[phase] / total
+        bands[phase] = (position, upper)
+        position = upper
     if with_prs:
         bands["prs"] = (95.0, 99.0)
     return bands
@@ -839,6 +858,58 @@ class PostprocessingProgress:
                 if expected > 0:
                     done += min(RUNNING_CREDIT_CAP, (now - started) / expected) * credit
             return max(0.0, min(1.0, done / self._total()))
+
+
+# ---- flank rescue tracker ----------------------------------------------
+
+FLANK_CALL_SHARE = 0.85  # the rest is the one annotation run at the end
+
+
+@dataclass
+class FlankRescueProgress:
+    """Progress inside the flank-rescue phase; thread-safe.
+
+    Cases are called in parallel (``workers`` at a time), so between case
+    completions the elapsed time against the expected calling time gives
+    partial credit, capped at the cases currently running.
+    """
+
+    total: int
+    expected_seconds: float
+    workers: int = 1
+    done: int = 0
+    annotating: bool = False
+    finished: bool = False
+    _started: float = field(default_factory=time.monotonic)
+    _lock: threading.RLock = field(default_factory=threading.RLock)
+
+    def case_done(self) -> None:
+        with self._lock:
+            self.done = min(self.total, self.done + 1)
+
+    def start_annotation(self) -> None:
+        with self._lock:
+            self.done = self.total
+            self.annotating = True
+
+    def finish(self) -> None:
+        with self._lock:
+            self.finished = True
+
+    def fraction(self, now: float | None = None) -> float:
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            if self.finished:
+                return 1.0
+            total = max(1, self.total)
+            if self.annotating:
+                return FLANK_CALL_SHARE + (1 - FLANK_CALL_SHARE) * 0.5
+            by_count = self.done / total
+            call_seconds = max(1.0, self.expected_seconds * FLANK_CALL_SHARE)
+            by_time = (now - self._started) / call_seconds
+            cap = min(1.0, (self.done + max(1, self.workers) * RUNNING_CREDIT_CAP) / total)
+            calls = max(by_count, min(by_time, cap))
+            return FLANK_CALL_SHARE * min(1.0, calls)
 
 
 # ---- ticker -------------------------------------------------------------

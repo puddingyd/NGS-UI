@@ -6,6 +6,11 @@
 
 ## 版本紀錄
 
+### v10.152 — 2026-12-20
+
+- 三級分析的進度條在 flank rescue 期間會前進：進度條在三級 Nextflow 與後處理之間多一段 flank rescue（只在勾 Research-only 的院內 WES），每完成一例就往前，執行中也依預估時間慢慢前進；之後三級註解再走完這一段。狀態列顯示「flank rescue · 已完成/總例數」。原本加入 flank rescue 時沒有接上進度條，整段（約 12 分鐘）都停在同一個百分比。
+- 這一段的時間和其他步驟一樣，會從每次執行學習。
+
 ### v10.151 — 2026-12-19
 
 - 三級 Research-only 的 flank rescue 加快：每例先以 samtools 讀二級 BAM 在 ClinVar P/LP 位點的 reads，數帶 ClinVar ALT 的 read；有 ≥4 條的位點才跑 HaplotypeCaller 與 DeepVariant（只跑這些位點的視窗，兩者同時跑），沒有的個案不跑。36 例 WES 原本約 40 分鐘，其中 34 例沒有呼叫到任何位點。
