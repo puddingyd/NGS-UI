@@ -115,6 +115,7 @@ def test_call_sample_runs_secondary_callers_and_keeps_matches(tmp_path, monkeypa
     monkeypatch.setenv("NGS_UI_GATK_SIF", str(tmp_path / "gatk.sif"))
     monkeypatch.setenv("NGS_UI_DEEPVARIANT_SIF", str(tmp_path / "dv.sif"))
     monkeypatch.setenv("NGS_UI_BCFTOOLS_SIF", str(tmp_path / "bcftools.sif"))
+    monkeypatch.setenv("NGS_UI_FLANK_RESCUE_SCREEN", "0")
     clinvar, bed = _inputs(tmp_path)
     sites_dir = tmp_path / "sites"
     flank_rescue.build_sites(clinvar=clinvar, bed=bed, out_dir=sites_dir)
@@ -152,6 +153,116 @@ def test_call_sample_runs_secondary_callers_and_keeps_matches(tmp_path, monkeypa
     assert "--model_type=WES" in dv and "23WE0094R.aligned.sorted.bam" in dv
     assert not (out_dir / ".work").exists()
     assert {p: p.read_bytes() for p in (input_dir / "02_alignment").iterdir()} == secondary
+
+
+def _sam(pos, cigar, seq, chrom="chr11"):
+    return f"r\t0\t{chrom}\t{pos}\t60\t{cigar}\t*\t0\t0\t{seq}\t*\n"
+
+
+SNV = ("chr11", 2171856, "C", "T")
+INS = ("chr11", 2199950, "G", "GA")
+
+
+def test_count_alt_reads_counts_alt_bases_and_indel_evidence():
+    lines = [
+        _sam(2171851, "10M", "AAAAATAAAA"),            # T at 2171856
+        _sam(2171851, "10M", "AAAAACAAAA"),            # reference base
+        _sam(2171853, "2S8M", "GGAAATAAAA"),           # clip too short; T at 2171856
+        _sam(2171840, "10M", "AAAAAAAAAA"),            # ends before the site
+        _sam(2199930, "15M2I15M", "A" * 32),           # insertion 5 bp after the site
+        _sam(2199900, "20M12S", "A" * 32),             # long clip, 30 bp away (outside slop 25)
+        _sam(2199940, "6M12S", "A" * 18),              # long clip 4 bp before the site
+        _sam(2199990, "20M", "A" * 20),                # no evidence
+        _sam(2171856, "5M", "TAAAA", chrom="chr1"),    # other chromosome
+    ]
+    counts = flank_rescue.count_alt_reads(lines, [SNV, INS])
+    assert counts == {SNV: 2, INS: 2}
+
+
+def test_screen_skips_callers_without_evidence_and_narrows_windows(tmp_path, monkeypatch):
+    ref_dir = tmp_path / "ref"
+    ref_dir.mkdir()
+    fasta = ref_dir / "Homo_sapiens_assembly38.fasta"
+    for path in (fasta, ref_dir / "Homo_sapiens_assembly38.fasta.fai", ref_dir / "Homo_sapiens_assembly38.dict",
+                 ref_dir / "sex_ploidy_GRCh38.txt", tmp_path / "haploid_het.awk",
+                 tmp_path / "gatk.sif", tmp_path / "dv.sif", tmp_path / "bcftools.sif"):
+        path.write_text("x")
+    for name, value in (("NGS_UI_FLANK_RESCUE_FASTA", fasta),
+                        ("NGS_UI_FLANK_RESCUE_PLOIDY", ref_dir / "sex_ploidy_GRCh38.txt"),
+                        ("NGS_UI_FLANK_RESCUE_HAPLOID_AWK", tmp_path / "haploid_het.awk"),
+                        ("NGS_UI_GATK_SIF", tmp_path / "gatk.sif"), ("NGS_UI_DEEPVARIANT_SIF", tmp_path / "dv.sif"),
+                        ("NGS_UI_BCFTOOLS_SIF", tmp_path / "bcftools.sif")):
+        monkeypatch.setenv(name, str(value))
+    monkeypatch.delenv("NGS_UI_FLANK_RESCUE_SCREEN", raising=False)
+    monkeypatch.delenv("NGS_UI_FLANK_RESCUE_MIN_ALT_READS", raising=False)
+    monkeypatch.setattr(flank_rescue, "samtools_command", lambda binds: ["samtools"])
+    clinvar, bed = _inputs(tmp_path)
+    sites_dir = tmp_path / "sites"
+    flank_rescue.build_sites(clinvar=clinvar, bed=bed, out_dir=sites_dir)
+    assert len((sites_dir / "windows.bed").read_text().splitlines()) == 2
+    input_dir = tmp_path / "b" / "S"
+    (input_dir / "02_alignment").mkdir(parents=True)
+    for name in ("S.aligned.sorted.bam", "S.aligned.sorted.bam.bai", "S.recal.txt"):
+        (input_dir / "02_alignment" / name).write_text("x")
+
+    def run(reads, runner):
+        views = []
+
+        def read_lines(command):
+            views.append(command)
+            assert command[:2] == ["samtools", "view"] and "-M" in command and "1796" in command
+            return iter(reads)
+        return views, flank_rescue.call_sample(
+            source_sample_id="S", input_dir=input_dir, out_dir=tmp_path / "o", sites_directory=sites_dir,
+            runner=runner, read_lines=read_lines, log=lambda _m: None)
+
+    # Three reads with the ALT base: below the threshold of four, callers not run.
+    commands = []
+    views, summary = run([_sam(2171851, "10M", "AAAAATAAAA")] * 3, commands.append)
+    assert len(views) == 1 and commands == []
+    assert summary["called"] == 0 and summary["sites_called_on"] == 0
+    assert summary["screen"]["status"] == "done" and summary["screen"]["flagged"] == []
+    assert "callers not run" in flank_rescue.describe(summary)
+
+    # Four reads: only the window with that site goes to the callers.
+    seen = []
+
+    def runner(command):
+        text = " ".join(command)
+        if "HaplotypeCaller" in text or "run_deepvariant" in text:
+            seen.append((tmp_path / "o" / ".work" / "windows.bed").read_text())
+        if "ensemble.sh" in text:
+            work = Path(command[-1].split("cd ", 1)[1].split(" &&")[0])
+            _vcf(work / "ensemble.norm.vcf.gz", [
+                ["chr11", "2171856", ".", "C", "T", "50", "PASS", ".", "GT:DP:AD", "0/1:25:15,10", "0/1:24:14,10"]])
+        elif text.startswith("apptainer exec") and "bcftools view" in text:
+            Path(command[-1].split(" -o ", 1)[1].split(" ")[0]).write_text("vcf")
+
+    _views, summary = run([_sam(2171851, "10M", "AAAAATAAAA")] * 4, runner)
+    assert summary["called"] == 1 and summary["sites_called_on"] == 1 and summary["windows_called"] == 1
+    assert summary["screen"]["flagged"] == [{"id": "chr11-2171856-C-T", "alt_reads": 4}]
+    assert len(seen) == 2 and all(text.count("\n") == 1 and "chr11\t21717" in text for text in seen)
+    assert "called 1/1 sites" in flank_rescue.describe(summary)
+
+    # A failing screen calls every site, as before.
+    def broken(command):
+        raise RuntimeError("samtools: index missing")
+
+    seen.clear()
+    summary = flank_rescue.call_sample(
+        source_sample_id="S", input_dir=input_dir, out_dir=tmp_path / "o", sites_directory=sites_dir,
+        runner=runner, read_lines=broken, log=lambda _m: None)
+    assert summary["screen"]["status"] == "failed" and summary["sites_called_on"] == 2
+    assert len(seen) == 2 and all(text.count("\n") == 2 for text in seen)
+
+
+def test_min_alt_reads_setting(monkeypatch):
+    monkeypatch.delenv("NGS_UI_FLANK_RESCUE_MIN_ALT_READS", raising=False)
+    assert flank_rescue.min_alt_reads() == 4
+    monkeypatch.setenv("NGS_UI_FLANK_RESCUE_MIN_ALT_READS", "6")
+    assert flank_rescue.min_alt_reads() == 6
+    monkeypatch.setenv("NGS_UI_FLANK_RESCUE_SCREEN", "0")
+    assert not flank_rescue.screen_enabled()
 
 
 def test_call_sample_reports_missing_resources(tmp_path, monkeypatch):
@@ -315,10 +426,17 @@ def test_worker_rescue_runs_annotation_and_stages_08_files(tmp_path, monkeypatch
         {"sample_id": "C-nckuh", "source_sample_id": "C", "seq_type": "WGS",
          "vcf_path": str(tmp_path / "b" / "C" / "04_snv_indel" / "C.ensemble.fixed.vcf.gz")},
     ]
+    progress = []
     result = dragen_run._run_flank_rescue(
         "J", samples=samples, mode="inhouse", staging_root=staging,
-        nf_config=tmp_path / "nf.config", nf_work=tmp_path / "work", nf_launch=tmp_path / "launch")
+        nf_config=tmp_path / "nf.config", nf_work=tmp_path / "work", nf_launch=tmp_path / "launch",
+        progress=lambda fraction, **extra: progress.append((fraction, extra)), expected_seconds=120.0)
     assert list(result) == ["A-nckuh"] and len(runs) == 1
+    # Progress moves as each case finishes, through annotation, to the end.
+    fractions = [f for f, _e in progress]
+    assert fractions == sorted(fractions) and fractions[-1] == 1.0
+    assert [e["flank_rescue_progress"]["done"] for _f, e in progress[:2]] == [1, 2]
+    assert any(e["flank_rescue_progress"].get("annotating") for _f, e in progress)
     assert "--run_pgx false" in " ".join(runs[0]) and "--academic_dbnsfp true" in " ".join(runs[0])
     post_a = staging / "A" / "08_postprocessing"
     assert (post_a / "A-nckuh.flank_rescue.acmg.tsv").read_text() == RESCUE
@@ -365,3 +483,11 @@ def test_worker_rescue_failure_is_only_a_warning(tmp_path, monkeypatch):
     assert any("位點清單" in w for w in state["annotation_warnings"])
     assert dragen_run._run_flank_rescue("J", samples=[sample], mode="dragen", staging_root=tmp_path,
                                           nf_config=tmp_path, nf_work=tmp_path, nf_launch=tmp_path) == {}
+
+
+def test_stream_lines_reads_stdout_and_raises_on_failure():
+    ok = [sys.executable, "-c", "print('a\\tb'); print('c')"]
+    assert list(flank_rescue._stream_lines(ok)) == ["a\tb\n", "c\n"]
+    bad = [sys.executable, "-c", "import sys; print('x'); sys.stderr.write('boom\\n'); sys.exit(3)"]
+    with pytest.raises(RuntimeError, match="boom"):
+        list(flank_rescue._stream_lines(bad))

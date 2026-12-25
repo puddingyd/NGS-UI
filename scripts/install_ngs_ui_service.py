@@ -32,9 +32,18 @@ EnvironmentFile hosts/<host>.env); pass it the first time.
 --python defaults to NGS_UI_VENV_PYTHON in that host file, then the repo's
 .venv, then $NGS_UI_HOME/venv.
 
+--user-unit  renders the same units as systemd user units in
+             ~/.config/systemd/user (no sudo): User= and RequiresMountsFor= are
+             dropped and they are wanted by default.target.  The worker and
+             Redis are added only with --worker / --redis.  They run after a
+             reboot or logout only when lingering is on for the account
+             (loginctl enable-linger).  Use --port 8766 to try it next to the
+             running system service.
+
 Usage (on the host, as the service account; sudo asks for your password):
   python3 scripts/install_ngs_ui_service.py --host dgm
   python3 scripts/install_ngs_ui_service.py --timers --install
+  python3 scripts/install_ngs_ui_service.py --host dgm --user-unit --port 8766 --install
 """
 from __future__ import annotations
 
@@ -54,6 +63,8 @@ REPO = Path(__file__).resolve().parents[1]
 UNIT_DIR = REPO / "deploy" / "systemd"
 TEMPLATE = UNIT_DIR / "ngs-ui.service.in"
 SYSTEM_DIR = Path("/etc/systemd/system")
+USER_DIR = Path.home() / ".config" / "systemd" / "user"
+USER_SCOPE = False      # --user-unit: systemd --user instead of the system manager
 WEB_UNIT = "ngs-ui.service"
 WORKER_UNIT = "ngs-ui-worker.service"
 REDIS_UNIT = "ngs-ui-redis.service"
@@ -111,10 +122,18 @@ def default_python(home: Path, env_file: Path | None = None) -> Path:
     raise AssertionError
 
 
+def systemctl(*args: str) -> list[str]:
+    return ["systemctl", "--user", *args] if USER_SCOPE else ["systemctl", *args]
+
+
+def unit_dir() -> Path:
+    return USER_DIR if USER_SCOPE else SYSTEM_DIR
+
+
 def systemctl_show(prop: str, unit: str = WEB_UNIT) -> str:
     try:
         return subprocess.run(
-            ["systemctl", "show", unit, "-p", prop, "--value"],
+            systemctl("show", unit, "-p", prop, "--value"),
             capture_output=True, text=True, check=False,
         ).stdout.strip()
     except OSError:
@@ -136,10 +155,22 @@ def current_emr_client_id() -> str:
     return match.group(1) if match else ""
 
 
+def user_unit_text(text: str) -> str:
+    """A system unit rewritten for systemd --user: no User= (it is the
+    account's own manager), no RequiresMountsFor= (system mount units), and
+    started with the user's default.target."""
+    lines = [line for line in text.splitlines()
+             if not line.startswith(("User=", "RequiresMountsFor="))]
+    text = "\n".join(lines) + "\n"
+    return text.replace("WantedBy=multi-user.target", "WantedBy=default.target")
+
+
 def render(values: dict[str, str], template: Path = TEMPLATE) -> str:
     text = template.read_text(encoding="utf-8")
     for key, value in values.items():
         text = text.replace("@" + key + "@", value)
+    if USER_SCOPE:
+        text = user_unit_text(text)
     left = sorted(set(re.findall(r"@[A-Z_]+@", text)))
     if left:
         die(f"{template.name}: template placeholders not filled: " + ", ".join(left))
@@ -169,7 +200,7 @@ def task_name(value: str) -> str:
 
 
 def is_installed(unit: str) -> bool:
-    return (SYSTEM_DIR / unit).is_file() or bool(systemctl_show("FragmentPath", unit))
+    return (unit_dir() / unit).is_file() or bool(systemctl_show("FragmentPath", unit))
 
 
 def unit_plan(names: list[str], values: dict[str, str]) -> list[dict]:
@@ -181,7 +212,7 @@ def unit_plan(names: list[str], values: dict[str, str]) -> list[dict]:
             template = UNIT_DIR / unit          # timers have no placeholders
         if not template.is_file():
             die(f"missing template for {unit}")
-        path = Path(systemctl_show("FragmentPath", unit) or SYSTEM_DIR / unit)
+        path = Path(systemctl_show("FragmentPath", unit) or unit_dir() / unit)
         old = path.read_text(encoding="utf-8") if path.is_file() else ""
         plan.append({"unit": unit, "path": path, "old": old, "new": render(values, template)})
     return plan
@@ -222,8 +253,12 @@ def main() -> int:
     ap.add_argument("--timers", action="store_true", help="re-render the scheduled jobs installed on this host")
     ap.add_argument("--timer", action="append", default=[], metavar="NAME",
                     help="also install this scheduled job (repeatable), e.g. litvar2-update")
+    ap.add_argument("--user-unit", action="store_true",
+                    help="install as systemd user units in ~/.config/systemd/user (no sudo)")
     ap.add_argument("--install", action="store_true")
     args = ap.parse_args()
+    global USER_SCOPE
+    USER_SCOPE = args.user_unit
 
     host = (args.host or installed_host()).strip().lower()
     if not host:
@@ -264,15 +299,21 @@ def main() -> int:
     if args.timers:
         tasks += [t for t in TASKS if is_installed(t + ".timer") or is_installed(t + ".service")]
     tasks = list(dict.fromkeys(tasks))
+    if USER_SCOPE:   # a trial next to the system service must not take its Redis or jobs
+        redis = args.redis
+        worker = args.worker
+    else:
+        worker = args.worker or is_installed(WORKER_UNIT)
     web = ([REDIS_UNIT] if redis else []) + ([] if args.no_web else [WEB_UNIT] + (
-        [WORKER_UNIT] if args.worker or is_installed(WORKER_UNIT) else []))
+        [WORKER_UNIT] if worker else []))
     names = web + [u for t in tasks for u in (t + ".service", t + ".timer")]
     if not names:
         die("nothing selected (use the web unit, --timers or --timer NAME)")
     plan = unit_plan(names, values)
 
     print("=" * 72)
-    print(("INSTALL" if args.install else "PREVIEW ONLY — nothing is changed") + f"  (host={host})")
+    print(("INSTALL" if args.install else "PREVIEW ONLY — nothing is changed") + f"  (host={host}"
+          + (", systemd --user" if USER_SCOPE else "") + ")")
     print("=" * 72)
     for item in plan:
         if item["old"] == item["new"]:
@@ -286,7 +327,7 @@ def main() -> int:
         if item["unit"].endswith(".service"):
             show_dropins(item["unit"])
         if item["unit"].endswith(".timer"):
-            enabled = subprocess.run(["systemctl", "is-enabled", item["unit"]],
+            enabled = subprocess.run(systemctl("is-enabled", item["unit"]),
                                      capture_output=True, text=True, check=False).stdout.strip()
             print(f"   currently: {enabled or 'not installed'} (left as it is)")
     print()
@@ -318,6 +359,8 @@ def main() -> int:
     if not changed:
         print("All units already up to date.")
         return 0
+    if USER_SCOPE:
+        return install_user_units(changed, values, redis)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     backups = []
     for item in changed:
@@ -343,6 +386,36 @@ def main() -> int:
     if backups:
         print("To undo, for each unit:  sudo cp -p /etc/systemd/system/<unit>.bak-" + stamp
               + " /etc/systemd/system/<unit> && sudo systemctl daemon-reload")
+    return 0
+
+
+def install_user_units(changed: list[dict], values: dict[str, str], redis: bool) -> int:
+    """Write the user units (no sudo) and reload the user manager."""
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    USER_DIR.mkdir(parents=True, exist_ok=True)
+    for item in changed:
+        target = USER_DIR / item["unit"]
+        if target.exists():
+            shutil.copy2(target, f"{target}.bak-{stamp}")
+        tmp = target.with_name(target.name + ".tmp")
+        tmp.write_text(item["new"], encoding="utf-8")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, target)
+    if redis:
+        Path(values["REDIS_DIR"]).mkdir(mode=0o700, parents=True, exist_ok=True)
+    print("\ninstalled: " + ", ".join(str(USER_DIR / item["unit"]) for item in changed))
+    reload = subprocess.run(systemctl("daemon-reload"), capture_output=True, text=True, check=False)
+    if reload.returncode:
+        print("systemctl --user daemon-reload failed: " + (reload.stderr.strip() or "no user manager")
+              + "\n(log in with ssh or a terminal session, not su/sudo, then run it again)")
+    units = " ".join(item["unit"] for item in changed
+                     if item["unit"] in (REDIS_UNIT, WEB_UNIT, WORKER_UNIT) or item["unit"].endswith(".timer"))
+    print("Not started.  Start now:          systemctl --user start " + (units or WEB_UNIT))
+    print("Start at boot / after logout:     systemctl --user enable " + (units or WEB_UNIT)
+          + "  and  loginctl enable-linger")
+    print("Lingering now: " + (subprocess.run(["loginctl", "show-user", getpass.getuser(), "-p", "Linger", "--value"],
+                                              capture_output=True, text=True, check=False).stdout.strip() or "unknown"))
+    print("Remove:  systemctl --user disable --now <unit> && rm ~/.config/systemd/user/<unit>")
     return 0
 
 

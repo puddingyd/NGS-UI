@@ -2211,6 +2211,19 @@ def _is_health_clinvar_plp(v: dict) -> bool:
     }
 
 
+def _health_default_selected(vid: str, v: dict, report: dict) -> bool:
+    """ClinVar P/LP is selected by default, except a variant on the manual
+    院內常見清單 that the reviewer has not marked 1/2/C in this case (it is
+    hidden on the main screen and in Secondary findings)."""
+    if not _is_health_clinvar_plp(v):
+        return False
+    manual_common = v.get("inhouse_common_list") == "common" or bool((v.get("inhouse_common") or {}).get("manual"))
+    if not manual_common:
+        return True
+    status = str((report.get("status") or {}).get(vid) or "")
+    return any(s.strip() in {"1", "2", "C"} for s in status.split(","))
+
+
 def _health_selected_ids(report: dict, category: str, candidate_ids: list[str], variants: dict) -> list[str]:
     section = (report.get("secondary_findings") or {}).get(category) or {}
     selected = {str(x) for x in section.get("selected") or []}
@@ -2220,7 +2233,7 @@ def _health_selected_ids(report: dict, category: str, candidate_ids: list[str], 
     for vid in candidate_ids:
         if vid in dismissed or (legacy.get(vid, {}) or {}).get(category) == "0":
             continue
-        if vid in selected or (legacy.get(vid, {}) or {}).get(category) == "V" or _is_health_clinvar_plp(variants.get(vid, {})):
+        if vid in selected or (legacy.get(vid, {}) or {}).get(category) == "V" or _health_default_selected(vid, variants.get(vid, {}), report):
             out.append(vid)
     return out
 
@@ -2254,7 +2267,7 @@ def _health_combined_selected_ids(
             for category in memberships
         ):
             return True
-        return _is_health_clinvar_plp(variants.get(vid, {}))
+        return _health_default_selected(vid, variants.get(vid, {}), report)
 
     for category in _HEALTH_DISEASE_SECTIONS:
         if category not in requested_set:

@@ -227,6 +227,15 @@ ACMG_WES_RECURRENCE_DB = Path(os.environ.get(
     DATA_ROOT / "acmg_wes_recurrence.sqlite",
 ))
 
+# CNV 院內頻率 (NCKUH WES gCNV, old/new capture reagent kept apart).
+CNV_RECURRENCE_DB = Path(os.environ.get(
+    "NGS_UI_CNV_RECURRENCE_DB",
+    DATA_ROOT / "cnv_recurrence.sqlite",
+))
+# Capture intervals for the capture-bp overlap; empty = gCNV PON interval
+# list, then the Illumina Exome BED, under the pipeline reference folder.
+CNV_RECURRENCE_TARGETS = os.environ.get("NGS_UI_CNV_RECURRENCE_TARGETS", "").strip()
+
 # OMIM annotation table (xlsx). Loaded once at first use and lazily
 # reloaded when the file mtime changes. Empty value or missing file
 # disables OMIM annotation; variants render with empty Disease lists.

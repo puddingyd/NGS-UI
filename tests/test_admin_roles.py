@@ -92,6 +92,8 @@ def _login(client, name):
 ADMIN_ONLY = [
     ("DELETE", "/api/samples/NOPE"),
     ("PUT", "/api/options/categories"),
+    ("POST", "/api/inhouse-common-lists/common"),
+    ("DELETE", "/api/inhouse-common-lists/common/chr1-1-A-G"),
     ("PUT", "/api/host/settings"),
     ("POST", "/api/references/hpo/update"),
     ("POST", "/api/dragen/litvar2/update"),

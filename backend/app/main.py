@@ -9,7 +9,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
 from .config import FRONTEND_DIR, PHENO_DATA_DIR
-from .routers import acmg, admin, analyses, auth, documents, dragen, emr, files, host, igv, jobs, omim_capture, phenotype, phenotype_tool, pheno_engine, prs, references, samples, secondary, somatic
+from .routers import acmg, admin, analyses, analysis_queue, auth, inhouse_common_lists, documents, dragen, emr, files, host, igv, jobs, omim_capture, phenotype, phenotype_tool, pheno_engine, prs, references, samples, secondary, somatic
 from .services import (
     active_host,
     clinvar_mito,
@@ -77,6 +77,12 @@ def _warm_caches() -> None:
         manual_acmg.backfill_observations_from_samples()
     except Exception:
         pass
+    try:
+        from .services import cnv_recurrence
+        changed = cnv_recurrence.backfill_marked()
+        logger.info("cnv recurrence causative backfill: changed=%d", changed)
+    except Exception:
+        logger.exception("cnv recurrence causative backfill failed")
     # Parse hp.obo (~17 k terms) and load phenotype_to_genes.txt (~1 M
     # rows) once so subsequent requests don't pay the I/O cost.
     hpo_ontology.load()
@@ -172,6 +178,8 @@ app.include_router(emr.router)
 app.include_router(dragen.router)
 app.include_router(secondary.router)
 app.include_router(files.router)
+app.include_router(analysis_queue.router)
+app.include_router(inhouse_common_lists.router)
 app.include_router(host.router)
 app.include_router(igv.router)
 app.include_router(somatic.router)

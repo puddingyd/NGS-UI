@@ -207,3 +207,25 @@ def test_vcep_pm1_cysteine_rule():
     assert met(gained, "PM1")
     other = evaluate_variant(missense_row(HGVS_P="ENSP1:p.Ile614Thr", PROTEIN_POSITION="614/2871"), _ctx(spec))
     assert not met(other, "PM1") and "人工判斷" in by_code(other, "PM1")[0]["reason"]
+
+
+def test_pm2_downgraded_only_next_to_very_strong_pvs1():
+    """v1.22: PVS1_Strong / Moderate + PM2_Moderate cannot reach Pathogenic, so PM2 stays Moderate."""
+    import copy
+    from app.services.acmg_engine.engine import Evidence, _pm2_with_pvs1, load_rulebook
+    rb = load_rulebook()
+    assert rb["pm2"]["with_pvs1_min_strength"] == "very_strong"
+    for pvs1, expect in (("very_strong", "supporting"), ("strong", "moderate"), ("moderate", "moderate")):
+        evidence = [Evidence("PVS1", "met", pvs1, "", 8), Evidence("PM2", "met", "moderate", "x", 2)]
+        _pm2_with_pvs1(evidence, rb)
+        assert evidence[1].strength == expect, pvs1
+    old = copy.deepcopy(rb)
+    old["pm2"].pop("with_pvs1_min_strength")                                      # v1.21: any PVS1
+    evidence = [Evidence("PVS1", "met", "strong", "", 4), Evidence("PM2", "met", "moderate", "x", 2)]
+    _pm2_with_pvs1(evidence, old)
+    assert evidence[1].strength == "supporting" and evidence[1].points == 1
+
+
+def test_pm2_absent_reason_has_no_parenthetical():
+    absent = met(evaluate_variant(missense_row(), Context(moi={"AD"})), "PM2")[0]
+    assert absent["reason"].startswith("未在族群資料庫出現") and "覆蓋不足" not in absent["reason"]

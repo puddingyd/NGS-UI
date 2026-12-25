@@ -905,6 +905,8 @@ def launch_log(batch_name: str) -> dict:
             finished = "done"; break
         if line.startswith("[NGS2] FAILED") or line.startswith("[NGS2] 未啟動"):
             finished = "failed"; break
+    if finished:
+        _queue_refresh_once(job_dir, info)
     try:
         progress = secondary_progress.estimate(
             info, out_root=SECONDARY_OUTPUT_ROOT, jobs_dir=SECONDARY_JOBS_DIR,
@@ -913,6 +915,27 @@ def launch_log(batch_name: str) -> dict:
         progress = None
     return {**info, "this_host": here, "session_open": alive, "finished": finished,
             "log": text, "screen": screen, "progress": progress}
+
+
+def _queue_refresh_once(job_dir: Path, info: dict) -> None:
+    """After a batch ends, rescan the index and the 待分析清單 once per attempt."""
+    try:
+        # Only batches that just ended (not every old batch after a deploy).
+        if datetime.now().timestamp() - (job_dir / "tmux.log").stat().st_mtime > 6 * 3600:
+            return
+    except OSError:
+        return
+    marker = job_dir / f".queue_refreshed.{info.get('attempt') or 1}"
+    try:
+        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o664)
+    except OSError:
+        return
+    os.close(fd)
+    try:
+        from . import analysis_queue
+        analysis_queue.spawn_refresh(refresh_index=True)
+    except Exception:  # noqa: BLE001 - the list is advisory
+        pass
 
 
 ACTIVE_DAYS = 7

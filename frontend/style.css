@@ -1790,6 +1790,57 @@ body.titan-diagnostic-analysis-hidden #card-roh {
 .status-radio-chip.status-radio-v:has(input:checked),
 .status-radio-chip.status-radio-check:has(input:checked) { background: #ddd6fe; border-color: #7c3aed; color: #2e1065; }
 
+/* Admin-only "+" next to 1/2/C/0: 院內常見清單／真實致病變異清單, WES／WGS (v10.146). */
+.ihc-plus {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  min-width: 22px;
+  padding: 3px 6px;
+  margin: 0 6px 0 -2px;
+  border: 1px dashed #9ca3af;
+  border-radius: 999px;
+  background: #fff;
+  color: #4b5563;
+  vertical-align: middle;
+}
+.ihc-plus:hover { background: #f0f3f6; }
+.ihc-plus.ihc-listed-common { background: #e5e7eb; border-style: solid; border-color: #6b7280; color: #1f2937; }
+.ihc-plus.ihc-listed-keep { background: #dcfce7; border-style: solid; border-color: #16a34a; color: #14532d; }
+.ihc-menu {
+  position: fixed;
+  z-index: 2000;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 220px;
+  padding: 6px 8px;
+  font-size: 13px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.15);
+}
+.ihc-menu-row { display: flex; align-items: center; gap: 4px; }
+.ihc-menu-label { flex: 1 1 auto; padding-right: 6px; white-space: nowrap; color: var(--fg); }
+.ihc-menu-chip {
+  font-size: 12px;
+  min-width: 40px;
+  padding: 2px 6px;
+  border: 1px dashed #9ca3af;
+  border-radius: 999px;
+  background: #fff;
+  color: #4b5563;
+  cursor: pointer;
+}
+.ihc-menu-chip:hover, .ihc-menu-chip:focus { background: #f0f3f6; outline: none; }
+.ihc-menu-chip.ihc-chip-case { font-weight: 700; }
+.ihc-menu-chip.ihc-chip-common.ihc-chip-on { background: #e5e7eb; border-style: solid; border-color: #6b7280; color: #1f2937; }
+.ihc-menu-chip.ihc-chip-keep.ihc-chip-on { background: #dcfce7; border-style: solid; border-color: #16a34a; color: #14532d; }
+.ihc-menu-chip.ihc-chip-on::before { content: "✓ "; }
+.ihc-menu-foot { font-size: 11px; color: var(--muted, #6b7280); padding-top: 2px; border-top: 1px solid #eef0f2; }
+
 /* Consequence cell — first SO term + tiny ▾ to expand the rest.
    .consequence-rest is .hidden by default; click ▾ removes the
    hidden class. The triangle flips to ▴ when expanded. */
@@ -4527,13 +4578,6 @@ a.disease-needs-description-star:hover { background: #fff8c5; text-decoration: u
   margin-left: auto;
   min-width: 0;
 }
-.dragen-litvar2-status {
-  min-height: 16px;
-  font-size: 11px;
-  overflow-wrap: anywhere;
-  max-width: 72%;
-  text-align: right;
-}
 .dragen-seq-type-row {
   display: flex;
   align-items: center;
@@ -4866,7 +4910,11 @@ a.disease-needs-description-star:hover { background: #fff8c5; text-decoration: u
 .somatic-candidates-card h2 { margin-bottom: 4px; }
 .somatic-candidate-item { border-top: 1px solid #d8dee8; padding: 14px 0; }
 .somatic-candidate-item:first-child { border-top: 0; }
-.somatic-candidate-action { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-bottom: 8px; }
+.somatic-candidate-action { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 10px; margin-bottom: 8px; }
+.somatic-igv-hint {
+  margin-right: auto; padding: 3px 9px; border-radius: 12px; border: 1px solid #fdba74;
+  background: #fff7ed; color: #9a3412; font-size: 13px; font-weight: 600; cursor: help;
+}
 .somatic-candidate-preview { opacity: .88; }
 .somatic-candidate-preview .status-radio,
 .somatic-candidate-preview .comment-row { opacity: .55; }

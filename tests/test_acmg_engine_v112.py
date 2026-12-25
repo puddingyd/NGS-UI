@@ -110,9 +110,10 @@ def test_inhouse_common_penalty_not_exempt_when_common():
     variant = {"id": "chr4-102901325-AAC-A", "CLNSIG": "Pathogenic", "clinvar_stars": 2, "AF": 0.34,
                "inhouse_common": {"level": 2, "target": 8}}
     assert inhouse_common.apply_penalty(variant, scope="in_house", score=10, criteria_text="") == 2
+    # v10.145: ClinVar ≥2★ P/LP alone no longer exempts (gnomAD EAS has to explain the in-house AF)
     rare = dict(variant, AF=0.001, inhouse_common={"level": 2, "target": 8})
-    assert inhouse_common.apply_penalty(rare, scope="in_house", score=10, criteria_text="") == 10
-    v37i = dict(variant, id="chr13-20189473-C-T", AF=0.08, inhouse_common={"level": 2, "target": 8})
+    assert inhouse_common.apply_penalty(rare, scope="in_house", score=10, criteria_text="") == 2
+    v37i = dict(variant, id="chr13-20189473-C-T", AF=0.08, inhouse_common={"level": 2, "target": 8})  # BA1 exception
     assert inhouse_common.apply_penalty(v37i, scope="in_house", score=10, criteria_text="") == 10
 
 

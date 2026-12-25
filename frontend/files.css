@@ -54,3 +54,49 @@
   .file-inventory-toolbar { gap: 8px; }
   .file-inventory-toolbar .file-index-meta { width: 100%; margin-left: 0; }
 }
+
+/* 待分析清單／刪除重複二級 (frontend/analysis_queue.js) */
+.analysis-queue-modal { z-index: 130; }
+.analysis-queue-modal .analysis-queue-card {
+  width: calc(100vw - 32px);
+  max-width: 1180px;
+  max-height: calc(100dvh - 90px);
+  display: flex;
+  flex-direction: column;
+  padding: 20px;
+}
+.analysis-queue-note { margin: 0 0 10px; font-size: 12px; }
+.analysis-queue-scroll { flex: 1 1 auto; }
+.analysis-queue-table { min-width: 860px; }
+.analysis-queue-table th.aq-check, .analysis-queue-table td.aq-check,
+.analysis-queue-table th.aq-check:first-child { width: 34px; text-align: center; }
+.analysis-queue-table tbody th { width: 130px; }
+.analysis-queue-table .aq-times { color: #57606a; font-size: 11px; white-space: nowrap; }
+.analysis-queue-table .aq-sub { font-size: 11px; margin-top: 2px; }
+.analysis-queue-table .aq-path { font-size: 11px; overflow-wrap: anywhere; }
+.analysis-queue-table tr.aq-group-start > * { border-top: 2px solid #d0d7de; }
+.aq-row-running { opacity: 0.6; }
+.aq-running, .aq-latest, .aq-locked {
+  display: inline-block; padding: 0 6px; border-radius: 9px; font-size: 11px; font-weight: 500;
+}
+.aq-running { background: #fff8c5; color: #7d4e00; }
+.aq-latest { background: #ddf4ff; color: #0550ae; }
+.aq-locked { background: #ffebe9; color: #a40e26; }
+.analysis-queue-modal .file-inventory-footer #analysis-queue-status,
+.analysis-queue-modal .file-inventory-footer #secondary-dupes-status { margin-right: auto; }
+.secondary-dupes-output { margin-top: 12px; flex-shrink: 0; }
+.secondary-dupes-output[hidden] { display: none; }
+.secondary-dupes-output-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; font-size: 12px; }
+.secondary-dupes-output textarea {
+  width: 100%; box-sizing: border-box; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px; border: 1px solid var(--border); border-radius: 5px; padding: 8px; resize: vertical;
+}
+#analysis-queue-filters[hidden] { display: none; }
+.aq-filters { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12px; }
+.aq-filters .aq-filter { white-space: nowrap; }
+.aq-filter-sep { width: 1px; height: 16px; background: var(--border); }
+.aq-import-note { margin: 6px 0 0; font-size: 12px; }
+.aq-import-note:empty { display: none; }
+@media(max-width: 640px) {
+  .analysis-queue-modal .analysis-queue-card { width: calc(100vw - 16px); max-height: calc(100dvh - 32px); padding: 12px; }
+}

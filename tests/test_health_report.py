@@ -213,6 +213,20 @@ def test_health_cancer_panel_deduplicates_shared_findings_and_respects_dismissal
     assert docx_export._health_combined_selected_ids(selected, report, categories, variants) == ["cancer-only"]
 
 
+def test_health_manual_common_list_is_not_selected_by_default():
+    variants = {
+        "listed": {"CLNSIG": "Pathogenic", "inhouse_common_list": "common", "inhouse_common": {"manual": True}},
+        "common": {"CLNSIG": "Pathogenic", "inhouse_common": {"level": 1}},
+    }
+    categories = {"acmg_sf": ["listed", "common"]}
+    assert docx_export._health_combined_selected_ids({"acmg_sf"}, {}, categories, variants) == ["common"]
+    # Marked 1/2/C in this case, or ticked explicitly: reported.
+    assert docx_export._health_combined_selected_ids(
+        {"acmg_sf"}, {"status": {"listed": "C,0"}}, categories, variants) == ["listed", "common"]
+    report = {"secondary_findings": {"acmg_sf": {"selected": ["listed"]}}}
+    assert docx_export._health_combined_selected_ids({"acmg_sf"}, report, categories, variants) == ["listed", "common"]
+
+
 def test_health_karyotype_prefers_ploidy_sidecar(tmp_path, monkeypatch):
     sample_dir = tmp_path / "S1"
     sample_dir.mkdir()

@@ -5,6 +5,7 @@
 
 import { resetPrsSample, prsClinicalInformationPending } from './prs.js';
 import { setupFileInventory, resetFileInventory } from './files.js';
+import { setupAnalysisQueue } from './analysis_queue.js';
 import { setupHostSettings } from './host_settings.js';
 
 const API_BASE = "/api";
@@ -5148,7 +5149,7 @@ function _reportPrintBlock(sectionId, { omitWhenEmpty = false } = {}) {
   // the UI. Drop controls, comments, external links, and collapsed
   // drill-down content before serialising the print window.
   clone.querySelectorAll([
-    ".status-radio", ".ext-links", ".btn-copy", ".btn-more",
+    ".status-radio", ".ihc-plus", ".ext-links", ".btn-copy", ".btn-more",
     ".more-extras", ".comment-row", ".cnv-sv-comment", ".transcript-picker",
     ".btn-add-manual", ".btn-remove-manual", ".same-gene-btn",
     ".disease-detail", ".disease-collapse",
@@ -5758,8 +5759,13 @@ const NCKUH_COMMON_AF_THRESHOLD = 0.02;   // 2026-12-05: was 0.05
 const NCKUH_COMMON_AC_THRESHOLD = 50;
 
 // 院內常見: AF_NCKUH ≥ 0.02 & AC ≥ 50, or (WES cases) ≥ 2% of WES patients
-// carry the variant (backend sets inhouse_common.hide_wes).
+// carry the variant (backend sets inhouse_common.hide_wes), or the variant is on
+// the administrators' 院內常見清單 for this case's assay (WES / WGS).  Variants on
+// 真實致病變異清單 are never hidden; variants marked Causative in another case are
+// brought back by _isNckuhCommonRescued (unless on 院內常見清單).
 function _isNckuhCommon(v) {
+  if (v?.inhouse_common_list === "keep") return false;     // 真實致病變異清單: never hidden as 院內常見
+  if (v?.inhouse_common_list === "common" || v?.inhouse_common?.manual) return true;
   if (v?.inhouse_common?.hide_wes) return true;
   const af = _numericValue(v?.inhouse_af);
   const ac = _numericValue(v?.inhouse_ac);
@@ -5768,15 +5774,200 @@ function _isNckuhCommon(v) {
     && ac >= NCKUH_COMMON_AC_THRESHOLD;
 }
 
+// ---------- 院內常見清單／真實致病變異清單 (admin-only "+" menu next to 1/2/C/0) ----------
+// Both lists are kept separately for WES and WGS cases (WGS includes TITAN-WGS).
+// The menu reads GET /api/inhouse-common-lists/membership and shows, for each
+// list, a WES and a WGS chip (filled when listed; this case's assay first and
+// bold).  A chip adds or removes the variant for that assay
+// (POST /api/inhouse-common-lists/{common|keep} {seq}, DELETE …?seq=).  The
+// badge and hiding update at once when the chip is this case's assay; the
+// ranking (computed by the backend) follows the next load.
+const INHOUSE_LIST_LABEL = { common: "院內常見清單", keep: "真實致病變異清單" };
+const INHOUSE_LIST_HINT = {
+  common: "比照院內常見：隱藏、排序扣 8 點",
+  keep: "確認為真實、常見的致病變異：排序不扣分、不隱藏",
+};
+const INHOUSE_SEQ_LABEL = { wes: "WES", wgs: "WGS" };
+const _INHOUSE_LIST_ID = /^(?:chr)?(?:[0-9]{1,2}|[XY])-\d+-[ACGTN]+-[ACGTN]+$/i;
+let _inhouseMenuSeq = 0;
+
+function _caseSeq() {
+  return isWgsTestType(currentSampleTestType()) ? "wgs" : "wes";
+}
+
+function _inhouseListButton(id, v) {
+  if (!v || v.somatic || !_INHOUSE_LIST_ID.test(String(id || ""))) return "";
+  const listed = v.inhouse_common_list;
+  const seq = INHOUSE_SEQ_LABEL[_caseSeq()];
+  const title = listed ? `已在${INHOUSE_LIST_LABEL[listed]}（${seq}；管理者）` : "院內常見清單／真實致病變異清單（管理者）";
+  return `<button type="button" class="ihc-plus admin-only${listed ? ` ihc-listed-${listed}` : ""}" data-id="${escapeAttr(id)}" title="${escapeAttr(title)}" aria-haspopup="menu">+</button>`;
+}
+
+function _closeInhouseListMenu() {
+  _inhouseMenuSeq += 1;
+  document.getElementById("ihc-menu")?.remove();
+}
+
+function _placeInhouseListMenu(menu, button) {
+  const rect = button.getBoundingClientRect();
+  menu.style.top = `${rect.bottom + 4}px`;
+  menu.style.left = `${Math.max(8, Math.min(rect.left, document.documentElement.clientWidth - menu.offsetWidth - 8))}px`;
+}
+
+async function _openInhouseListMenu(button) {
+  _closeInhouseListMenu();
+  const token = _inhouseMenuSeq;
+  const id = button.dataset.id;
+  const { v } = lookupAnyVariant(id);
+  if (!v) return;
+  const menu = document.createElement("div");
+  menu.id = "ihc-menu";
+  menu.className = "ihc-menu";
+  menu.dataset.for = id;
+  menu.setAttribute("role", "menu");
+  menu.textContent = "讀取中…";
+  document.body.append(menu);
+  _placeInhouseListMenu(menu, button);
+  let member;
+  try {
+    member = await apiFetch(`/inhouse-common-lists/membership?variant_id=${encodeURIComponent(id)}`);
+  } catch (err) {
+    if (token !== _inhouseMenuSeq) return;
+    menu.textContent = `無法讀取清單：${err.message || err}`;
+    return;
+  }
+  if (token !== _inhouseMenuSeq) return;
+  const caseSeq = _caseSeq();
+  const order = caseSeq === "wes" ? ["wes", "wgs"] : ["wgs", "wes"];
+  menu.replaceChildren();
+  for (const name of ["common", "keep"]) {
+    const row = document.createElement("div");
+    row.className = "ihc-menu-row";
+    const label = document.createElement("span");
+    label.className = "ihc-menu-label";
+    label.textContent = INHOUSE_LIST_LABEL[name];
+    label.title = INHOUSE_LIST_HINT[name];
+    row.append(label);
+    for (const seq of order) {
+      const on = (member?.[name] || []).includes(seq);
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.setAttribute("role", "menuitemcheckbox");
+      chip.setAttribute("aria-checked", on ? "true" : "false");
+      chip.className = `ihc-menu-chip ihc-chip-${name}${on ? " ihc-chip-on" : ""}${seq === caseSeq ? " ihc-chip-case" : ""}`;
+      chip.dataset.list = name;
+      chip.dataset.seq = seq;
+      chip.textContent = INHOUSE_SEQ_LABEL[seq];
+      chip.title = `${on ? "移出" : "加入"}${INHOUSE_LIST_LABEL[name]}（${INHOUSE_SEQ_LABEL[seq]}）：${INHOUSE_LIST_HINT[name]}`;
+      chip.addEventListener("click", () => {
+        _closeInhouseListMenu();
+        _changeInhouseList(id, name, on ? "remove" : "add", seq);
+      });
+      row.append(chip);
+    }
+    menu.append(row);
+  }
+  const foot = document.createElement("div");
+  foot.className = "ihc-menu-foot";
+  foot.textContent = `本個案為 ${INHOUSE_SEQ_LABEL[caseSeq]}；WES 與 WGS 分開設定`;
+  menu.append(foot);
+  _placeInhouseListMenu(menu, button);
+  menu.querySelector("button")?.focus();
+}
+
+async function _changeInhouseList(id, name, action, seq) {
+  const { v } = lookupAnyVariant(id);
+  if (!v) return;
+  const where = `${INHOUSE_LIST_LABEL[name]}（${INHOUSE_SEQ_LABEL[seq]}）`;
+  let note = "";
+  if (action === "add") {
+    const entered = window.prompt(`加入${where}：備註（可留白，例如 BAM 多數檢體可見）`, "");
+    if (entered === null) return;
+    note = entered.trim();
+  } else if (!window.confirm(`把 ${v.gene_symbol || ""} ${id} 移出${where}？`)) {
+    return;
+  }
+  try {
+    if (action === "add") {
+      await apiFetch(`/inhouse-common-lists/${name}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ variant_id: id, seq, note, gene: v.gene_symbol || "", hgvs: v.HGVS || "" }),
+      });
+    } else {
+      await apiFetch(`/inhouse-common-lists/${name}/${encodeURIComponent(id)}?seq=${seq}`, { method: "DELETE" });
+    }
+  } catch (err) {
+    alert(`更新${where}失敗：${err.message || err}`);
+    return;
+  }
+  if (seq !== _caseSeq()) return;      // the other assay's list does not change this case
+  if (action === "add") _applyInhouseListLocally(v, name, note, seq);
+  else if (v.inhouse_common_list === name) _applyInhouseListLocally(v, null, "", seq);
+  renderTierTabBar();
+  renderActiveSnvTier();
+  renderReportSections();
+  updateInPanelCount();
+}
+
+// Mirror the backend for the badge and the hiding; the ranking needs a reload.
+function _applyInhouseListLocally(v, name, note, seq = _caseSeq()) {
+  const before = v.inhouse_common_list;
+  if (name) v.inhouse_common_list = name;
+  else delete v.inhouse_common_list;
+  const info = v.inhouse_common ? { ...v.inhouse_common } : null;
+  if (name === "common") {
+    v.inhouse_common = { ...(info || {}), level: 2, target: 8, manual: true, keep: false, pending: true,
+                         basis: [`手動院內常見清單（${INHOUSE_SEQ_LABEL[seq] || ""}）` + (note ? `：${note}` : ""), info?.basis].filter(Boolean).join("；") };
+  } else if (info) {
+    info.keep = name === "keep";
+    info.pending = true;
+    if (before === "common") info.manual = false;
+    v.inhouse_common = info;
+  }
+}
+
+document.addEventListener("click", ev => {
+  const plus = ev.target.closest?.(".ihc-plus");
+  if (plus) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (document.getElementById("ihc-menu") && document.getElementById("ihc-menu").dataset.for === plus.dataset.id) {
+      _closeInhouseListMenu();
+      return;
+    }
+    _openInhouseListMenu(plus);
+    return;
+  }
+  if (!ev.target.closest?.("#ihc-menu")) _closeInhouseListMenu();
+}, true);
+
+document.addEventListener("keydown", ev => {
+  if (ev.key === "Escape" && document.getElementById("ihc-menu")) {
+    ev.stopPropagation();
+    _closeInhouseListMenu();
+  }
+}, true);
+document.addEventListener("scroll", _closeInhouseListMenu, { passive: true, capture: true });
+
 function _wesRecurrenceText(rec) {
   const pct = (Number(rec.fraction) * 100).toFixed(1);
   return `${rec.count}/${rec.patients} (${pct}%)`;
 }
 
+function _inhouseCommonMarkedText(info) {
+  const n = Number(info?.marked_count) || 0;
+  if (!n) return "";
+  const ids = (info.marked || []).join("、");
+  return `其他個案標為 Causative：${n} 例${ids ? `（${ids}${n > (info.marked || []).length ? "…" : ""}）` : ""}，照常顯示`;
+}
+
 function _inhouseCommonTip(v) {
   const info = v.inhouse_common || {};
   const lines = [`院內常見：${info.basis || ""}`];
-  if (info.exempt) lines.push(`排序不扣分（${info.exempt}）`);
+  const marked = _inhouseCommonMarkedText(info);
+  if (marked) lines.push(marked);
+  if (info.pending) lines.push("清單已更新；重新載入個案後排序才會改變");
+  else if (info.exempt) lines.push(`排序不扣分（${info.exempt}）`);
   else if (Number(info.penalty) > 0) lines.push(`排序扣 ${info.penalty} 點（ACMG 分類不變）`);
   else lines.push(`已含 BS1／BA1 ${info.already || 0} 點，排序不再另扣`);
   return lines.join("\n");
@@ -5785,8 +5976,10 @@ function _inhouseCommonTip(v) {
 function _inhouseCommonScoreLines(v) {
   const info = v.inhouse_common;
   if (!info) return [];
-  const head = `院內常見（${info.basis || ""}）：排序點數扣 4 點（WES ≥5% 病人／WGS AF ≥2.5%）或 8 點（≥10%／AF ≥5%），已含的 BS1／BA1 點數抵扣`;
-  if (info.exempt) return [head, `本變異不扣分：${info.exempt}`];
+  const head = `院內常見（${info.basis || ""}）：排序點數扣 4 點（WES ≥2% 病人／WGS AF ≥2%）或 8 點（≥5%／AF ≥5%；手動院內常見清單一律 8 點），已含的 BS1／BA1 點數抵扣；gnomAD 東亞 AF 可解釋院內頻率（院內 < 3 倍）、在真實致病變異清單或其他個案標為 Causative 者不扣`;
+  if (info.pending) return [head, "清單已更新；重新載入個案後排序才會改變"];
+  const marked = _inhouseCommonMarkedText(info);
+  if (info.exempt) return [head, `本變異不扣分：${info.exempt}`, marked].filter(Boolean);
   return [head, `本變異扣 ${Number(info.penalty) || 0} 點；ACMG 分類與 tier 不變`];
 }
 
@@ -5911,7 +6104,12 @@ function _hasPrimaryReviewerStatus(id) {
 }
 
 function _isNckuhCommonRescued(v, id, kind) {
-  if (_hasPrimaryReviewerStatus(id) || _isClinvarPlp(v)) return true;
+  if (_hasPrimaryReviewerStatus(id)) return true;
+  // 院內常見清單: an administrator judged it an artefact; only a reviewer mark brings it back.
+  if (v?.inhouse_common_list === "common" || v?.inhouse_common?.manual) return false;
+  // Marked Causative (1) in another case: shown, as for CNV (2 / C do not count).
+  if (Number(v?.inhouse_common?.marked_count) > 0) return true;
+  if (_isClinvarPlp(v)) return true;
   if (kind === "mito") {
     return !!(v?.mitomap_pathogenic || v?.mitomap_reported)
       || _isPlpClass(getEdit(id, "ACMG_classification_mito"));
@@ -5928,6 +6126,26 @@ function _passesNckuhCommonFilter(v, id, kind) {
   if (!_isNckuhCommon(v)) return true;
   if (document.getElementById("filter-nckuh-common")?.checked) return true;
   return _isNckuhCommonRescued(v, id, kind);
+}
+
+// On the 院內常見清單 (manual artefact list) and not marked 1/2/C in this case.
+// Such a variant is hidden on the main screen even when ClinVar calls it P/LP,
+// so Secondary findings do not pick it by default either.
+function _isManualCommonHidden(v, id) {
+  if (!(v?.inhouse_common_list === "common" || v?.inhouse_common?.manual)) return false;
+  return !_hasPrimaryReviewerStatus(id);
+}
+
+function _secondaryExplicitlySelected(id) {
+  return _secondaryPanelsForVariant(id).some(key =>
+    _secondarySection(key).selected.includes(String(id)) || _legacyPanelSelected(id, key));
+}
+
+// Secondary findings follow the main screen's 院內常見 rule; a variant the
+// reviewer ticked (✓) stays visible so it can still be unticked.
+function _passesSecondaryCommonFilter(id) {
+  if (_secondaryExplicitlySelected(id)) return true;
+  return _passesNckuhCommonFilter(state.data?.variants?.[id], id, "snv");
 }
 
 function _isSecondaryEligible(id) {
@@ -5981,7 +6199,7 @@ function isSecondarySelected(id, panel) {
     return section.selected.includes(String(id)) || _legacyPanelSelected(id, key);
   })) return true;
   const v = state.data?.variants?.[id];
-  return _isClinvarPlp(v);
+  return _isClinvarPlp(v) && !_isManualCommonHidden(v, id);
 }
 
 // Secondary status is variant-specific across all retained panels. New state
@@ -6255,7 +6473,7 @@ function renderVariantCard(v, id, dropdownKind, opts = {}) {
   card.innerHTML = `
     <div class="variant-head">
       ${idxTxt ? `<span class="card-idx">${idxTxt}</span>` : ""}
-      ${_renderStatusRadio(id, curStatus, options, panelAttr)}
+      ${_renderStatusRadio(id, curStatus, options, panelAttr)}${isPanel ? "" : _inhouseListButton(id, v)}
       <span class="hgvs">${escapeHtml(hgvsLabel)}<button class="btn-copy" data-copy="${escapeAttr(hgvsLabel)}" title="複製 HGVS">${COPY_ICON_SVG}</button>${renderTranscriptPicker(v, id)} ${(v.gba || v.specialized) ? `<span class="gba-composition-header">${escapeHtml(v.specialized_composition || v.gba_composition || v.gba?.name || v.specialized?.name || "specialized caller allele")}</span>` : `<span class="variant-tag">([${escapeHtml(state.data?.genome_build || "hg38")}] ${escapeHtml(id)}<button class="btn-copy" data-copy="${escapeAttr(id)}" title="複製 chr-pos-ref-alt">${COPY_ICON_SVG}</button>)</span>`}</span>
       <span class="ext-links">${links}</span>
     </div>
@@ -7576,7 +7794,7 @@ function idsForReportSection(def) {
 function idsForCandidateSection(def, { ignoreInPanelOnly = false } = {}) {
   const ids = state.data.categories?.[def.category] || [];
   if (def.dropdown === "panel" && def.category) {
-    return ids.filter(id => _isSecondaryEligible(id));
+    return ids.filter(id => _isSecondaryEligible(id) && _passesSecondaryCommonFilter(id));
   }
   return ids.filter(id => _passesMainSnvDisplayFilters(
     state.data.variants?.[id],
@@ -7964,7 +8182,24 @@ function _cnvSvBuildParent(merge) {
     p_gain: _cnvSvMergePathogenicBlock(segments, "p_gain"),
     p_ins: _cnvSvMergePathogenicBlock(segments, "p_ins"),
     cnv_rescue_events: segments.flatMap(seg => seg.cnv_rescue_events || (seg.cnv_rescue ? [seg.cnv_rescue] : [])),
+    cnv_recurrence: _cnvSvMergeRecurrence(merge.id || _cnvSvMergeId(source, chrom, start, end, svType),
+      source, segments),
   };
+}
+
+function _cnvSvMergeRecurrence(id, source, segments) {
+  // In-house CNV frequency of a merged event: the backend computes automatic
+  // merges; for a reviewer's own merge only "all segments common" counts.
+  if (source !== "cnv") return undefined;
+  const computed = state.data?.cnv_recurrence?.merges?.[id];
+  if (computed) return computed;
+  const recs = segments.map(s => s.cnv_recurrence);
+  if (!recs.length || recs.some(r => !r)) return undefined;
+  const count = Math.min(...recs.map(r => Number(r.count) || 0));
+  const patients = Number(recs[0].patients) || 0;
+  const marked = [...new Set(recs.flatMap(r => r.marked || []))].sort();
+  return { count, patients, fraction: patients ? count / patients : 0,
+    common: recs.every(r => r.common), approximate: true, marked };
 }
 
 let _cnvSvMergeViewCache = null;
@@ -8051,7 +8286,7 @@ function _cnvSvImpactFilter(tier) {
     cnvSvImpactSample = sample;
     cnvSvImpactFilters = {};
   }
-  return cnvSvImpactFilters[tier] ||= { functional: true, noncoding: false, unknown: true };
+  return cnvSvImpactFilters[tier] ||= { functional: true, noncoding: false, unknown: true, common: false };
 }
 
 function _cnvSvMergeImpacts(summaries) {
@@ -8086,7 +8321,49 @@ function _cnvSvImpactProtected(v, tier) {
 }
 
 function _cnvSvPassesImpact(v, tier) {
-  return _cnvSvImpactProtected(v, tier) || !!_cnvSvImpactFilter(tier)[_cnvSvImpact(v, tier).category];
+  return _cnvSvPassesCommon(v, tier)
+    && (_cnvSvImpactProtected(v, tier) || !!_cnvSvImpactFilter(tier)[_cnvSvImpact(v, tier).category]);
+}
+
+function _cnvSvIsCommon(v) {
+  return !!(state.data?.cnv_recurrence?.enabled && v?.cnv_recurrence?.common);
+}
+
+function _cnvSvMarkedElsewhere(v) {
+  // Other cases that marked the same event Causative (status 1).
+  return v?.cnv_recurrence?.marked || [];
+}
+
+function _cnvSvCommonProtected(v) {
+  // In-house common CNVs stay visible when the reviewer marked them (1/2/C) or
+  // called them P/LP in this case, or another case marked the same event 1;
+  // AnnotSV's own class 4/5 does not count (many are false).
+  if (_cnvSvMarkedElsewhere(v).length) return true;
+  return _cnvSvReviewMembers(v).some(s =>
+    _statusValues(state.reports?.status?.[s.id]).some(x => ["1", "2", "C"].includes(x))
+    || ["4", "5"].includes(String(getEdit(s.id, "ACMG_class_sv") ?? "")));
+}
+
+function _cnvSvPassesCommon(v, tier) {
+  if (!_cnvSvIsCommon(v) || _cnvSvImpactFilter(tier).common) return true;
+  return _cnvSvCommonProtected(v);
+}
+
+function _cnvSvRecurrenceText(rec) {
+  const pct = (100 * (Number(rec.fraction) || 0)).toFixed(1);
+  const marked = rec.marked || [];
+  const shown = marked.slice(0, 3).join("、") + (marked.length > 3 ? ` 等 ${marked.length} 例` : "");
+  return `${rec.count}/${rec.patients} (${pct}%)${rec.approximate ? "（合併前各片段）" : ""}`
+    + (marked.length ? `；其他個案判為第一類：${shown}` : "");
+}
+
+function _cnvSvRecurrenceTip() {
+  const info = state.data?.cnv_recurrence || {};
+  const pct = (100 * (Number(info.fraction) || 0.02)).toFixed(0);
+  return `院內 NCKUH WES（${info.group_label || ""}）中有同一事件的其他病人數／該群病人數。`
+    + `同一事件：同方向（DEL／DUP），capture 範圍內鹼基相互重疊 ≥70%，或整個事件落在對方事件內。`
+    + `≥${pct}% 且 ≥${info.min_carriers || 3} 人為院內常見。只計 2026-11-30 alt-aware 修正後二級與三級都重跑的個案。`
+    + `院內常見預設隱藏；本個案標 1／2／C 或判為 P／LP，或其他個案把同一事件標為 1，則照常顯示。`;
 }
 
 function _cnvSvCompareImpact(a, b, tier) {
@@ -8116,14 +8393,21 @@ function _cnvSvImpactToolbar(tier, allIds) {
     noncoding: "明確只有 UTR 或內含子受影響，沒有編碼外顯子或近剪接位置影響。",
     unknown: "位置或斷點註解不足，無法可靠歸類；這不代表 ACMG 的 VUS 分類。",
   };
+  const commonCount = tier.startsWith("CNV-") && state.data?.cnv_recurrence?.enabled
+    ? allIds.filter(id => _cnvSvIsCommon(_cnvSvVariantById(id))).length : 0;
+  const commonBox = commonCount
+    ? `<label class="cnv-sv-common-filter" title="${escapeAttr(_cnvSvRecurrenceTip() + "\n不勾選時隱藏院內常見事件。")}"><input type="checkbox" data-impact="common" ${filter.common ? "checked" : ""}>
+        院內常見 <span>(${commonCount} / ${allIds.length})</span></label>`
+    : "";
   box.innerHTML = `<fieldset aria-label="CNV/SV impact filters">
     ${Object.entries(CNV_SV_IMPACT_LABELS).filter(([key]) => key !== "unknown" || counts.unknown > 0)
       .map(([key, label]) => `<label title="${hints[key]}"><input type="checkbox" data-impact="${key}" ${filter[key] ? "checked" : ""}>
         ${label} <span>(${counts[key]} / ${allIds.length})</span></label>`).join("")}
+    ${commonBox}
     </fieldset>`;
   box.addEventListener("change", event => {
     const key = event.target.dataset.impact;
-    if (!(key in CNV_SV_IMPACT_LABELS)) return;
+    if (!(key in CNV_SV_IMPACT_LABELS) && key !== "common") return;
     filter[key] = event.target.checked;
     renderCnvSvTabBar();
   });
@@ -8997,6 +9281,7 @@ function _renderCnvSvHeader(v, id, opts) {
     ${statusSel}
     <span class="cnv-sv-source-tag">${sourceLabel}</span>
     ${typeChip}
+    ${_cnvSvIsCommon(v) ? `<span class="badge badge-inhouse-common" title="${escapeAttr(_cnvSvRecurrenceTip())}">院內常見</span>` : ""}
     <span class="cnv-sv-pos">${escapeHtml(region)}<button class="btn-copy" data-copy="${escapeAttr(regionRaw)}" title="複製座標">${COPY_ICON_SVG}</button>
       ${lengthPart ? ` <span class="muted" style="font-size:11px">· ${escapeHtml(lengthPart)}</span>` : ""}
       ${cytoBoth ? ` <span class="muted" style="font-size:11px">· ${escapeHtml(cytoBoth)}</span>` : ""}
@@ -9057,6 +9342,10 @@ function _renderCnvSvDetailBox(v, id) {
     ? `${totalGenes}（疾病相關：${diseaseGenes}）`
     : "—";
 
+  const recInfo = state.data?.cnv_recurrence;
+  const recurrenceSpan = recInfo?.enabled && v.cnv_recurrence
+    ? `<span class="cnv-sv-recurrence"><strong>院內頻率（${escapeHtml(recInfo.group_label || "")}）</strong>${_annotationHint("院內頻率", [_cnvSvRecurrenceTip()])}<strong>:</strong> ${escapeHtml(_cnvSvRecurrenceText(v.cnv_recurrence))}</span>`
+    : "";
   const prioKind = String(v.source || "cnv").toLowerCase() === "sv" ? "sv" : "cnv";
   const prioRow = v.prio
     ? `<div class="cnv-sv-prio"><strong>In-house prioritization</strong>${_annotationHint("In-house prioritization", _prioHintLines(v, prioKind))}<strong>:</strong> <span class="prio-score">${escapeHtml(_prioScoreText(v, _cnvSvPrioRank(id)))}</span></div>`
@@ -9069,6 +9358,7 @@ function _renderCnvSvDetailBox(v, id) {
       <span><strong>基因型:</strong> ${escapeHtml(v.GT || "—")} (${escapeHtml(zyg)})${cn}</span>
       <span><strong>Filter:</strong> ${escapeHtml(filter)}</span>
       <span><strong>Qual:</strong> ${qual}</span>
+      ${recurrenceSpan}
     </div>
     ${reasoning}
     ${_renderCnvRescueEvidence(v)}
@@ -10289,16 +10579,64 @@ async function somaticDetail(runId) {
   renderSomaticJobPanel(data);
 }
 
+// Review prompts only. Match the exact GRCh38 allele across transcript choices.
+// GeneReviews: GNAS NBK274564, PIK3CA NBK153722, AKT1 NBK99495.
+const SOMATIC_IGV_HOTSPOTS = new Map([
+  ["20-58909365-C-T", "GNAS p.Arg201Cys"],
+  ["20-58909365-C-G", "GNAS p.Arg201Gly"],
+  ["20-58909365-C-A", "GNAS p.Arg201Ser"],
+  ["20-58909366-G-A", "GNAS p.Arg201His"],
+  ["20-58909366-G-T", "GNAS p.Arg201Leu"],
+  ["20-58909540-C-A", "GNAS p.Gln227Lys"],
+  ["20-58909541-A-T", "GNAS p.Gln227Leu"],
+  ["20-58909541-A-G", "GNAS p.Gln227Arg"],
+  ["20-58909542-G-T", "GNAS p.Gln227His"],
+  ["3-179218294-G-A", "PIK3CA p.Glu542Lys"],
+  ["3-179218303-G-A", "PIK3CA p.Glu545Lys"],
+  ["3-179234297-A-G", "PIK3CA p.His1047Arg"],
+  ["3-179234297-A-T", "PIK3CA p.His1047Leu"],
+  ["14-104780214-C-T", "AKT1 p.Glu17Lys"],
+]);
+
+function somaticAltCount(pair) {
+  // The worker splits multiallelic records before exporting REF,ALT pairs.
+  const match = /^\d+,\s*(\d+)$/.exec(String(pair ?? "").trim());
+  const count = match ? Number(match[1]) : null;
+  return Number.isSafeInteger(count) ? count : null;
+}
+
+function somaticIgvReason(entry) {
+  const v = entry.variant;
+  if (v?.somatic_filter?.trim() !== "orientation") return "";
+  const qc = v.somatic_qc || {};
+  const alt = somaticAltCount(v.AD);
+  const f1 = somaticAltCount(qc.F1R2);
+  const f2 = somaticAltCount(qc.F2R1);
+  const tlod = Number(String(qc.TLOD ?? "").trim());
+  if (!(alt >= 5 && Number.isFinite(tlod) && tlod >= 10 && f1 >= 1 && f2 >= 1)) return "";
+  const hotspot = SOMATIC_IGV_HOTSPOTS.get(entry.id.replace(/^chr/i, "").toUpperCase());
+  const evidence = [_isClinvarPlp(v) && "ClinVar P/LP", hotspot && `已知熱點 ${hotspot}`].filter(Boolean);
+  if (!evidence.length) return "";
+  return `${evidence.join("、")} · 僅 orientation · ALT ${alt} · TLOD ${tlod} · ALT F1R2/F2R1 ${f1}/${f2}`;
+}
+
 function renderSomaticCandidates(data, runId) {
   const list = document.getElementById("somatic-candidates-list");
-  const rows = data.candidate_variants || [];
+  const priority = [], others = [];
+  for (const entry of data.candidate_variants || []) {
+    const reason = somaticIgvReason(entry);
+    (reason ? priority : others).push({ entry, reason });
+  }
+  const rows = priority.concat(others);
+  const notice = priority.length ? `，其中 ${priority.length} 個建議 IGV 確認` : "";
   document.getElementById("somatic-candidates-summary").textContent =
-    `${rows.length} 個候選；PASS 直接納入主畫面，其他 FILTER 可在卡片上人工加入判讀。`;
+    `${rows.length} 個候選${notice}。PASS 直接納入主畫面，其他 FILTER 可在卡片上人工加入判讀。`;
   list.innerHTML = "";
-  rows.forEach((entry, index) => {
+  rows.forEach(({ entry, reason }, index) => {
     const wrapper = document.createElement("section");
     wrapper.className = "somatic-candidate-item";
     wrapper.innerHTML = `<div class="somatic-candidate-action">
+      ${reason ? `<span class="somatic-igv-hint" title="${escapeAttr(reason)}"><span aria-hidden="true">🟠</span> 建議 IGV 確認</span>` : ""}
       <strong>${entry.included ? "已納入主畫面" : "尚未納入"}</strong>
       ${entry.included ? "" : `<button type="button" class="btn btn-primary somatic-include" data-run="${escapeAttr(runId)}" data-vid="${escapeAttr(entry.id)}">加入判讀</button>`}
     </div>`;
@@ -10320,7 +10658,9 @@ async function somaticCandidatesOpen(runId) {
   if (sid !== somaticSampleId()) return;
   somaticUi.candidateRun = runId;
   renderSomaticCandidates(data, runId);
-  document.getElementById("somatic-candidates-modal").classList.remove("hidden");
+  const modal = document.getElementById("somatic-candidates-modal");
+  if (modal.classList.contains("hidden")) modal.querySelector(".somatic-candidates-card").scrollTop = 0;
+  modal.classList.remove("hidden");
 }
 
 document.addEventListener("change", event => {
@@ -10452,7 +10792,9 @@ async function loadReferenceVersions() {
     const data = await resp.json();
     const updateCell = (r) => r.action === "hpo_update"
       ? `<button type="button" id="btn-hpo-update" class="btn btn-ghost references-action admin-only" title="下載最新 HPO、重建表型查表與知識庫並啟用（限管理者）">更新 HPO</button>`
-      : escapeHtml(r.update || "");
+      : r.action === "litvar2_update"
+        ? `${escapeHtml(r.update || "")} <button type="button" id="btn-litvar2-update" class="btn btn-ghost references-action admin-only" title="下載官方 LitVar2 bulk JSON（約 1.8 GB）並重建本地 SQLite（限管理者）">更新 LitVar2</button>`
+        : escapeHtml(r.update || "");
     const items = data.items || [];
     const half = Math.ceil(items.length / 2);
     const table = (rows) => `<table class="references-table"><thead><tr><th>資料庫</th><th>版本</th><th>更新方式</th></tr></thead><tbody>${
@@ -10460,6 +10802,7 @@ async function loadReferenceVersions() {
     }</tbody></table>`;
     host.innerHTML = `<div class="references-grid">${table(items.slice(0, half))}${table(items.slice(half))}</div>`;
     if (_hpoUpdateState) renderHpoUpdateState(_hpoUpdateState);
+    if (_litvar2State) renderLitvar2State(_litvar2State);
   } catch (e) {
     host.innerHTML = `<div class="muted">資料庫版本載入失敗：${escapeHtml(e.message || String(e))}</div>`;
   }
@@ -10521,6 +10864,63 @@ async function startHpoUpdate() {
   }
   renderHpoUpdateState(await resp.json());
   _hpoUpdateTimer = setTimeout(pollHpoUpdate, 1500);
+}
+
+// LitVar2 update (moved from the 三級 modal to the 資料庫版本 panel).
+let _litvar2Timer = null;
+let _litvar2State = null;
+
+function renderLitvar2State(st) {
+  _litvar2State = st;
+  const btn = document.getElementById("btn-litvar2-update");
+  const label = document.getElementById("litvar2-update-status");
+  const running = !!st?.running;
+  if (btn) {
+    btn.disabled = running || !!st?.offline;
+    btn.textContent = running ? "更新中…" : "更新 LitVar2";
+    btn.title = st?.offline && !running ? "這台主機沒有對外網路，請到 DGM 的網頁更新"
+      : "下載官方 LitVar2 bulk JSON（約 1.8 GB）並重建本地 SQLite（限管理者）";
+  }
+  if (!label) return;
+  const version = st?.dataset_date || st?.database?.dataset_date || "";
+  if (running) {
+    const percent = Number.isFinite(Number(st.percent)) ? ` ${Math.round(Number(st.percent))}%` : "";
+    const records = Number(st.indexed || st.processed || 0);
+    label.textContent = `LitVar2 更新中：${st.step || "準備中"}${percent}${records ? ` · ${records.toLocaleString()} records` : ""}`;
+  } else if (st?.state === "failed") {
+    label.textContent = `LitVar2 上次更新失敗：${st.error || "請查看 update.log"}${version ? `；目前仍使用 ${version}` : ""}`;
+  } else {
+    label.textContent = "";
+  }
+}
+
+async function pollLitvar2Update() {
+  clearTimeout(_litvar2Timer);
+  try {
+    const resp = await fetch(`${API_BASE}/dragen/litvar2`, { cache: "no-store", credentials: "same-origin" });
+    if (!resp.ok) return;              // not logged in: keep quiet on the home page
+    const st = await resp.json();
+    const wasRunning = !!(_litvar2State && _litvar2State.running);
+    renderLitvar2State(st);
+    if (st.running) {
+      _litvar2Timer = setTimeout(pollLitvar2Update, 5000);
+    } else if (wasRunning) {
+      loadReferenceVersions();
+    }
+  } catch { /* offline */ }
+}
+
+async function startLitvar2Update() {
+  if (!confirm("LitVar2 官方 bulk 壓縮檔約 1.8 GB，將在背景下載並重建本地 SQLite。確定開始？")) return;
+  const resp = await fetch(`${API_BASE}/dragen/litvar2/update`, { method: "POST", credentials: "same-origin" });
+  if (resp.status === 401) { showLoginModal(); return; }
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    alert(typeof body.detail === "string" ? body.detail : `LitVar2 更新無法啟動（${resp.status}）`);
+    return;
+  }
+  renderLitvar2State(await resp.json());
+  _litvar2Timer = setTimeout(pollLitvar2Update, 1500);
 }
 
 function splitWelcomeVersionMarkdown(text) {
@@ -12888,6 +13288,7 @@ async function bootAfterAuth() {
     hideSampleLoading();
   }
   _fetchUnregisteredSamples().catch(() => {});
+  pollLitvar2Update();
   // Probe whether the EMR client_id is configured server-side. The
   // 🔄 EMR sync button stays hidden when disabled so the UI doesn't
   // dangle a button that would only ever 503.
@@ -12906,8 +13307,10 @@ async function bootAfterAuth() {
   loadAnalysisFlow();
   loadReferenceVersions();
   pollHpoUpdate();
+  pollLitvar2Update();
   document.getElementById("reference-versions-content")?.addEventListener("click", (ev) => {
     if (ev.target.closest("#btn-hpo-update")) startHpoUpdate();
+    if (ev.target.closest("#btn-litvar2-update")) startLitvar2Update();
   });
   updateWelcomeVisibility();
   setupSnvDisplayFilters();
@@ -13105,6 +13508,14 @@ document.addEventListener("keydown", ev => {
       ev.preventDefault();
       ev.stopImmediatePropagation();
       hideModal("category-manager-modal");
+      return;
+    }
+    // Stacked list modals (待分析清單、刪除重複二級) close alone and keep
+    // the 二級／三級／檔案清單 modal underneath open.
+    const stacked = document.querySelector(".analysis-queue-modal:not(.hidden)");
+    if (stacked) {
+      ev.preventDefault();
+      stacked.classList.add("hidden");
       return;
     }
     document.querySelectorAll(".modal:not(.hidden):not(#sample-loading-modal):not(#report-conflict-modal)").forEach(m => m.classList.add("hidden"));
@@ -15114,7 +15525,6 @@ const _DRAGEN_STATE = {
   lastProgressPct: 0,   // keep progress visually monotonic across polling races
   pollTimer: null,
   recoverTimer: null,
-  litvarPollTimer: null,
 };
 
 const DRAGEN_INHOUSE_WGS_SIZE_THRESHOLD = 100 * 1024 * 1024;
@@ -15456,77 +15866,6 @@ async function loadDragenVcfList({ force = false } = {}) {
   dragenInput.placeholder  = "輸入 sample / run / path 搜尋";
 }
 
-function _dragenRenderLitvar2Status(status) {
-  const el = document.getElementById("dragen-litvar2-status");
-  const btn = document.getElementById("dragen-litvar2-update-btn");
-  if (!el || !btn) return;
-  const running = !!status?.running;
-  btn.disabled = running || !!status?.offline;
-  btn.textContent = running ? "更新 LitVar2 中…" : "更新 LitVar2";
-  btn.title = status?.offline && !running ? "這台主機沒有對外網路，請到 DGM 的網頁更新" : "";
-  const database = status?.database || {};
-  const version = status?.dataset_date || database.dataset_date || "";
-  if (running) {
-    const step = String(status.step || "running");
-    const percent = Number.isFinite(Number(status.percent))
-      ? ` ${Math.round(Number(status.percent))}%`
-      : "";
-    const records = Number(status.indexed || status.processed || 0);
-    const recordText = records ? ` · ${records.toLocaleString()} records` : "";
-    el.textContent = `LitVar2：${step}${percent}${recordText}`;
-    return;
-  }
-  if (status?.state === "failed") {
-    el.textContent = `LitVar2 更新失敗：${status.error || "請查看 update.log"}${version ? `；目前仍使用 ${version}` : ""}`;
-    return;
-  }
-  if (database.available) {
-    const count = Number(database.record_count || 0);
-    el.textContent = `LitVar2 本地資料庫：${version || "版本日期不明"}${count ? ` · ${count.toLocaleString()} variants` : ""}`;
-    return;
-  }
-  el.textContent = "LitVar2 本地資料庫尚未建立；可按「更新 LitVar2」下載官方 bulk 資料。";
-}
-
-async function loadLitvar2Status() {
-  const status = await apiFetch("/dragen/litvar2");
-  _dragenRenderLitvar2Status(status);
-  if (status?.running) _dragenStartLitvar2Polling();
-  return status;
-}
-
-function _dragenStartLitvar2Polling() {
-  if (_DRAGEN_STATE.litvarPollTimer) return;
-  const tick = async () => {
-    try {
-      const status = await apiFetch("/dragen/litvar2");
-      _dragenRenderLitvar2Status(status);
-      if (!status?.running && _DRAGEN_STATE.litvarPollTimer) {
-        clearInterval(_DRAGEN_STATE.litvarPollTimer);
-        _DRAGEN_STATE.litvarPollTimer = null;
-      }
-    } catch (_e) {}
-  };
-  _DRAGEN_STATE.litvarPollTimer = setInterval(tick, 5000);
-}
-
-async function _dragenUpdateLitvar2() {
-  if (!confirm("LitVar2 官方 bulk 壓縮檔約 1.8 GB，將在背景下載並重建本地 SQLite。確定開始？")) return;
-  const btn = document.getElementById("dragen-litvar2-update-btn");
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = "啟動中…";
-  }
-  try {
-    const status = await apiFetch("/dragen/litvar2/update", { method: "POST" });
-    _dragenRenderLitvar2Status(status);
-    if (status?.running) _dragenStartLitvar2Polling();
-  } catch (e) {
-    alert("LitVar2 更新啟動失敗：" + (e?.message || e));
-    try { await loadLitvar2Status(); } catch (_e) {}
-  }
-}
-
 function _dragenSetJob(state) {
   const isNewJob = state?.job_id && state.job_id !== _DRAGEN_STATE.job?.job_id;
   _DRAGEN_STATE.job = state;
@@ -15716,6 +16055,12 @@ function _dragenJobStepLabel(state) {
   const step = String(state?.step || "");
   if (step === "post-processing:prs") return `PRS 後處理 · ${state.prs_sample || ''} · ${state.prs_phase || '準備中'}`;
   if (step === "post-processing:cnv-rescue") return "DRAGEN CNV 整合註解";
+  if (step === "flank-rescue") {
+    const fr = state?.flank_rescue_progress || {};
+    if (fr.annotating) return "flank rescue · 三級註解";
+    const total = Number(fr.total);
+    return Number.isFinite(total) && total > 0 ? `flank rescue · ${Number(fr.done) || 0}/${total}` : "flank rescue";
+  }
   if (step !== "nextflow" && !step.startsWith("nextflow:")) return step;
   const current = state?.nextflow_current;
   if (!current?.step) return step;
@@ -15767,6 +16112,7 @@ function _dragenProgressPercent(state) {
     "nextflow:acmg-classify": 76,
     "nextflow:vep-annotate-done": 52,
     "copy-pipeline-tsv": 82,
+    "flank-rescue": 82,
     "prepare-postprocessing": 82,
     "post-processing": 82,
     "promote-output": state.with_prs ? 95 : 99,
@@ -15983,10 +16329,7 @@ function setupDragenButton() {
   if (!btn) return;
   btn.addEventListener("click", async () => {
     showModal("dragen-modal");
-    await Promise.all([
-      loadDragenVcfList(),
-      loadLitvar2Status().catch(() => null),
-    ]);
+    await loadDragenVcfList();
   });
   _dragenWireCombobox("inhouse");
   _dragenWireCombobox("dragen");
@@ -16004,7 +16347,6 @@ function setupDragenButton() {
     try { await loadDragenVcfList({ force: true }); }
     finally { if (b) { b.disabled = false; b.textContent = "↻ 更新索引"; } }
   });
-  document.getElementById("dragen-litvar2-update-btn")?.addEventListener("click", _dragenUpdateLitvar2);
   document.getElementById("dragen-start-btn")?.addEventListener("click", _dragenStart);
   document.getElementById("dragen-add-folder-btn")?.addEventListener("click", _dragenAddDirectoryToBatch);
   document.getElementById("dragen-add-batch-btn")?.addEventListener("click", _dragenAddCurrentToBatch);
@@ -16245,6 +16587,28 @@ function setupPipelineList() {
 // Wire it up at boot — sits alongside setupCombobox / setupGeneSearch.
 document.addEventListener("DOMContentLoaded", () => {
   setupFileInventory({apiFetch, showModal, icons: {copy: COPY_ICON_SVG}});
+  setupAnalysisQueue({
+    apiFetch, showModal, hideModal, copyToClipboard,
+    secondary: { addRow: _secondaryAddRow, render: _secondaryRenderBatch },
+    tertiary: {
+      build: _dragenBuildSample, add: _dragenAddSampleToBatch,
+      locked: _dragenBatchLocked, render: _dragenRenderBatch,
+    },
+    notify: (kind, message) => {
+      const list = document.getElementById(kind === "secondary" ? "secondary-batch-list" : "dragen-batch-list");
+      if (!list) return;
+      let note = list.previousElementSibling;
+      if (!note?.classList.contains("aq-import-note")) {
+        note = document.createElement("p");
+        note.className = "aq-import-note muted";
+        note.setAttribute("role", "status");
+        list.before(note);
+      }
+      note.textContent = message;
+      clearTimeout(note._timer);
+      note._timer = setTimeout(() => { note.textContent = ""; }, 8000);
+    },
+  });
   setupHostSettings();
   try { setupSecondaryButton(); } catch (_e) {}
   try { setupDragenButton(); } catch (_e) {}

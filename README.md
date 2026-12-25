@@ -1,5 +1,27 @@
 # NGS 分析平台 (NGS-UI)
 
+**v10.152** 三級進度條加入 flank rescue 階段（Nextflow 與後處理之間，依完成例數與預估時間前進，時間從每次執行學習）；原本整段停在同一個百分比。
+
+**v10.151** flank rescue 先篩檢：每例先用 samtools 數 3,151 個位點上帶 ClinVar ALT 的 read，≥4 條的位點才跑 HaplotypeCaller／DeepVariant（只跑那幾個位點的視窗，兩者同時跑），沒有的個案不跑。
+
+**v10.150** Somatic 候選視窗將「🟠 建議 IGV 確認」排在前面。僅當 FILTER 只有 `orientation`、AD 的 ALT ≥ 5、TLOD ≥ 10、F1R2 和 F2R1 各有至少 1 個 ALT，且 ClinVar 為 P／LP 或符合下列熱點才提醒。這些是人工複核的提示門檻，不改變 PASS、FILTER、人工納入或 IGV 驗證結果。將滑鼠移到提示可查看原因。更新前端後重新整理即可套用舊資料。
+
+熱點以 GRCh38 精確等位變異比對，清單在 `frontend/app.js` 的 `SOMATIC_IGV_HOTSPOTS`。首版參照 GeneReviews，涵蓋 [GNAS](https://www.ncbi.nlm.nih.gov/books/NBK274564/) Arg201、Gln227 的 9 個替換，[PIK3CA](https://www.ncbi.nlm.nih.gov/books/NBK153722/) Glu542Lys、Glu545Lys、His1047Arg、His1047Leu 與 [AKT1](https://www.ncbi.nlm.nih.gov/books/NBK99495/) Glu17Lys。其他基因仍可透過 ClinVar P／LP 觸發提醒。清單未涵蓋所有致病熱點。
+
+**v10.149** Documents 上傳、貼上或修改 TXT 時會自動移除 EMR 文字中的隱藏 DEL 字元，將垂直定位與換頁轉為換行。保留原有換行和 Tab。仍會拒絕無效的 UTF-8、其他不支援的控制字元及清理後的空白內容。更新後端服務即可生效，已存文件不變。
+
+**v10.148** Secondary findings 套用主畫面的院內常見隱藏規則；院內常見清單上的變異即使 ClinVar P/LP 也不預設勾選、健檢報告不自動帶入。
+
+**v10.147** SNV 院內常見：其他個案標為 1（Causative）的同一變異，在新個案照常顯示、排序也不扣分（比照 CNV；標 2 或 C 不算；在院內常見清單者仍隱藏與扣分）。
+
+**v10.146** 手動清單分 WES／WGS：「院內常見清單」與「真實致病變異清單」（原「不扣分清單」）各自分 WES 與 WGS（WGS 含 TITAN-WGS），只套用到同一種檢測的個案；卡片「+」選單改為每份清單 WES／WGS 兩個勾選，設定頁可選 WES、WGS 或兩者。gnomAD 東亞倍數維持 3。
+
+**v10.145** 院內常見扣分：WES 帶有比例第二級由 10% 改 5%（WGS AF 同為 2%／5%）；不再因 ClinVar ≥2★ P/LP 一律不扣，改為院內頻率低於 3 倍 gnomAD 東亞 AF 才不扣（另有 ClinGen BA1 例外清單）。新增管理者維護的「院內常見清單」（caller 常漏叫的點位，一律扣 8 點並隱藏）與「不扣分清單」（真實常見變異），在「設定 → 院內常見清單」或卡片 1/2/C/0 旁的「+」編輯；`scripts/inhouse_common_review.py` 唯讀比較 2 倍與 3 倍。ACMG 規則 `ngsui-acmg-v1.22`：PVS1 為 Very strong 時 PM2 才降為 Supporting；PM2 理由移除「（ACMG 2015 原文；也可能是覆蓋不足）」。部署後 `build_engine_results.py --all --force`。
+
+**v10.144** 待分析清單：二級與三級視窗「待分析清單」列出需要跑或重跑的 YYW／YYWE 檢體（規則同 CNV 院內頻率），勾選後「帶入」批次（二級可依研究／自費與原因勾選篩選）；每次二級／三級跑完與每天自動更新（`data/analysis_queue.json`）。檔案清單「刪除重複二級」產生在 DGM／DGX 以 sudo 執行的刪除指令（三級使用中的資料夾不能刪）。「更新 LitVar2」移到首頁資料庫版本；三級 PGx 預設不勾。
+
+**v10.143** CNV 院內頻率（NCKUH WES gCNV）：只計 2026-11-30 alt-aware 修正後二級＋三級都重跑的 YYW／YYWE 個案，依新／舊試劑分兩群各自計算，同群滿 100 人才顯示；≥2% 且 ≥3 人標「院內常見」並預設隱藏（本個案判讀者 1/2/C 或手動 P/LP 照常顯示；其他個案把同一事件標為 1 也照常顯示）。三級發布後自動更新，部署後以 `scripts/update_cnv_recurrence.py --all` 補算。
+
 **v10.140** In-house ACMG 規則升 `ngsui-acmg-v1.21`：開啟 PM6（從 ClinVar 推定 de novo），PS4 與 PM6 可同時給（ClinGen SVI de novo 建議原文沒有限制兩者同時使用）。部署後需 `build_engine_results.py --all --force` 重算。
 
 **v10.139** PM6 選項（仍預設關閉）加兩個條件：PM2 要成立（同 PS4），院內重複出現的變異不給（即使 ClinVar 為 P/LP）。另有「PS4 與 PM6 只計較強者」選項。比較 `validate_engine.py --rule-variants pm6_on,pm6_on_loose,pm6_on_ps4x`。
@@ -338,6 +360,8 @@ python3 -m pip install -r backend/requirements.txt
 
 # 3. Redis（背景工作佇列需要；沒有的話 Exomiser/LIRICAL 重跑會無法 enqueue）
 #    sudo apt install redis-server && sudo systemctl enable --now redis
+#    套件與工具版本盤點、B200 Docker 映像（deploy/docker/）、不用 sudo 的啟動方式
+#    （install_ngs_ui_service.py --user-unit）見 docs/ops/RUNTIME_INVENTORY.md。
 
 # 4. （正式環境）把 runtime state 移出 repo；舊三級個案另用
 #    scripts/migrate_tertiary_output_layout.py 做 canary 後批次遷移。

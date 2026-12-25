@@ -530,12 +530,18 @@ def _apply_vcep(evidence: list, spec: dict, rb: dict) -> None:
 
 
 def _pm2_with_pvs1(evidence: list, rb: dict) -> None:
-    """PVS1 + PM2_Moderate would reach Pathogenic (10 points) on its own; ClinGen
-    counts PM2 as Supporting next to PVS1 so that the pair stays Likely pathogenic."""
-    target = (rb.get("pm2") or {}).get("with_pvs1_strength")
-    if not target or not any(e.code == "PVS1" and e.status == "met" for e in evidence):
-        return
+    """PVS1 (Very strong) + PM2_Moderate would reach Pathogenic (10 points) on its
+    own; PM2 then counts as Supporting so that the pair stays Likely pathogenic.
+    From rule v1.22 only next to a Very strong PVS1 (``pm2.with_pvs1_min_strength``):
+    with PVS1_Strong / Moderate the pair cannot reach Pathogenic, so PM2 keeps
+    its strength.  Without the key, any met PVS1 downgrades PM2 (v1.21 and before)."""
+    pm2cfg = rb.get("pm2") or {}
+    target = pm2cfg.get("with_pvs1_strength")
     rank = {"supporting": 1, "moderate": 2, "strong": 3, "very_strong": 4}
+    floor = rank.get(pm2cfg.get("with_pvs1_min_strength") or "supporting", 1)
+    if not target or not any(e.code == "PVS1" and e.status == "met" and rank.get(e.strength, 0) >= floor
+                             for e in evidence):
+        return
     for e in evidence:
         if e.code == "PM2" and e.status == "met" and rank.get(e.strength, 0) > rank.get(target, 0):
             e.reason += f"（與 PVS1 同時成立，以 {STRENGTH_LABEL[target]} 計，避免只靠這兩條就達致病）"
@@ -1344,7 +1350,7 @@ def evaluate_variant(rows, context: Context | None = None, rulebook: dict | None
         p_af = pm2_freq["max_af"]                     # same as BA1 / BS1 unless fallback_scope is "pm2"
         if not p_af:                                # missing or 0 in every large population database
             evidence.append(_met("PM2", pm2cfg.get("absent_strength", "supporting"),
-                                 "未在族群資料庫出現（ACMG 2015 原文；也可能是覆蓋不足）", rb))
+                                 "未在族群資料庫出現", rb))
         elif p_af <= limit:
             # an expert-panel threshold: its own strength applies (_apply_vcep caps to the spec)
             low = (pm2cfg.get("absent_strength") if vcep_limit

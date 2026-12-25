@@ -838,6 +838,11 @@ def delete_pipeline_output(sample_id: str) -> dict:
         recurrence.update_locked([], remove=[sample_id])
     except Exception:  # noqa: BLE001 — the recurrence table is rebuilt by its CLI
         pass
+    try:
+        from . import cnv_recurrence
+        cnv_recurrence.update_locked([], remove=[sample_id])
+    except Exception:  # noqa: BLE001 — scripts/update_cnv_recurrence.py --all rebuilds it
+        pass
     return result
 
 

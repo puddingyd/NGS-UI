@@ -1,0 +1,32 @@
+# Platform Python packages: pip freeze of the DGM venv (Python 3.12.3),
+# 2026-12-15. DGX has the same versions.
+annotated-types==0.7.0
+anyio==4.13.0
+bcrypt==5.0.0
+click==8.3.3
+et_xmlfile==2.0.0
+fastapi==0.115.5
+h11==0.16.0
+httptools==0.7.1
+idna==3.13
+itsdangerous==2.2.0
+lxml==6.1.0
+numpy==2.5.5
+openpyxl==3.1.5
+pillow==10.4.0
+polars==1.42.1
+polars-runtime-32==1.42.1
+pydantic==2.10.3
+pydantic_core==2.27.1
+python-docx==1.1.2
+python-dotenv==1.2.2
+python-multipart==0.0.20
+PyYAML==6.0.2
+redis==5.2.0
+rq==1.16.2
+starlette==0.41.3
+typing_extensions==4.15.0
+uvicorn==0.32.1
+uvloop==0.22.1
+watchfiles==1.1.1
+websockets==16.0

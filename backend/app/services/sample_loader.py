@@ -1371,7 +1371,8 @@ def _promote_engine_to_inhouse(variants: dict) -> None:
 def _apply_inhouse_common_search(variants: dict, *, sample_id: str, test_type: str, meta: dict) -> None:
     """Gene search: mark 院內常見 and apply the ranking penalty to In-house → GeneBe points."""
     try:
-        inhouse_common.annotate(variants, sample_id=sample_id, test_type=test_type, mrn=meta.get("mrn") or "")
+        inhouse_common.annotate(variants, sample_id=sample_id, test_type=test_type, mrn=meta.get("mrn") or "",
+                                genome_build=meta.get("genome_build") or "hg38")
     except Exception as exc:  # noqa: BLE001
         print(f"[inhouse-common] search annotate failed sample={sample_id}: {type(exc).__name__}: {exc}", flush=True)
     for variant in variants.values():
@@ -1508,6 +1509,7 @@ def _apply_effective_acmg(
         sample_id=sample_id,
         test_type=_effective_test_type(meta, sample_id, default="WES"),
         mrn=meta.get("mrn") or "",
+        genome_build=genome_build,
     )
     common_elapsed = time.perf_counter() - common_started
     for variant_id, variant in list(variants.items()):
@@ -2253,6 +2255,20 @@ def _prioritize_mito(sample_id: str, hpo_list, variants: dict, categories: dict)
     return info
 
 
+def _cnv_recurrence(sample_id: str, variants: dict) -> dict:
+    """In-house CNV frequency (院內頻率); never breaks CNV loading."""
+    started = time.perf_counter()
+    try:
+        from . import cnv_recurrence
+        info = cnv_recurrence.annotate(sample_id, variants)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[cnv-recurrence] failed sample={sample_id}: {type(exc).__name__}: {exc}", flush=True)
+        info = {"enabled": False, "reason": f"院內 CNV 頻率計算失敗（{type(exc).__name__}）", "merges": {}}
+    _log_perf("sample.cnv_recurrence", started, sample=sample_id, enabled=info.get("enabled"),
+              group=info.get("group"), patients=info.get("patients"))
+    return info
+
+
 def load_sample_cnv_sv(sample_id: str, version: str | None = None) -> dict | None:
     """Staged loader: just the CNV/SV side-channels for a sample.
     {cnv_variants, cnv_categories, sv_variants, sv_categories} or None."""
@@ -2294,6 +2310,7 @@ def load_sample_cnv_sv(sample_id: str, version: str | None = None) -> dict | Non
         "cnv_variants": cnv_variants, "cnv_categories": cnv_categories,
         "sv_variants": sv_variants,   "sv_categories": sv_categories,
         "cnv_prioritization": cnv_prio, "sv_prioritization": sv_prio,
+        "cnv_recurrence": _cnv_recurrence(sample_id, cnv_variants),
     }
 
 
@@ -2323,7 +2340,8 @@ def load_sample_cnv(sample_id: str, version: str | None = None) -> dict | None:
         variants=len(cnv_variants),
     )
     cnv_prio = _prioritize_events(sample_id, hpo_list, cnv_variants, cnv_categories, "cnv")
-    return {"cnv_variants": cnv_variants, "cnv_categories": cnv_categories, "cnv_prioritization": cnv_prio}
+    return {"cnv_variants": cnv_variants, "cnv_categories": cnv_categories, "cnv_prioritization": cnv_prio,
+            "cnv_recurrence": _cnv_recurrence(sample_id, cnv_variants)}
 
 
 def load_sample_sv(sample_id: str, version: str | None = None) -> dict | None:

@@ -14,6 +14,14 @@ def main():
     meta = views["meta"]
     print(f"shared file index refreshed: samples={meta['sample_count']} "
           f"generation={meta['generation']} updated_at={meta['updated_at']}")
+    # 待分析清單 uses the new index (secondary / tertiary modals).
+    try:
+        from ..services import analysis_queue
+        queue = analysis_queue.refresh()
+        print(f"analysis queue refreshed: secondary={len(queue['secondary'])} "
+              f"tertiary={len(queue['tertiary'])} duplicates={len(queue['duplicates'])}")
+    except Exception as exc:  # noqa: BLE001 - the inventory itself succeeded
+        print(f"analysis queue refresh failed: {exc}")
     return 0
 
 
