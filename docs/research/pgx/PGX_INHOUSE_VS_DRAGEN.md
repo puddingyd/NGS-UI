@@ -515,6 +515,17 @@ CYP2B6 `*1/*9` 對 `*1/*6` 查證後不加（見上方更正）。另修正 NAT2
 
 下一步：以 v2 對 1,926 例 `--rescore-only` 重算，看 45 筆是否恢復到與人工方向一致、表型相同組是否不再大量偏向 in-house，再決定是否接到畫面。
 
+### 2026-12-25：DRAGEN 點位與 star allele 頻率（`dragen_site_frequency.py`，待伺服器執行）
+
+使用者要求以 DRAGEN 資料輸出各藥物基因的點位比例（Markdown）。做法：
+- 位點：PharmCAT 3.2.0 用來判讀的 22 個基因、1,206 個位置（定義版本 2026-02-09-10-28，`build_pharmcat_site_alleles.py` 由 PharmCAT GitHub v3.2.0 的 `*_translation.json` 產生 `pharmcat_site_alleles.json`，含每個 ALT 對應的 named allele），伺服器不需上網。
+- 每例以 `bcftools query -R` 讀 DRAGEN hard-filtered gVCF：該位置有變異紀錄用其基因型，被參考區塊涵蓋算 REF/REF，沒有紀錄算沒有資料，被前面開始的變異涵蓋另計；只有 FILTER PASS 列入頻率，未通過過濾另計（含其中帶 ALT 的人數）。ALT 與 PharmCAT 定義不同者列為「其他 ALT」。
+- AF＝ALT 等位基因數 ÷ 可判讀等位基因數（男性 chrX 一個）；帶有＝至少一個 ALT 的人數比例。
+- 另由 targeted.json 統計各基因 star allele、diplotype 與 DRAGEN 表型（CYP2D6／CYP2B6 取最上層物件；多個可能結果另計）。
+- 輸出 `pgx_batch_26T/dragen_frequency/`：`dragen_pgx_frequency.md`（不含檢體編號）、`site_frequency.tsv`、`star_alleles.tsv`、`diplotypes.tsv`、`phenotypes.tsv`、`errors.tsv`（含檢體編號，只留伺服器），每例觀察存 `obs/`，`--report-only` 可重出報告。
+
+結果：待執行。
+
 ## 6. 不一致原因整理（隨全量結果更新）
 
 | 基因 | 原因 | 類別 | 處理 |
@@ -581,6 +592,7 @@ CYP2B6 `*1/*9` 對 `*1/*6` 查證後不加（見上方更正）。另修正 NAT2
 10. HLA：以已發布的 OptiType 結果統計 HLA-A／HLA-B 頻率與分型成功率。
 11. ~~CYP2B6 `*1/*9` 對 `*1/*6` 6 筆（26T00513、26T00850、26T01105、26T01271、26T01627、26T01640）：看 DRAGEN hard-filtered VCF 在 chr19:41009358（rs2279343）的呼叫~~（2026-12-12 完成：DRAGEN VCF 兩位點皆 0/1 PASS，是 DRAGEN star allele 判讀沒有採用，見第 5 節）。
 12. CYP2D6 自動證據判讀：第一次伺服器結果已記錄（2026-12-14，規則 v1 有 11 筆與人工方向相反，原因是外顯子 9 轉換位點）；規則 v2 待使用者以 `--rescore-only` 重算，再決定是否接到平台畫面。26T01356 的 rs769258（*35）需重看人工判讀。
+13. DRAGEN 各藥物基因點位與 star allele 頻率（2026-12-25 使用者要求）：程式完成，待伺服器執行並上傳 `dragen_pgx_frequency.md`。
 
 ## 8. 決定紀錄
 
