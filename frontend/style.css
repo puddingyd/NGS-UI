@@ -1642,6 +1642,17 @@ body.titan-diagnostic-analysis-hidden #card-roh {
 }
 @keyframes litvar2-refresh-spin { to { transform: rotate(360deg); } }
 .litvar2-references { line-height: 1.45; }
+.litvar2-matched-name { color: #57606a; font-size: 11.5px; overflow-wrap: anywhere; }
+.litvar2-matched-name.is-uncertain { color: #9a6700; }
+.litvar2-match-warning {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: #fff8c5;
+  color: #9a6700;
+  font-size: 11px;
+  white-space: nowrap;
+}
 .litvar2-ambiguous-details > summary {
   color: #9a6700;
   cursor: pointer;

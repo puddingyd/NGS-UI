@@ -50,8 +50,20 @@ def _live(name: str) -> Path:
     return Path(value if value is not None else getattr(config, name))
 
 
-SCHEMA_VERSION = "2"
-SUPPORTED_SCHEMA_VERSIONS = {"1", SCHEMA_VERSION}
+# Schema 3 (2026-12-29): aliases are stored in identity form with a source
+# rank (1 = LitVar2 main name, 2 = text-mined synonym) so lookups can tell a
+# curated name from a noisy literature mention.
+SCHEMA_VERSION = "3"
+SUPPORTED_SCHEMA_VERSIONS = {"1", "2", SCHEMA_VERSION}
+ALIAS_PRIMARY = 1
+ALIAS_SYNONYM = 2
+# Match notes (LITVAR2_MATCH_NOTE): empty = names agree.
+NOTE_NAME_DIFFERS = "name_differs"
+NOTE_SYNONYM = "synonym"
+_PRIMARY_FIELDS = ("hgvs", "hgvs_prot", "name")
+_SECONDARY_FIELDS = ("all_hgvs", "synonyms")
+_COUNTED_ALIAS_RE = re.compile(r"^\s*\d+\s*\|\s*(.+)$")
+_RS_LEVEL_ID_RE = re.compile(r"(?i)^litvar@rs\d+##$")
 CHUNK_SIZE = 1024 * 1024
 DOWNLOAD_RETRIES = 4
 DOWNLOAD_TIMEOUT_SECONDS = 120
@@ -224,7 +236,42 @@ def normalize_hgvs_identity(value: str) -> str:
     body = text[2:].replace("(", "").replace(")", "")
     for three, one in _AA_THREE_TO_ONE.items():
         body = re.sub(three, one, body, flags=re.IGNORECASE)
-    return "P." + body.upper()
+    body = body.upper()
+    # One-letter stop written as X (p.R306X, p.Q12Rfsx5) equals p.R306*.
+    body = re.sub(r"(?<=\d)X$", "*", body)
+    body = body.replace("FSX", "FS*")
+    return "P." + body
+
+
+def hgvs_query_forms(value: str) -> list[str]:
+    """Alias strings to try for one HGVS value, across index schemas.
+
+    Schema 3 stores identity forms; schemas 1-2 stored ``normalize_hgvs``
+    (three-letter or one-letter protein as written, stop as X)."""
+    forms: list[str] = []
+    for form in (normalize_hgvs_identity(value), normalize_hgvs(value)):
+        if form and form not in forms:
+            forms.append(form)
+    identity = normalize_hgvs_identity(value)
+    if identity.startswith("P.") and "*" in identity:
+        legacy = identity.replace("FS*", "FSX")
+        legacy = re.sub(r"\*$", "X", legacy)
+        if legacy not in forms:
+            forms.append(legacy)
+    return forms
+
+
+_SUBSTITUTION_SITE_RE = re.compile(r"^([CGMNR]\.[0-9_+\-*]+[ACGTU]+)>([ACGTU]+)$")
+_PROTEIN_SITE_RE = re.compile(r"^(P\.[A-Z*]\d+)([A-Z*]+)$")
+
+
+def _allele_site(identity: str) -> tuple[str, str] | None:
+    """(site, change) for a simple substitution, e.g. C.799C>T -> (C.799C, T)."""
+    for pattern in (_SUBSTITUTION_SITE_RE, _PROTEIN_SITE_RE):
+        match = pattern.match(identity)
+        if match:
+            return match.group(1), match.group(2)
+    return None
 
 
 def _looks_hgvs(value: str) -> bool:
@@ -264,15 +311,69 @@ def _record_genes(record: dict) -> list[str]:
     return values
 
 
+def _field_hgvs(record: dict, field: str) -> list[str]:
+    values: list[str] = []
+    for text in _flatten_strings(record.get(field)):
+        counted = _COUNTED_ALIAS_RE.match(text)
+        if counted:  # all_hgvs entries are "<mentions>|<hgvs>"
+            text = counted.group(1)
+        if not _looks_hgvs(text):
+            continue
+        hgvs = normalize_hgvs(text)
+        if hgvs and hgvs not in values:
+            values.append(hgvs)
+    return values
+
+
 def _record_hgvs(record: dict) -> list[str]:
     values: list[str] = []
-    for field in ("hgvs", "hgvs_prot", "name", "all_hgvs", "synonyms"):
+    for field in _PRIMARY_FIELDS + _SECONDARY_FIELDS:
+        for hgvs in _field_hgvs(record, field):
+            if hgvs not in values:
+                values.append(hgvs)
+    return values
+
+
+def _record_primary_hgvs(record: dict) -> list[str]:
+    """Identity forms of LitVar2's own names for the record.
+
+    ``hgvs``/``hgvs_prot``/``name`` are LitVar2's normalized names; when a
+    record has none of them, its ``all_hgvs`` list is the best available."""
+    fields = _PRIMARY_FIELDS
+    if not any(_field_hgvs(record, field) for field in fields):
+        fields = ("all_hgvs",)
+    values: list[str] = []
+    for field in fields:
+        for hgvs in _field_hgvs(record, field):
+            identity = normalize_hgvs_identity(hgvs)
+            if identity and identity not in values:
+                values.append(identity)
+    return values
+
+
+def _record_display_name(record: dict) -> str:
+    names: list[str] = []
+    seen: set[str] = set()
+    for field in _PRIMARY_FIELDS:
         for text in _flatten_strings(record.get(field)):
+            text = text.strip()
             if not _looks_hgvs(text):
                 continue
-            hgvs = normalize_hgvs(text)
-            if hgvs and hgvs not in values:
-                values.append(hgvs)
+            key = normalize_hgvs_identity(text)
+            if key and key not in seen:
+                seen.add(key)
+                names.append(text.rsplit(":", 1)[-1] if ":" in text else text)
+    return "; ".join(names[:3])
+
+
+def _record_clingen_ids(record: dict) -> list[str]:
+    values: list[str] = []
+    for field in ("clingen_id", "clingen_ids", "_id"):
+        for text in _flatten_strings(record.get(field)):
+            for ca in _CLINGEN_CA_RE.findall(text):
+                ca = ca.upper()
+                if ca not in values:
+                    values.append(ca)
     return values
 
 
@@ -387,11 +488,12 @@ def build_database(
             "CREATE TABLE hgvs_aliases ("
             "gene TEXT NOT NULL,"
             "hgvs TEXT NOT NULL,"
-            "variant_id INTEGER NOT NULL)"
+            "variant_id INTEGER NOT NULL,"
+            "source INTEGER NOT NULL)"
         )
 
         variant_batch: list[tuple] = []
-        alias_batch: list[tuple[str, str, int]] = []
+        alias_batch: list[tuple[str, str, int, int]] = []
         next_id = 1
         for record in iter_bulk_records(bulk_path):
             processed += 1
@@ -403,6 +505,7 @@ def build_database(
             rsids = _record_rsids(record)
             genes = _record_genes(record)
             hgvs_values = _record_hgvs(record)
+            primary_hgvs = _record_primary_hgvs(record)
             pmids = _record_pmids(record)
             pmids_count = max(_to_int(record.get("pmids_count")), len(pmids))
             preferred_hgvs = normalize_hgvs(record.get("hgvs") or "")
@@ -419,21 +522,34 @@ def build_database(
                 pmids_count,
                 json.dumps(pmids[:5], separators=(",", ":")),
                 json.dumps(
-                    {"rsids": rsids, "genes": genes, "hgvs": hgvs_values},
+                    {
+                        "rsids": rsids,
+                        "genes": genes,
+                        "hgvs": hgvs_values,
+                        "primary_hgvs": primary_hgvs,
+                        "clingen_ids": _record_clingen_ids(record),
+                        "display": _record_display_name(record),
+                    },
+                    ensure_ascii=False,
                     separators=(",", ":"),
                 ),
                 json.dumps(pmids, separators=(",", ":")),
             ))
             indexed += 1
 
-            seen_aliases: set[tuple[str, str]] = set()
+            primary_set = set(primary_hgvs)
+            ranked_aliases: dict[str, int] = {}
+            for identity in primary_hgvs:
+                ranked_aliases[identity] = ALIAS_PRIMARY
+            for hgvs in hgvs_values:
+                identity = normalize_hgvs_identity(hgvs)
+                if identity and identity not in ranked_aliases:
+                    ranked_aliases[identity] = (
+                        ALIAS_PRIMARY if identity in primary_set else ALIAS_SYNONYM
+                    )
             for gene in genes or [""]:
-                for hgvs in hgvs_values:
-                    key = (gene, hgvs)
-                    if key in seen_aliases:
-                        continue
-                    seen_aliases.add(key)
-                    alias_batch.append((gene, hgvs, variant_id))
+                for identity, source in ranked_aliases.items():
+                    alias_batch.append((gene, identity, variant_id, source))
                     alias_count += 1
 
             if len(variant_batch) >= 10000:
@@ -444,7 +560,7 @@ def build_database(
                 variant_batch.clear()
             if len(alias_batch) >= 50000:
                 conn.executemany(
-                    "INSERT INTO hgvs_aliases VALUES (?, ?, ?)",
+                    "INSERT INTO hgvs_aliases VALUES (?, ?, ?, ?)",
                     alias_batch,
                 )
                 alias_batch.clear()
@@ -466,7 +582,7 @@ def build_database(
             )
         if alias_batch:
             conn.executemany(
-                "INSERT INTO hgvs_aliases VALUES (?, ?, ?)",
+                "INSERT INTO hgvs_aliases VALUES (?, ?, ?, ?)",
                 alias_batch,
             )
         if not indexed:
@@ -760,7 +876,7 @@ def _json_string_list(raw) -> list[str]:
     ))
 
 
-def _row_identifiers(row: sqlite3.Row) -> dict[str, list[str]]:
+def _row_identifiers(row: sqlite3.Row) -> dict[str, object]:
     try:
         raw = json.loads(_row_value(row, "identifiers_json", ""))
     except (TypeError, json.JSONDecodeError):
@@ -791,7 +907,26 @@ def _row_identifiers(row: sqlite3.Row) -> dict[str, list[str]]:
         genes.append(fallback_gene)
     if fallback_hgvs and fallback_hgvs not in hgvs_values:
         hgvs_values.append(fallback_hgvs)
-    return {"rsids": rsids, "genes": genes, "hgvs": hgvs_values}
+    if "primary_hgvs" in raw:
+        primary = [
+            value for value in (
+                normalize_hgvs_identity(item) for item in raw.get("primary_hgvs") or []
+            ) if value
+        ]
+    else:  # schema 1-2: only the preferred name is known to be LitVar2's own
+        primary = [fallback_hgvs] if fallback_hgvs else []
+    if not primary and fallback_hgvs:
+        primary = [fallback_hgvs]
+    display = str(raw.get("display") or "").strip() or str(
+        _row_value(row, "preferred_hgvs", "") or ""
+    )
+    return {
+        "rsids": rsids,
+        "genes": genes,
+        "hgvs": hgvs_values,
+        "primary": primary,
+        "display": display,
+    }
 
 
 def _row_pmids(row: sqlite3.Row) -> list[str]:
@@ -831,6 +966,7 @@ def _result_from_row(
         "rsid": str(row["rsid"] or ""),
         "gene": str(row["primary_gene"] or ""),
         "hgvs": str(row["preferred_hgvs"] or ""),
+        "name": str(_row_identifiers(row)["display"] or ""),
         "pmids_count": max(_to_int(row["pmids_count"]), len(all_pmids)),
         "pmids": pmids,
         "dataset_date": dataset_date,
@@ -839,68 +975,12 @@ def _result_from_row(
     }
 
 
-def _same_logical_variant(
-    left: sqlite3.Row,
-    right: sqlite3.Row,
-    *,
-    match_method: str,
-) -> bool:
-    left_litvar_id = str(left["litvar_id"] or "")
-    right_litvar_id = str(right["litvar_id"] or "")
-    left_ca = {value.upper() for value in _CLINGEN_CA_RE.findall(left_litvar_id)}
-    right_ca = {value.upper() for value in _CLINGEN_CA_RE.findall(right_litvar_id)}
-    if left_ca & right_ca:
-        return True
-
-    left_ids = _row_identifiers(left)
-    right_ids = _row_identifiers(right)
-    shared_gene = bool(set(left_ids["genes"]) & set(right_ids["genes"]))
-    shared_hgvs = bool(set(left_ids["hgvs"]) & set(right_ids["hgvs"]))
-    if not (shared_gene and shared_hgvs):
-        return False
-    if match_method != "rsid":
-        return True
-    return bool(set(left_ids["rsids"]) & set(right_ids["rsids"]))
-
-
-def _logical_hit_groups(
-    hits: dict[int, sqlite3.Row],
-    *,
-    match_method: str,
-) -> list[list[sqlite3.Row]]:
-    rows = [row for _row_id, row in sorted(hits.items())]
-    parents = list(range(len(rows)))
-
-    def find(index: int) -> int:
-        while parents[index] != index:
-            parents[index] = parents[parents[index]]
-            index = parents[index]
-        return index
-
-    def union(left: int, right: int) -> None:
-        left_root = find(left)
-        right_root = find(right)
-        if left_root != right_root:
-            parents[right_root] = left_root
-
-    for left in range(len(rows)):
-        for right in range(left + 1, len(rows)):
-            if _same_logical_variant(
-                rows[left], rows[right], match_method=match_method,
-            ):
-                union(left, right)
-
-    grouped: dict[int, list[sqlite3.Row]] = {}
-    for index, row in enumerate(rows):
-        grouped.setdefault(find(index), []).append(row)
-    return list(grouped.values())
-
-
 def _merged_result_from_rows(
     rows: list[sqlite3.Row],
     *,
     dataset_date: str,
     match_method: str,
+    query_ids: frozenset[str] = frozenset(),
 ) -> dict[str, object]:
     ranked = sorted(
         rows,
@@ -943,6 +1023,13 @@ def _merged_result_from_rows(
         match_method=match_method,
         query=_row_query(representative, match_method),
     )
+    # Name shown on the card: the record whose own name matches the queried
+    # variant, otherwise the representative's.
+    for row in ranked:
+        ids = _row_identifiers(row)
+        if query_ids and set(ids["primary"]) & query_ids and ids["display"]:
+            result["name"] = ids["display"]
+            break
     max_source_count = max(
         (_to_int(record["pmids_count"]) for record in source_records),
         default=0,
@@ -960,22 +1047,136 @@ def _merged_result_from_rows(
     return result
 
 
-def _resolve_hits(
-    hits: dict[int, sqlite3.Row],
+# ---------------------------------------------------------------------------
+# Lookup
+#
+# LitVar2 keeps one umbrella record per rsID (``litvar@rsN##``, PMIDs of every
+# allele at that position) plus one record per ClinGen allele
+# (``litvar@CAn#rsN##``) and rsID-less text-mined records.  A lookup therefore
+# resolves "units": an allele record, or the umbrella when the rsID has only
+# one allele.  Different rsIDs are never merged; an rsID with several alleles
+# is narrowed to the allele whose LitVar2 name equals the queried HGVS.
+#
+# Match levels: 2 = a LitVar2 main name equals a queried HGVS, 1 = only a
+# text-mined synonym does, 0 = no name agrees.
+
+
+def _match_level(rows: Iterable[sqlite3.Row], query_ids: frozenset[str]) -> int:
+    level = 0
+    for row in rows:
+        ids = _row_identifiers(row)
+        if set(ids["primary"]) & query_ids:
+            return 2
+        if set(ids["hgvs"]) & query_ids:
+            level = 1
+    return level
+
+
+def _different_allele(rows: Iterable[sqlite3.Row], query_ids: frozenset[str]) -> bool:
+    """True when a record's main name is a substitution at the queried site
+    with another change (C.799C>G for a C.799C>T query)."""
+    query_sites = {}
+    for value in query_ids:
+        site = _allele_site(value)
+        if site:
+            query_sites.setdefault(site[0], set()).add(site[1])
+    if not query_sites:
+        return False
+    for row in rows:
+        for value in _row_identifiers(row)["primary"]:
+            site = _allele_site(value)
+            if site and site[0] in query_sites and site[1] not in query_sites[site[0]]:
+                return True
+    return False
+
+
+def _row_unit_key(row: sqlite3.Row) -> str:
+    litvar_id = str(row["litvar_id"] or "")
+    ca = _CLINGEN_CA_RE.findall(litvar_id)
+    if ca:
+        return "ca:" + ca[0].upper()
+    return "id:" + litvar_id
+
+
+def _rsid_candidates(
+    rows: list[sqlite3.Row],
+    query_ids: frozenset[str],
+) -> list[tuple[int, list[sqlite3.Row]]]:
+    """Candidate (level, rows) units for all records sharing one rsID."""
+    umbrella = [row for row in rows if _RS_LEVEL_ID_RE.match(str(row["litvar_id"] or ""))]
+    units: dict[str, list[sqlite3.Row]] = {}
+    for row in rows:
+        if row in umbrella:
+            continue
+        units.setdefault(_row_unit_key(row), []).append(row)
+    if len(units) <= 1:
+        merged = umbrella + next(iter(units.values()), [])
+        scored = [(_match_level(merged, query_ids), merged)]
+    else:
+        scored = [(_match_level(unit, query_ids), unit) for unit in units.values()]
+        best = max(level for level, _unit in scored)
+        if best == 0 and umbrella:
+            # No allele record matches; the umbrella (every allele's PMIDs)
+            # stands in only if its own name is not another allele.
+            umbrella_level = _match_level(umbrella, query_ids)
+            if umbrella_level:
+                scored = [(umbrella_level, umbrella)]
+    # A record named after another allele at the same site (C.799C>G for a
+    # C.799C>T query) is not this variant, even if a synonym matched.
+    return [
+        (level, unit) for level, unit in scored
+        if level == 2 or not _different_allele(unit, query_ids)
+    ]
+
+
+def _choose(
+    candidates: list[tuple[int, list[sqlite3.Row]]],
+    extra: dict[int, list[sqlite3.Row]] | None = None,
+) -> tuple[int, list[list[sqlite3.Row]]]:
+    """Keep the best-level candidates; merge rsID-less rows of that level."""
+    extra = extra or {}
+    levels = [level for level, _rows in candidates] + list(extra)
+    if not levels:
+        return 0, []
+    best = max(levels)
+    chosen = [rows for level, rows in candidates if level == best]
+    loose = extra.get(best, [])
+    if loose:
+        if len(chosen) == 1:
+            chosen = [chosen[0] + [row for row in loose if row not in chosen[0]]]
+        elif not chosen:
+            chosen = [loose]
+        else:
+            chosen = chosen + [loose]
+    return best, chosen
+
+
+def _finish(
+    level: int,
+    groups: list[list[sqlite3.Row]],
     *,
     dataset_date: str,
     match_method: str,
+    query_ids: frozenset[str],
 ) -> dict[str, object]:
     candidates = [
         _merged_result_from_rows(
             rows,
             dataset_date=dataset_date,
             match_method=match_method,
+            query_ids=query_ids,
         )
-        for rows in _logical_hit_groups(hits, match_method=match_method)
+        for rows in groups
     ]
     if len(candidates) == 1:
-        return candidates[0]
+        result = candidates[0]
+        note = ""
+        if match_method == "rsid" and level == 0 and query_ids:
+            note = NOTE_NAME_DIFFERS
+        elif match_method == "gene_hgvs" and level == 1:
+            note = NOTE_SYNONYM
+        result["match_note"] = note
+        return result
     return {
         "status": "ambiguous",
         "dataset_date": dataset_date,
@@ -984,57 +1185,161 @@ def _resolve_hits(
     }
 
 
+def query_identifiers(rows: Iterable[dict]) -> dict[str, list]:
+    """LitVar2 query identifiers for the transcript rows of one variant.
+
+    rsIDs come from every row.  Gene + HGVS pairs come from the MANE rows
+    (MANE Select / Plus Clinical), else the canonical rows, else every row;
+    each HGVS is paired with its own row's gene.  Synonymous protein names
+    (p.=, p.Arg12=) and empty values are skipped."""
+    rows = [row for row in rows if isinstance(row, dict)]
+    rsids: list[str] = []
+    for row in rows:
+        for rsid in _RSID_RE.findall(str(row.get("RS_ID") or "")):
+            rsid = f"rs{rsid}"
+            if rsid not in rsids:
+                rsids.append(rsid)
+
+    def kind(row: dict) -> str:
+        return str(row.get("TRANSCRIPT_TYPE") or "").strip().upper()
+
+    chosen = [row for row in rows if kind(row) in {"MANE_SELECT", "MANE_PLUS_CLINICAL"}]
+    if not chosen:
+        chosen = [row for row in rows if kind(row) == "CANONICAL"]
+    if not chosen:
+        chosen = rows
+    pairs: list[tuple[str, str]] = []
+    for row in chosen:
+        gene = normalize_gene(row.get("GENE") or "")
+        if not gene or gene in {".", "-"}:
+            continue
+        for field in ("HGVS_C", "HGVS_P"):
+            value = str(row.get(field) or "").strip()
+            if not value or value in {".", "-"} or "=" in value:
+                continue
+            if not _looks_hgvs(value):
+                continue
+            pair = (gene, value)
+            if pair not in pairs:
+                pairs.append(pair)
+    return {"rsids": rsids, "pairs": pairs}
+
+
 def lookup_variant(
     conn: sqlite3.Connection,
     *,
     rsids: Iterable[str] = (),
     genes: Iterable[str] = (),
     hgvs_values: Iterable[str] = (),
+    pairs: Iterable[tuple[str, str]] | None = None,
 ) -> dict[str, object]:
-    """Resolve one genomic variant conservatively against the local index."""
+    """Resolve one genomic variant conservatively against the local index.
+
+    ``pairs`` are (gene, HGVS) from the same transcript row; when omitted the
+    legacy ``genes`` x ``hgvs_values`` cross product is used."""
     meta = _database_meta(conn)
     dataset_date = meta.get("dataset_date", "")
+    if pairs is None:
+        normalized_genes = list(dict.fromkeys(
+            value for value in (normalize_gene(raw) for raw in genes) if value
+        ))
+        values = [str(raw or "").strip() for raw in hgvs_values if str(raw or "").strip()]
+        pair_list = [(gene, value) for gene in normalized_genes for value in values]
+    else:
+        pair_list = [
+            (normalize_gene(gene), str(value or "").strip())
+            for gene, value in pairs
+            if normalize_gene(gene) and str(value or "").strip()
+        ]
+    query_ids = frozenset(
+        identity for identity in (
+            normalize_hgvs_identity(value) for _gene, value in pair_list
+        ) if identity
+    )
+
     normalized_rsids = list(dict.fromkeys(
         value for value in (normalize_rsid(raw) for raw in rsids) if value
     ))
-    rsid_hits: dict[int, sqlite3.Row] = {}
+    rs_candidates: list[tuple[int, list[sqlite3.Row]]] = []
     for rsid in normalized_rsids:
         rows = conn.execute(
             "SELECT * FROM variants WHERE rsid = ? ORDER BY id",
             (rsid,),
         ).fetchall()
-        rsid_hits.update(_rows_to_hits(rows))
-    if rsid_hits:
-        return _resolve_hits(
-            rsid_hits,
+        if not rows:
+            continue
+        rs_candidates.extend(_rsid_candidates(rows, query_ids))
+    if rs_candidates:
+        level, groups = _choose(rs_candidates)
+        return _finish(
+            level,
+            groups,
             dataset_date=dataset_date,
             match_method="rsid",
+            query_ids=query_ids,
         )
 
-    normalized_genes = list(dict.fromkeys(
-        value for value in (normalize_gene(raw) for raw in genes) if value
-    ))
-    normalized_hgvs = list(dict.fromkeys(
-        value for value in (normalize_hgvs(raw) for raw in hgvs_values) if value
-    ))
-    hgvs_hits: dict[int, sqlite3.Row] = {}
-    for gene in normalized_genes:
-        for hgvs in normalized_hgvs:
-            rows = conn.execute(
-                "SELECT v.* FROM hgvs_aliases a "
-                "JOIN variants v ON v.id = a.variant_id "
-                "WHERE a.gene = ? AND a.hgvs = ? ORDER BY v.id",
-                (gene, hgvs),
-            ).fetchall()
-            hgvs_hits.update(_rows_to_hits(rows))
-    if hgvs_hits:
-        return _resolve_hits(
-            hgvs_hits,
-            dataset_date=dataset_date,
-            match_method="gene_hgvs",
-        )
-    return {
-        "status": "no_match",
-        "dataset_date": dataset_date,
-        "match_method": "gene_hgvs" if normalized_hgvs else "",
+    alias_hits: dict[int, tuple[sqlite3.Row, int]] = {}
+    has_source = "source" in {
+        str(row[1]) for row in conn.execute("PRAGMA table_info(hgvs_aliases)")
     }
+    for gene, value in pair_list:
+        forms = hgvs_query_forms(value)
+        if not forms:
+            continue
+        marks = ",".join("?" for _ in forms)
+        source_sql = "a.source" if has_source else "1"
+        rows = conn.execute(
+            f"SELECT v.*, {source_sql} AS alias_source FROM hgvs_aliases a "
+            "JOIN variants v ON v.id = a.variant_id "
+            f"WHERE a.gene = ? AND a.hgvs IN ({marks}) ORDER BY v.id",
+            (gene, *forms),
+        ).fetchall()
+        for row in rows:
+            source = int(row["alias_source"] or ALIAS_PRIMARY)
+            previous = alias_hits.get(int(row["id"]))
+            if previous is None or source < previous[1]:
+                alias_hits[int(row["id"])] = (row, source)
+    if not alias_hits:
+        return {
+            "status": "no_match",
+            "dataset_date": dataset_date,
+            "match_method": "gene_hgvs" if pair_list else "",
+        }
+
+    gene_candidates: list[tuple[int, list[sqlite3.Row]]] = []
+    loose: dict[int, list[sqlite3.Row]] = {}
+    seen_rsids: set[str] = set()
+    for row, source in sorted(alias_hits.values(), key=lambda item: int(item[0]["id"])):
+        rsid = str(row["rsid"] or "")
+        if rsid:
+            if rsid in seen_rsids:
+                continue
+            seen_rsids.add(rsid)
+            group = conn.execute(
+                "SELECT * FROM variants WHERE rsid = ? ORDER BY id",
+                (rsid,),
+            ).fetchall()
+            for level, unit in _rsid_candidates(group, query_ids):
+                if level:
+                    gene_candidates.append((level, unit))
+            continue
+        level = max(
+            ALIAS_PRIMARY + 1 - source,  # alias source 1 -> level 2, 2 -> 1
+            _match_level([row], query_ids),
+        )
+        loose.setdefault(level, []).append(row)
+    level, groups = _choose(gene_candidates, loose)
+    if not groups:
+        return {
+            "status": "no_match",
+            "dataset_date": dataset_date,
+            "match_method": "gene_hgvs",
+        }
+    return _finish(
+        level,
+        groups,
+        dataset_date=dataset_date,
+        match_method="gene_hgvs",
+        query_ids=query_ids,
+    )

@@ -24,7 +24,7 @@ from . import litvar2_store, sample_layout, snv_gene_index
 
 CACHE_SCHEMA_VERSION = "1"
 MARKER_SCHEMA_VERSION = 1
-LOOKUP_RESULT_VERSION = "2"
+LOOKUP_RESULT_VERSION = "3"
 MAX_BATCH_VARIANTS = 1000
 MAX_RAW_FALLBACK_BYTES = 100 * 1024 * 1024
 _RSID_RE = re.compile(r"(?i)\brs\d+\b")
@@ -143,30 +143,26 @@ def _resolve_rows(sample_id: str, variant_ids: list[str]) -> tuple[list[dict[str
     return rows, sorted(wanted - found)
 
 
-def _append_unique(values: list[str], raw: object) -> None:
-    value = str(raw or "").strip()
-    if value and value not in values:
-        values.append(value)
-
-
-def _identifier_groups(rows: list[dict[str, str]]) -> dict[str, dict[str, list[str]]]:
-    groups: dict[str, dict[str, list[str]]] = {}
+def _identifier_groups(rows: list[dict[str, str]]) -> dict[str, dict[str, list]]:
+    rows_by_id: dict[str, list[dict[str, str]]] = {}
     for row in rows:
         variant_id = _variant_id(row)
-        if not variant_id:
-            continue
-        group = groups.setdefault(variant_id, {"rsids": [], "genes": [], "hgvs": []})
-        for rsid in _RSID_RE.findall(str(row.get("RS_ID") or "")):
-            _append_unique(group["rsids"], rsid)
-        _append_unique(group["genes"], row.get("GENE") or "")
-        _append_unique(group["hgvs"], row.get("HGVS_C") or "")
-        _append_unique(group["hgvs"], row.get("HGVS_P") or "")
-    return groups
+        if variant_id:
+            rows_by_id.setdefault(variant_id, []).append(row)
+    return {
+        variant_id: litvar2_store.query_identifiers(variant_rows)
+        for variant_id, variant_rows in rows_by_id.items()
+    }
 
 
 def _identifier_fingerprint(identifiers: dict[str, list[str]]) -> str:
+    def text(value: object) -> str:
+        if isinstance(value, (list, tuple)):
+            return "|".join(str(part).strip() for part in value)
+        return str(value).strip()
+
     normalized = {
-        key: sorted({str(value).strip() for value in values if str(value).strip()})
+        key: sorted({text(value) for value in values if text(value)})
         for key, values in identifiers.items()
     }
     raw = json.dumps(normalized, sort_keys=True, separators=(",", ":"))
@@ -195,6 +191,7 @@ def _browser_payload(result: dict[str, object]) -> dict[str, object]:
             "rsid": str(raw.get("rsid") or ""),
             "gene": str(raw.get("gene") or ""),
             "hgvs": str(raw.get("hgvs") or ""),
+            "name": str(raw.get("name") or ""),
             "pmid_count": max(0, int(raw.get("pmids_count") or 0)),
             "pmids": [
                 str(value) for value in (raw.get("pmids") or [])
@@ -206,9 +203,13 @@ def _browser_payload(result: dict[str, object]) -> dict[str, object]:
             ),
             "source_records": source_records(raw),
         })
+    hit = str(result.get("status") or "") == "hit"
     return {
         "id": str(result.get("litvar_id") or ""),
         "rsid": str(result.get("rsid") or ""),
+        "gene": str(result.get("gene") or "") if hit else "",
+        "name": str(result.get("name") or "") if hit else "",
+        "match_note": str(result.get("match_note") or ""),
         "pmid_count": max(0, int(result.get("pmids_count") or 0)),
         "pmids": [
             str(value) for value in (result.get("pmids") or [])
@@ -361,8 +362,7 @@ def lookup_variants(
             result = litvar2_store.lookup_variant(
                 conn,
                 rsids=identifiers["rsids"],
-                genes=identifiers["genes"],
-                hgvs_values=identifiers["hgvs"],
+                pairs=identifiers["pairs"],
             )
             payload = _browser_payload(result)
             results[variant_id] = payload

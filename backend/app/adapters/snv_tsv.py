@@ -688,6 +688,7 @@ def _litvar2_payload(row: dict) -> dict:
             "rsid": str(raw.get("rsid") or "").strip(),
             "gene": str(raw.get("gene") or "").strip(),
             "hgvs": str(raw.get("hgvs") or "").strip(),
+            "name": str(raw.get("name") or "").strip(),
             "pmid_count": max(0, int(_to_num(raw.get("pmids_count")) or 0)),
             "pmids": candidate_pmids,
             "url": candidate_url,
@@ -700,6 +701,9 @@ def _litvar2_payload(row: dict) -> dict:
     return {
         "id": str(row.get("LITVAR2_ID") or "").strip(),
         "rsid": str(row.get("LITVAR2_RSID") or "").strip(),
+        "gene": str(row.get("LITVAR2_GENE") or "").strip(),
+        "name": str(row.get("LITVAR2_NAME") or "").strip(),
+        "match_note": str(row.get("LITVAR2_MATCH_NOTE") or "").strip(),
         "pmid_count": max(0, int(count or 0)),
         "pmids": pmids,
         "dataset_date": str(row.get("LITVAR2_DATASET_DATE") or "").strip(),

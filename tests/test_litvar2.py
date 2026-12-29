@@ -249,12 +249,12 @@ def test_v1_database_remains_readable_and_rebuilds_from_local_bulk(tmp_path, mon
     )
 
     assert result["action"] == "updated"
-    assert litvar2_store.database_metadata(db)["schema_version"] == "2"
+    assert litvar2_store.database_metadata(db)["schema_version"] == litvar2_store.SCHEMA_VERSION
 
 
 def test_merged_records_round_trip_through_postprocessing_and_browser_payload(tmp_path):
     _bulk, db = _build_db(tmp_path)
-    assert litvar2_store.database_metadata(db)["schema_version"] == "2"
+    assert litvar2_store.database_metadata(db)["schema_version"] == litvar2_store.SCHEMA_VERSION
     with litvar2_store.open_readonly(db) as conn:
         result = litvar2_store.lookup_variant(conn, rsids=["rs541208827"])
 
@@ -442,13 +442,14 @@ def test_postprocessing_round_trips_all_ambiguous_candidates(tmp_path, monkeypat
         writer.writeheader()
         writer.writerow({
             "CHROM": "chr3", "POS": "300", "REF": "G", "ALT": "A",
-            "GENE": "GENE3", "TRANSCRIPT": "ENST3", "HGVS_C": "c.3G>A",
+            "GENE": "GENE3", "TRANSCRIPT": "ENST3", "HGVS_C": "",
             "HGVS_P": "", "CONSEQUENCE": "missense_variant", "RS_ID": "rs300",
             "DP_DV": "30", "GNOMAD_G_AF": "0.0001", "CLINVAR_SIG": "",
             "ACMG_CRITERIA": "",
         })
     monkeypatch.setattr(annotate_litvar2.snv_review, "load_candidate_bed", lambda: None)
 
+    # rs300 has two allele records and the row has no HGVS to choose between them.
     stats = annotate_litvar2.annotate_tsv(tsv, db, test_type="WES")
     with tsv.open(encoding="utf-8", newline="") as handle:
         row = next(csv.DictReader(handle, delimiter="\t"))
@@ -692,3 +693,265 @@ def test_manual_update_moved_to_reference_panel():
     assert 'id="btn-litvar2-update"' in APP_JS
     from app.services import reference_versions
     assert reference_versions._litvar2_item()["action"] == "litvar2_update"
+
+
+# ---------------------------------------------------------------------------
+# Matching rules (schema 3): records shaped like the real LitVar2 bulk.
+
+
+def _real_shaped_records():
+    return [
+        # TP53 c.916C>T (p.R306X); its text-mined aliases include c.799C>T.
+        {
+            "_id": "litvar@rs121913344##", "rsid": "rs121913344", "gene": ["TP53"],
+            "hgvs": "c.916C>T", "hgvs_prot": "p.R306X", "name": "p.R306X",
+            "all_hgvs": ["120|p.R306X", "40|c.916C>T", "5|c.799C>T"],
+            "pmids": ["300", "301"], "pmids_count": 258,
+        },
+        {
+            "_id": "litvar@CA495#rs121913344##", "rsid": "rs121913344", "gene": ["TP53"],
+            "clingen_id": "CA495", "hgvs": "c.916C>T", "hgvs_prot": "p.R306X",
+            "data_species_id": 9606, "pmids": ["300", "302"], "pmids_count": 3,
+        },
+        # TP53 c.799C>T (p.R267W)
+        {
+            "_id": "litvar@rs55832599##", "rsid": "rs55832599", "gene": ["TP53"],
+            "hgvs": "c.799C>T", "hgvs_prot": "p.R267W", "name": "p.R267W",
+            "all_hgvs": ["27|c.799C>T"], "pmids": ["400"], "pmids_count": 171,
+        },
+        # BRAF rs113488022: umbrella plus three alleles.
+        {
+            "_id": "litvar@rs113488022##", "rsid": "rs113488022", "gene": ["BRAF"],
+            "hgvs": "c.1799T>A", "hgvs_prot": "p.V600E", "name": "p.V600E",
+            "clingen_ids": ["CA16602736", "CA123643", "CA281998"],
+            "pmids": ["500", "501", "502"], "pmids_count": 32443,
+        },
+        {
+            "_id": "litvar@CA123643#rs113488022##", "rsid": "rs113488022",
+            "gene": ["BRAF"], "clingen_id": "CA123643", "hgvs": "c.1799T>A",
+            "hgvs_prot": "p.V600E", "name": "p.V600E", "data_species_id": 9606,
+            "pmids": ["500"], "pmids_count": 31623,
+        },
+        {
+            "_id": "litvar@CA281998#rs113488022##", "rsid": "rs113488022",
+            "gene": ["BRAF"], "clingen_id": "CA281998", "hgvs": "c.1799T>G",
+            "hgvs_prot": "p.V600G", "name": "p.V600G", "data_species_id": 9606,
+            "pmids": ["501"], "pmids_count": 100,
+        },
+        {
+            "_id": "litvar@CA16602736#rs113488022##", "rsid": "rs113488022",
+            "gene": ["BRAF"], "clingen_id": "CA16602736", "hgvs": "",
+            "hgvs_prot": "p.V600A", "name": "p.V600A", "data_species_id": 9606,
+            "all_hgvs": ["9|c.1799T>C"], "pmids": ["502"], "pmids_count": 41,
+        },
+        # rsID-less record of another allele at an rs site (TP53 p.R175P).
+        {
+            "_id": "litvar@CA251#rs28934578##", "rsid": "rs28934578", "gene": ["TP53"],
+            "clingen_id": "CA251", "hgvs": "c.524G>A", "hgvs_prot": "p.R175H",
+            "data_species_id": 9606, "pmids": ["600"], "pmids_count": 2631,
+        },
+        {
+            "_id": "litvar@CA252#rs28934578##", "rsid": "rs28934578", "gene": ["TP53"],
+            "clingen_id": "CA252", "hgvs": "c.524G>T", "hgvs_prot": "p.R175L",
+            "data_species_id": 9606, "pmids": ["601"], "pmids_count": 50,
+        },
+        {
+            "_id": "litvar@#7157#p.R175P", "gene": ["TP53"], "hgvs_prot": "p.R175P",
+            "name": "p.R175P", "pmids": ["602"], "pmids_count": 10,
+        },
+        # Only a synonym names the variant.
+        {
+            "_id": "litvar@#1#p.G12S", "gene": ["GENE9"], "hgvs_prot": "p.G12S",
+            "name": "p.G12S", "synonyms": ["c.34G>A"], "pmids": ["700"],
+            "pmids_count": 2,
+        },
+    ]
+
+
+def _real_db(tmp_path):
+    bulk = _write_bulk(tmp_path / "real.json.gz", _real_shaped_records())
+    db = tmp_path / "real.sqlite"
+    litvar2_store.build_database(bulk, db, dataset_date="2026-12-01")
+    return db
+
+
+def _lookup(db, rsids=(), pairs=()):
+    with litvar2_store.open_readonly(db) as conn:
+        return litvar2_store.lookup_variant(conn, rsids=list(rsids), pairs=list(pairs))
+
+
+def test_gene_hgvs_lookup_does_not_merge_other_rsids(tmp_path):
+    db = _real_db(tmp_path)
+    tp53 = [("TP53", "ENST00000269305.9:c.799C>T"), ("TP53", "ENSP00000269305.4:p.Arg267Trp")]
+    for rsids in ([], ["rs55832599"]):
+        result = _lookup(db, rsids, tp53)
+        assert result["status"] == "hit"
+        assert result["rsid"] == "rs55832599"
+        assert "p.R267W" in result["name"]
+        assert result["match_note"] == ""
+    result = _lookup(db, [], [("TP53", "c.916C>T"), ("TP53", "p.Arg306Ter")])
+    assert result["rsid"] == "rs121913344"
+    assert result["merged_record_count"] == 2
+
+
+def test_rsid_lookup_picks_the_allele_named_by_hgvs(tmp_path):
+    db = _real_db(tmp_path)
+    expected = {
+        ("c.1799T>A", "p.Val600Glu"): "litvar@CA123643#rs113488022##",
+        ("c.1799T>G", "p.Val600Gly"): "litvar@CA281998#rs113488022##",
+        ("c.1799T>C", "p.Val600Ala"): "litvar@CA16602736#rs113488022##",
+    }
+    for (hgvs_c, hgvs_p), litvar_id in expected.items():
+        result = _lookup(db, ["rs113488022"], [("BRAF", hgvs_c), ("BRAF", hgvs_p)])
+        assert result["status"] == "hit"
+        assert result["litvar_id"] == litvar_id
+        assert result["merged_record_count"] == 1
+    assert _lookup(db, ["rs113488022"])["status"] == "ambiguous"
+
+
+def test_other_allele_at_rs_site_falls_back_to_gene_hgvs(tmp_path):
+    db = _real_db(tmp_path)
+    result = _lookup(db, ["rs28934578"], [("TP53", "c.524G>C"), ("TP53", "p.Arg175Pro")])
+    assert result["status"] == "hit"
+    assert result["litvar_id"] == "litvar@#7157#p.R175P"
+    assert result["match_method"] == "gene_hgvs"
+
+
+def test_synonym_only_match_is_flagged(tmp_path):
+    db = _real_db(tmp_path)
+    result = _lookup(db, [], [("GENE9", "c.34G>A")])
+    assert result["status"] == "hit"
+    assert result["match_note"] == litvar2_store.NOTE_SYNONYM
+    assert _lookup(db, [], [("GENE9", "p.Gly12Ser")])["match_note"] == ""
+
+
+def test_query_identifiers_prefer_mane_rows_and_pair_gene_with_hgvs():
+    rows = [
+        {"RS_ID": "rs1", "GENE": "AAA", "TRANSCRIPT_TYPE": "MANE_SELECT",
+         "HGVS_C": "ENST1:c.10A>G", "HGVS_P": "ENSP1:p.Lys4Arg"},
+        {"RS_ID": "rs1&rs2", "GENE": "AAA", "TRANSCRIPT_TYPE": "OTHER",
+         "HGVS_C": "ENST2:c.50A>G", "HGVS_P": "ENSP2:p.Lys17Arg"},
+        {"RS_ID": "", "GENE": "BBB-AS1", "TRANSCRIPT_TYPE": "OTHER",
+         "HGVS_C": "ENST3:n.5A>G", "HGVS_P": ""},
+    ]
+    ids = litvar2_store.query_identifiers(rows)
+    assert ids["rsids"] == ["rs1", "rs2"]
+    assert ids["pairs"] == [("AAA", "ENST1:c.10A>G"), ("AAA", "ENSP1:p.Lys4Arg")]
+
+    synonymous = [{"RS_ID": "", "GENE": "CCC", "TRANSCRIPT_TYPE": "CANONICAL",
+                   "HGVS_C": "c.6C>T", "HGVS_P": "p.Ala2="}]
+    assert litvar2_store.query_identifiers(synonymous)["pairs"] == [("CCC", "c.6C>T")]
+
+
+def test_matched_name_and_note_reach_the_card_payload(tmp_path, monkeypatch):
+    db = _real_db(tmp_path)
+    tsv = tmp_path / "card.tsv"
+    fields = ["CHROM", "POS", "REF", "ALT", "GENE", "TRANSCRIPT_TYPE", "HGVS_C",
+              "HGVS_P", "CONSEQUENCE", "RS_ID", "DP_DV", "GNOMAD_G_AF",
+              "CLINVAR_SIG", "ACMG_CRITERIA"]
+    with tsv.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields, delimiter="\t")
+        writer.writeheader()
+        writer.writerow({
+            "CHROM": "chr17", "POS": "7673776", "REF": "G", "ALT": "A",
+            "GENE": "TP53", "TRANSCRIPT_TYPE": "MANE_SELECT",
+            "HGVS_C": "ENST00000269305.9:c.799C>T",
+            "HGVS_P": "ENSP00000269305.4:p.Arg267Trp",
+            "CONSEQUENCE": "missense_variant", "RS_ID": "", "DP_DV": "30",
+            "GNOMAD_G_AF": "", "CLINVAR_SIG": "", "ACMG_CRITERIA": "",
+        })
+    monkeypatch.setattr(annotate_litvar2.snv_review, "load_candidate_bed", lambda: None)
+    annotate_litvar2.annotate_tsv(tsv, db, test_type="WES")
+    with tsv.open(encoding="utf-8", newline="") as handle:
+        row = next(csv.DictReader(handle, delimiter="\t"))
+    assert row["LITVAR2_RSID"] == "rs55832599"
+    payload = _row_to_variant(row)["litvar2"]
+    assert payload["gene"] == "TP53"
+    assert payload["name"] == "c.799C>T; p.R267W"
+    assert payload["match_note"] == ""
+    assert "_litvar2MatchedNameHtml" in APP_JS
+
+
+BACKFILL = REPO_ROOT / "scripts" / "backfill_litvar2.py"
+
+
+def _load_backfill():
+    import sys
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    spec = importlib.util.spec_from_file_location("backfill_litvar2", BACKFILL)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_backfill_replaces_litvar2_in_overlay_and_review(tmp_path, monkeypatch):
+    from app.services import snv_overlay, snv_review
+
+    backfill = _load_backfill()
+    monkeypatch.setattr(snv_review, "load_candidate_bed", lambda path=None: None)
+    db = _real_db(tmp_path)
+    header = ["CHROM", "POS", "REF", "ALT", "GENE", "TRANSCRIPT", "HGVS_C", "HGVS_P",
+              "CONSEQUENCE", "RS_ID", "TRANSCRIPT_TYPE", "CALLERS", "ZYGOSITY",
+              "GNOMAD_G_AF", "CLINVAR_SIG", "DP"]
+    base = {"CHROM": "chr17", "POS": "7673776", "REF": "G", "ALT": "A", "GENE": "TP53",
+            "CONSEQUENCE": "missense_variant", "RS_ID": "rs55832599",
+            "CALLERS": "DV", "ZYGOSITY": "het", "GNOMAD_G_AF": "",
+            "CLINVAR_SIG": "Pathogenic", "DP": "40"}
+    rows = [
+        {**base, "TRANSCRIPT": "ENST00000269305.9", "TRANSCRIPT_TYPE": "MANE_SELECT",
+         "HGVS_C": "ENST00000269305.9:c.799C>T", "HGVS_P": "ENSP00000269305.4:p.Arg267Trp"},
+        {**base, "TRANSCRIPT": "ENST00000999999.1", "TRANSCRIPT_TYPE": "",
+         "HGVS_C": "ENST00000999999.1:c.916C>T", "HGVS_P": ""},
+    ]
+    raw = tmp_path / "S1.snv_indel.acmg.tsv"
+    with raw.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=header, delimiter="\t", lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+    # Old post-processing result: wrong rs, plus another annotation to keep.
+    stale = {"LITVAR2_STATUS": "hit", "LITVAR2_ID": "litvar@rs121913344##",
+             "LITVAR2_RSID": "rs121913344", "GENEBE_ACMG_CLASS": "Pathogenic"}
+    annotated = tmp_path / "working.tsv"
+    fields = header + list(stale)
+    with annotated.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields, delimiter="\t",
+                                lineterminator="\n", extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows({**row, **stale} for row in rows)
+    overlay = tmp_path / "S1.snv_annotations.sqlite"
+    snv_overlay.build_overlay(raw, annotated, overlay)
+
+    groups, candidate_rows = backfill._raw_groups(raw, overlay, "WES")
+    assert candidate_rows == 2 and len(groups) == 1
+    shared = annotate_litvar2.SharedLookup(db)
+    try:
+        results, counts = backfill.lookup_all(groups, shared)
+    finally:
+        shared.close()
+    assert counts["hit"] == 1
+    changed, examples = backfill.summarize_changes(
+        backfill.old_litvar2_by_variant(overlay), results)
+    assert changed == 1
+    assert "rs121913344" in examples[0] and "rs55832599" in examples[0]
+
+    assert backfill.update_overlay(raw, overlay, results) == 2
+    assert snv_overlay.is_current(raw, overlay)
+    with snv_overlay.OverlayReader(raw, overlay) as reader:
+        merged = reader.apply_many(rows)
+    for row in merged:
+        assert row["LITVAR2_RSID"] == "rs55832599"
+        assert "p.R267W" in row["LITVAR2_NAME"]
+        assert row["GENEBE_ACMG_CLASS"] == "Pathogenic"
+        assert "LITVAR2_GENE" in reader.fields
+
+    review = tmp_path / "S1.snv_indel.review.tsv"
+    with review.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields, delimiter="\t",
+                                lineterminator="\n", extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows({**row, **stale} for row in rows)
+    assert backfill.patch_tsv_columns(review, results.get) == 2
+    with review.open(encoding="utf-8", newline="") as handle:
+        patched = list(csv.DictReader(handle, delimiter="\t"))
+    assert all(row["LITVAR2_RSID"] == "rs55832599" for row in patched)
+    assert all(row["GENEBE_ACMG_CLASS"] == "Pathogenic" for row in patched)

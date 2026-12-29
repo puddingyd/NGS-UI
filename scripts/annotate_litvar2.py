@@ -37,8 +37,10 @@ OUT_FIELDS = (
     "LITVAR2_URL",
     "LITVAR2_SOURCES_JSON",
     "LITVAR2_CANDIDATES_JSON",
+    "LITVAR2_GENE",
+    "LITVAR2_NAME",
+    "LITVAR2_MATCH_NOTE",
 )
-_RSID_RE = re.compile(r"(?i)\brs\d+\b")
 
 
 def _variant_key(row: dict[str, str]) -> tuple[str, str, str, str]:
@@ -53,39 +55,60 @@ def _variant_key(row: dict[str, str]) -> tuple[str, str, str, str]:
     )
 
 
-def _append_unique(values: list[str], raw: str) -> None:
-    value = str(raw or "").strip()
-    if value and value not in values:
-        values.append(value)
+_QUERY_FIELDS = ("RS_ID", "GENE", "TRANSCRIPT_TYPE", "HGVS_C", "HGVS_P")
 
 
 def _candidate_groups(
     tsv: Path,
     *,
     test_type: str,
-) -> tuple[dict[tuple[str, str, str, str], dict[str, list[str]]], int]:
+) -> tuple[dict[tuple[str, str, str, str], dict[str, list]], int]:
+    """Query identifiers per review-retained variant.
+
+    Only the fields used for the query are kept per transcript row; the
+    identifiers are built by ``litvar2_store.query_identifiers`` (MANE rows,
+    gene paired with its own HGVS, synonymous p. skipped)."""
     bed = snv_review.load_candidate_bed()
-    groups: dict[tuple[str, str, str, str], dict[str, list[str]]] = {}
-    candidate_rows = 0
     with tsv.open("r", encoding="utf-8", newline="") as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
-        for row in reader:
-            if not snv_review.is_review_retained(
-                row,
-                test_type=test_type,
-                bed=bed,
-            ):
-                continue
-            candidate_rows += 1
-            group = groups.setdefault(
-                _variant_key(row),
-                {"rsids": [], "genes": [], "hgvs": []},
-            )
-            for rsid in _RSID_RE.findall(str(row.get("RS_ID") or "")):
-                _append_unique(group["rsids"], rsid)
-            _append_unique(group["genes"], row.get("GENE") or "")
-            for field in ("HGVS_C", "HGVS_P"):
-                _append_unique(group["hgvs"], row.get(field) or "")
+        return groups_from_rows(
+            csv.DictReader(handle, delimiter="\t"),
+            test_type=test_type,
+            bed=bed,
+        )
+
+
+def groups_from_rows(
+    rows,
+    *,
+    test_type: str,
+    bed,
+    clinically_changed=None,
+) -> tuple[dict[tuple[str, str, str, str], dict[str, list]], int]:
+    """Same as ``_candidate_groups`` for any row iterable.
+
+    ``clinically_changed(row)`` is passed to ``is_review_retained`` when the
+    rows are raw pipeline rows whose CLINVAR_CHANGE lives in the overlay."""
+    rows_by_key: dict[tuple[str, str, str, str], list[dict[str, str]]] = {}
+    candidate_rows = 0
+    for row in rows:
+        if not snv_review.is_review_retained(
+            row,
+            test_type=test_type,
+            bed=bed,
+            clinically_changed=(
+                clinically_changed(row) if clinically_changed else None
+            ),
+        ):
+            continue
+        candidate_rows += 1
+        slim = {field: str(row.get(field) or "") for field in _QUERY_FIELDS}
+        bucket = rows_by_key.setdefault(_variant_key(row), [])
+        if slim not in bucket:
+            bucket.append(slim)
+    groups = {
+        key: litvar2_store.query_identifiers(rows)
+        for key, rows in rows_by_key.items()
+    }
     return groups, candidate_rows
 
 
@@ -112,6 +135,9 @@ def _payload(result: dict[str, object]) -> dict[str, str]:
             ensure_ascii=False,
             separators=(",", ":"),
         ),
+        "LITVAR2_GENE": str(result.get("gene") or "") if result.get("status") == "hit" else "",
+        "LITVAR2_NAME": str(result.get("name") or "") if result.get("status") == "hit" else "",
+        "LITVAR2_MATCH_NOTE": str(result.get("match_note") or ""),
     }
 
 
@@ -127,16 +153,18 @@ class SharedLookup:
         self.conn = litvar2_store.open_readonly(db_path)
         self.memo: dict[tuple, dict[str, object]] = {}
 
-    def lookup(self, identifiers: dict[str, list[str]]) -> dict[str, object]:
-        memo_key = (tuple(identifiers["rsids"]), tuple(identifiers["genes"]), tuple(identifiers["hgvs"]))
+    def lookup(self, identifiers: dict[str, list]) -> dict[str, object]:
+        memo_key = (
+            tuple(identifiers["rsids"]),
+            tuple(tuple(pair) for pair in identifiers["pairs"]),
+        )
         if memo_key not in self.memo:
             if self.conn is None:  # closed before forking workers; reopen on a miss
                 self.conn = litvar2_store.open_readonly(self.db_path)
             self.memo[memo_key] = litvar2_store.lookup_variant(
                 self.conn,
                 rsids=identifiers["rsids"],
-                genes=identifiers["genes"],
-                hgvs_values=identifiers["hgvs"],
+                pairs=identifiers["pairs"],
             )
         return self.memo[memo_key]
 

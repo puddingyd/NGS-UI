@@ -2375,7 +2375,7 @@ function _litvar2AmbiguousHtml(data) {
     const recordLabel = String(candidate.id || "").trim()
       ? `LitVar ID: ${candidate.id}`
       : `Record ${index + 1}`;
-    const identifiers = [candidate.rsid, candidate.gene, candidate.hgvs]
+    const identifiers = [candidate.rsid, candidate.gene, candidate.name || candidate.hgvs]
       .map(value => String(value || "").trim())
       .filter(Boolean);
     return `<div class="litvar2-candidate-record">
@@ -2391,12 +2391,29 @@ function _litvar2AmbiguousHtml(data) {
   </details>`;
 }
 
+const LITVAR2_MATCH_NOTES = {
+  name_differs: "LitVar2 名稱與本變異的 HGVS 不同，只依 rsID 對到，請確認是否為同一變異",
+  synonym: "只由 LitVar2 文字探勘的別名對到，可能是其他變異，請確認",
+};
+
+function _litvar2MatchedNameHtml(data) {
+  const name = String(data?.name || "").trim();
+  const gene = String(data?.gene || "").trim();
+  const note = LITVAR2_MATCH_NOTES[String(data?.match_note || "").trim()] || "";
+  if (!name && !note) return "";
+  const label = [gene, name].filter(Boolean).join(" ");
+  const warn = note
+    ? `<span class="litvar2-match-warning" title="${escapeAttr(note)}" aria-label="${escapeAttr(note)}">⚠ 請確認</span>`
+    : "";
+  return `<div class="litvar2-matched-name${note ? " is-uncertain" : ""}" title="${escapeAttr(note || "LitVar2 對到的變異名稱")}">${label ? escapeHtml(label) : ""}${warn}</div>`;
+}
+
 function _litvar2ValueHtml(v, id) {
   const data = v?.litvar2 || {};
   const url = _safeLitvar2Url(data.url);
   let value = "NA (請重跑三級)";
   if (data.status === "hit") {
-    value = `<div>${_litvar2PmidsHtml(data, url)}</div>${_litvar2SourcesHtml(data)}`;
+    value = `${_litvar2MatchedNameHtml(data)}<div>${_litvar2PmidsHtml(data, url)}</div>${_litvar2SourcesHtml(data)}`;
   } else if (data.status === "no_match") {
     value = "No reference";
   } else if (data.status === "ambiguous") {

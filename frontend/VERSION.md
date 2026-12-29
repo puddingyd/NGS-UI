@@ -6,6 +6,13 @@
 
 ## 版本紀錄
 
+### v10.154 — 2026-12-29
+
+- LitVar2 不再對到同一基因的其他點位：以 rsID／ClinGen allele／無 rsID 的紀錄為單位分組，不同 rsID 的紀錄不再合併；同一個 rsID 有多個 allele 時（例如 BRAF V600E／V600G／V600A）依本變異的 HGVS 選對應的 allele。
+- 查詢只用 MANE（沒有時用 canonical）轉錄本的基因與 HGVS，不再拿非 MANE 或重疊基因的編號去查；LitVar2 文字探勘出來的別名只在主要名稱對不到時才用。
+- 卡片的 LitVar2 區多一行顯示對到的 LitVar2 基因與名稱；只靠 rsID 而名稱不同、或只由別名對到時，加註「⚠ 請確認」。
+- 新規則需要重建 LitVar2 資料庫（首頁「更新 LitVar2」），已跑完三級的個案用 `scripts/backfill_litvar2.py --all --apply` 重新查詢。
+
 ### v10.153 — 2026-12-29
 
 - PGx 分析區的 CYP2D6 出現「結果不一致」時，旁邊會顯示「BAM 證據」：平台用 DRAGEN BAM 的拷貝數與各位點 ALT 比例，比較平台與 DRAGEN 兩個結果哪一個比較吻合，例如「支持 DRAGEN」「偏向平台」「兩邊都吻合，無法區分」。依據列在該基因的「詳細」。
