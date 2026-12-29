@@ -1,5 +1,7 @@
 # NGS 分析平台 (NGS-UI)
 
+**v10.153** PGx 的 CYP2D6 結果不一致時，顯示 DRAGEN BAM 證據偏向平台或 DRAGEN（只供參考，不改判型與報告）；新的三級分析自動讀取，既有個案用 `scripts/backfill_cyp2d6_evidence.py --all` 補讀。
+
 **v10.152** 三級進度條加入 flank rescue 階段（Nextflow 與後處理之間，依完成例數與預估時間前進，時間從每次執行學習）；原本整段停在同一個百分比。
 
 **v10.151** flank rescue 先篩檢：每例先用 samtools 數 3,151 個位點上帶 ClinVar ALT 的 read，≥4 條的位點才跑 HaplotypeCaller／DeepVariant（只跑那幾個位點的視窗，兩者同時跑），沒有的個案不跑。

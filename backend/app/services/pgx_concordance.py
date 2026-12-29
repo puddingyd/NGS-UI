@@ -9,12 +9,15 @@ import copy
 import fcntl
 import hashlib
 import json
+import logging
 import re
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import host_paths, sample_layout, specialized
+
+logger = logging.getLogger(__name__)
 
 RULE_VERSION = "2"
 REVIEW_NAME = "pgx_review.json"  # reviewer-owned; deliberately not pipeline-managed
@@ -382,6 +385,16 @@ def _review(sample_id):
     return data
 
 
+def _read_evidence(sample_id, row):
+    """Advisory BAM evidence; not part of the call, the choice or its fingerprint."""
+    try:
+        from . import cyp2d6_check
+        return cyp2d6_check.evidence(sample_id, row)
+    except Exception:  # noqa: BLE001 — a hint must never block the PGx section
+        logger.exception("CYP2D6 read evidence failed for %s", sample_id)
+        return {"state": "error"}
+
+
 def attach(sample_id, pgx):
     """Attach source comparison and apply only source-bound reviewer choices."""
     pgx["concordance"] = {"genes": {}, "message": "", "rule_version": RULE_VERSION}
@@ -431,6 +444,8 @@ def attach(sample_id, pgx):
                 elif choice.get("source") == "dragen":
                     # The request becomes clinical only with its verified report.
                     row.update(requested_source="dragen", requested_genotype=choice["genotype"])
+            if gene == "CYP2D6" and row["status"] == "different" and build_group(target_build) == "38":
+                row["read_evidence"] = _read_evidence(sample_id, row)
             pgx["concordance"]["genes"][gene] = row
         pgx["review_blocked"] = bool(blocked)
         pgx["review_fingerprint"] = _hash([digest, identity, choices, [r["fingerprint"] for r in pgx["concordance"]["genes"].values()]])

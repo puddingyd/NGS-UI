@@ -2726,6 +2726,15 @@ def main() -> int:
                      f"patients {cnv_rec.get('patients')}")
         except Exception as rec_error:  # noqa: BLE001 — never fail a published job
             _log(f"[cnv-recurrence] update failed: {rec_error}")
+        # CYP2D6 結果不一致: keep the BAM evidence for the case page (advisory).
+        if pipeline_type == "dragen":
+            for sid in sample_ids:
+                try:
+                    from ..services import cyp2d6_check
+                    if cyp2d6_check.needs_evidence(sid):
+                        _log(f"[cyp2d6-evidence] {sid}: {cyp2d6_check.update_sample(sid)}")
+                except Exception as evidence_error:  # noqa: BLE001 — never fail a published job
+                    _log(f"[cyp2d6-evidence] {sid}: skipped: {evidence_error}")
         # 待分析清單 (secondary/tertiary modals): refresh in a detached process.
         try:
             from ..services import analysis_queue

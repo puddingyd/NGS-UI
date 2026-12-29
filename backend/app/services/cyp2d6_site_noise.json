@@ -1,0 +1,12 @@
+{
+ "rules": "cyp2d6-evidence-v3",
+ "learned": "2026-12-29",
+ "cases": 1401,
+ "note": "26T DRAGEN WGS cases with identical DRAGEN/platform CYP2D6 calls; cyp2d6_verify_batch.py",
+ "site_noise": {
+  "42126938:T": 0.0625,
+  "42127941:A": 0.0473,
+  "42129130:G": 0.0443,
+  "42130692:A": 0.0546
+ }
+}

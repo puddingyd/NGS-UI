@@ -9971,7 +9971,27 @@ function _pgxComparisonHtml(pc, gene, controls = false) {
           ${(row.status === "different" ? row.candidates || [] : []).map(gt => `<option value="${escapeAttr("dragen:" + gt)}" ${!row.stale && selectedSource === "dragen" && selectedGenotype === gt ? "selected" : ""}>DRAGEN：${escapeHtml(gt)}</option>`).join("")}
         </select>
       </label>` : "";
-  return `${mismatch}${choice}${warnings}`;
+  return `${mismatch}${choice}${_pgxReadEvidenceBadge(row)}${warnings}`;
+}
+
+// CYP2D6 only: which call the DRAGEN BAM reads fit better. A hint, never a choice.
+function _pgxReadEvidenceBadge(row) {
+  const ev = row.status === "different" ? row.read_evidence : null;
+  if (!ev) return "";
+  const text = ev.state === "ready" ? `BAM 證據：${ev.label || ""}` : "尚無 BAM 證據";
+  return `<span class="pgx-comparison-badge pgx-comparison-badge-evidence" title="僅供參考，由判讀者決定；依據見「詳細」">${escapeHtml(text)}</span>`;
+}
+
+function _pgxReadEvidenceDetails(row) {
+  const ev = row.status === "different" ? row.read_evidence : null;
+  if (!ev) return "";
+  if (ev.state !== "ready") {
+    const why = {missing: "這個個案還沒有讀取 BAM", stale: "證據不是目前這份來源的，需要重新讀取", error: "證據讀取失敗"}[ev.state] || "";
+    return `<div class="pgx-read-evidence muted">尚無 BAM 證據${why ? `：${why}` : ""}</div>`;
+  }
+  const lines = [ev.caution, ev.error, ...(ev.reasons || [])].filter(Boolean);
+  return `<div class="pgx-read-evidence"><div>BAM 證據：${escapeHtml(ev.label || "")}<span class="muted">（僅供參考，由判讀者決定）</span></div>
+    ${lines.length ? `<ul>${lines.map(line => `<li>${escapeHtml(line)}</li>`).join("")}</ul>` : ""}</div>`;
 }
 
 function _pgxComparisonDetailsHtml(pc, gene) {
@@ -9980,7 +10000,7 @@ function _pgxComparisonDetailsHtml(pc, gene) {
     ? `<div class="pgx-comparison-values">平台：${escapeHtml((row.platform_genotypes || []).join("；"))}　DRAGEN：${escapeHtml(row.dragen_genotype || "")}</div>` : "";
   const audit = row.selected_source === "dragen"
     ? `<div class="pgx-comparison-audit muted">已人工確認採用 DRAGEN${row.reviewer ? ` · ${escapeHtml(row.reviewer)}` : ""}</div>` : "";
-  return `${evidence}${audit}`;
+  return `${evidence}${_pgxReadEvidenceDetails(row)}${audit}`;
 }
 
 document.addEventListener("click", async event => {

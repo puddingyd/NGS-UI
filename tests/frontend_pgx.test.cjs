@@ -35,6 +35,21 @@ test('same genes are silent; mismatch has explicit source selector and escaped e
   assert.match(context._pgxComparisonDetailsHtml({concordance:{genes:{CYP2C9:{...row,dragen_genotype:'<script>'}}}},'CYP2C9'),/&lt;script&gt;/);
 });
 
+test('CYP2D6 read evidence is a hint after the selector, escaped, and absent from the report view',()=>{
+  const {context}=setup();
+  const view=ev=>({concordance:{genes:{CYP2D6:{...row,read_evidence:ev}}}});
+  const ready=view({state:'ready',label:'偏向 DRAGEN',caution:'',reasons:['平台 rs3892097 <b>'],error:''});
+  const html=context._pgxComparisonHtml(ready,'CYP2D6',true);
+  assert(html.indexOf('</label>') < html.indexOf('BAM 證據：偏向 DRAGEN'));
+  assert(html.indexOf('BAM 證據') < html.indexOf('LowGQ'));
+  assert.match(html,/value="platform" selected/);
+  assert.doesNotMatch(context._pgxComparisonHtml(ready,'CYP2D6'),/BAM/);
+  const detail=context._pgxComparisonDetailsHtml(ready,'CYP2D6');
+  assert.match(detail,/僅供參考，由判讀者決定/);assert.match(detail,/rs3892097 &lt;b&gt;/);
+  assert.match(context._pgxComparisonHtml(view({state:'missing'}),'CYP2D6',true),/尚無 BAM 證據/);
+  assert.doesNotMatch(context._pgxComparisonHtml(pgx,'CYP2C9',true),/BAM/);
+});
+
 test('validated phase compatibility shows only the phase badge without a mismatch selector',()=>{
   const {context}=setup();
   const html=context._pgxComparisonHtml({concordance:{genes:{NUDT15:{status:'phase_compatible',badges:['相位未定']}}}},'NUDT15',true);

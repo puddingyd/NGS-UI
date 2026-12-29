@@ -115,6 +115,24 @@ NUDT15 限定平台 `CLINPGX` definition `2026-02-09-10-28`、DRAGEN `PharmGKB D
 
 規則由v1改為v2，既有人工採用的來源fingerprint失效，須重新確認或恢復平台；不靜默沿用舊裁決。
 
+## CYP2D6 BAM 證據提示（v10.153）
+
+CYP2D6 為「結果不一致」時，分析區在「人工確認後採用」右邊顯示 BAM 證據偏向哪一邊，依據列在「詳細」。只供參考，不改判型、人工選擇、fingerprint、比對規則版本或報告，報告區也不顯示。
+
+- 證據來自 DRAGEN BAM（`<run>/bam/{來源檢體}.bam`，精確檔名，需有索引）：外顯子拷貝數與 PharmCAT 3.2.0 定義位置的 ALT 比例，規則為 `cyp2d6_evidence.py`（v3）。
+- 存在 `08_postprocessing/{個案}.cyp2d6_evidence.json`；開個案只讀這個檔，不讀 BAM。來源檢體或 VCF 路徑與目前不同時不使用，顯示「尚無 BAM 證據」。
+- 新的 DRAGEN 三級分析發布後自動讀取，Log 為 `[cyp2d6-evidence]`；失敗不影響三級分析。
+- 既有個案（在部署後執行，可中斷再跑，已讀過的會略過）：
+
+```bash
+cd /datalake_Intermediate/pipeline/NGS_UI/NGS-UI
+set -a; . "$(systemctl show -p EnvironmentFiles --value ngs-ui | cut -d' ' -f1)"; set +a
+"$NGS_UI_VENV_PYTHON" scripts/backfill_cyp2d6_evidence.py --all --dry-run
+"$NGS_UI_VENV_PYTHON" scripts/backfill_cyp2d6_evidence.py --all
+```
+
+26T 1,926 例的驗證見 `docs/research/pgx/PGX_INHOUSE_VS_DRAGEN.md`：45 筆人工判讀中，規則與人工同向 37 筆、相反 1 筆，其餘至少一方未定。
+
 ## 人工選擇與一致性
 
 新增登入保護 `PUT /api/samples/{sid}/pgx/choice`。傳 gene、source、當前候選 genotype、fingerprint、confirmed=true；後端不接受自填 allele／phenotype，也不接受過期來源。執行中三級／PRS持有sample/source鎖時拒絕修改，避免跨代發布。
