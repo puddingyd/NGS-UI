@@ -7,7 +7,7 @@
 - 程式：`scripts/pgx_compare/`（說明見 AGENTS.md 第 7 節）
 - 平台現行的比對規則與人工採用流程：`docs/ops/PGX_DRAGEN_CONCORDANCE.md`
 
-## 目前進度（2026-12-12）
+## 目前進度（2026-12-29）
 
 | 步驟 | 狀態 |
 |---|---|
@@ -17,7 +17,7 @@
 | 4. 決定全量重跑的方式 | 完成：不跑 OptiType（`--skip-optitype`），每批 50 例，DGM 單機 |
 | 5. HLA-A／HLA-B 的比較對象 | DRAGEN 沒有開 HLA；這次不比較 HLA |
 | 6. 全量重跑 1,926 例 | 完成（39 批、約 15 小時、0 例失敗；結果見第 5 節 2026-12-11 全量） |
-| 7. 決定過濾規則並修改正式 pipeline | 建議 `--max-mnp-distance 0`＋GATK FILTER 非 PASS 改 0/0（m0_flt），待使用者決定 |
+| 7. 決定過濾規則並修改正式 pipeline | 2026-12-29 使用者同意採用 m0_flt（`--max-mnp-distance 0`＋GATK FILTER 非 PASS 改 0/0）；安裝腳本完成（`docs/ops/pgx_gvcf_filter/`），待使用者安裝到 DGM、DGX |
 | 8. 比對規則修正（G6PD 名稱、CFTR heterozygous） | 完成（平台 `pgx_concordance.py`） |
 | 9. 剩餘不一致逐基因分析 | 2026-12-12 完成（見第 5 節「剩餘不一致逐基因分析」）；CYP2B6 `*1/*9` 6 筆已查（DRAGEN star allele 判讀沒有採用自己 VCF 的 rs2279343）；CYP2D6 表型不同 45 筆兩輪證據完成：支持 DRAGEN 32、支持 in-house（StellarPGx）10、未定 3，建議維持顯示不一致由判讀者人工確認 |
 | 10. 把確認過的等同寫法加進比對規則 | 2026-12-12 完成（v10.133）：NUDT15、SLCO1B1 改為一致，CYP4F2 改為相位相容，共 284 筆；`RULE_VERSION` 維持 2 |
@@ -205,7 +205,7 @@ MNP 紀錄：prod（`--max-mnp-distance 1`）1,926 例全部有；mnp 0 的變�
 | 26T01785 | CYP3A5、SLCO1B1 | flt | 低深度個案，許多 DP 3～6 的真 1/1 被 gq20 改掉 |
 | 26T00933 | RYR1 | gq20 | 0/1、GQ 6、AD 2,15，GATK 沒有標 FILTER |
 
-gq20 改寫的 304 個呼叫多數是低深度的 1/1（GQ 低但 alt 讀數一致），例如 chr12:21222372 的 poly-A indel 與 DP 3～6 的同型合子。GATK 的 FILTER（LowQual 等）只改寫 168 個，沒有弄壞任何一例。結論：**建議正式 pipeline 採用 m0_flt（`--max-mnp-distance 0`＋FILTER 非 PASS 的非 ref 呼叫改 0/0）**，待使用者決定。
+gq20 改寫的 304 個呼叫多數是低深度的 1/1（GQ 低但 alt 讀數一致），例如 chr12:21222372 的 poly-A indel 與 DP 3～6 的同型合子。GATK 的 FILTER（LowQual 等）只改寫 168 個，沒有弄壞任何一例。結論：**建議正式 pipeline 採用 m0_flt（`--max-mnp-distance 0`＋FILTER 非 PASS 的非 ref 呼叫改 0/0）**。使用者 2026-12-29 同意採用。
 
 **比對規則修正（2026-12-11）**：G6PD 與 CFTR 的差異大多只是寫法不同，平台 `pgx_concordance.py` 已修正（`RULE_VERSION` 不變，見第 8 節）：
 
@@ -638,7 +638,7 @@ CYP2B6 `*1/*9` 對 `*1/*6` 查證後不加（見上方更正）。另修正 NAT2
 
 1. ~~確認 OptiType 重跑與已發布相同、決定是否沿用~~（2026-12-11 完成；最後這次不跑 OptiType）。
 2. ~~全量重跑 1,926 例~~（2026-12-11 完成）。
-3. 使用者決定過濾規則（建議 m0_flt），之後修改正式 PGX_GVCF（`--max-mnp-distance 0`＋過濾），以 docs/ops 補丁＋安裝腳本交使用者安裝。
+3. 使用者在 DGM、DGX 安裝正式 PGX_GVCF 修正（規則 m0_flt，2026-12-29 決定；`docs/ops/pgx_gvcf_filter/`），再重跑 26T01086 三級確認 CYP2C9 為 *1/*1。
 4. ~~CYP2D6：算表型（活性分數）一致率~~（2026-12-12 完成：374/421 表型相同）。
 5. ~~NUDT15、CYP4F2、SLCO1B1、CYP2B6、CYP3A5、RYR1、CFTR：對照 PharmCAT 3.2.0 定義找原因~~（2026-12-12 完成，見第 5 節）。
 6. ~~CYP2D6 表型不同的 45 筆：逐例看 StellarPGx 的拷貝數與活性分數證據~~（2026-12-12 兩輪完成：支持 DRAGEN 32、in-house 10、未定 3；見第 5 節兩個 CYP2D6 小節。結論：不能直接採 in-house，也不能直接採 DRAGEN，維持顯示不一致由判讀者確認）
@@ -672,3 +672,4 @@ CYP2B6 `*1/*9` 對 `*1/*6` 查證後不加（見上方更正）。另修正 NAT2
 | 2026-12-12 | CYP2B6 `*1/*9` 6 筆維持不一致、判讀採 in-house | DRAGEN 自己的 VCF 兩位點都是 0/1 PASS，in-house `*1/*6` 與之相符；表型相同 |
 | 2026-12-12 | CYP2D6 不一致維持顯示不一致，不自動採 in-house 也不自動採 DRAGEN | 45 筆表型不同的兩輪 BAM 證據：支持 DRAGEN 32、in-house 10、未定 3；in-house 的錯幾乎都把功能估得太高，DRAGEN 有 10 筆結論是 Indeterminate、5 筆判錯 |
 | 2026-12-29 | CYP2D6 證據規則採 v3（每個位置的背景），接到平台不一致提示，只供參考 | 使用者同意；45 筆方向與 v2 相同，沒有個案換邊；判讀者仍自行決定，不自動採用任何一邊 |
+| 2026-12-29 | 正式 PGX_GVCF 採用 m0_flt，寫成預覽／安裝腳本 `docs/ops/pgx_gvcf_filter/`，並列入給原開發者的修改整理 | 使用者同意；1,926 例修好 47、弄壞 0。正式版的過濾是一行 awk，GT 輸出與全量比對用的 `pgx_quality_filter.awk` 逐字相同 |

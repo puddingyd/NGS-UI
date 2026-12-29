@@ -1,16 +1,17 @@
 # 二級／三級 pipeline 修改整理（給原開發者）
 
-Dec 1, 2026 · @cym（Dec 29, 2026 補充：三級 TSV 輸出 MANE RefSeq 編號）
+Dec 1, 2026 · @cym（Dec 29, 2026 補充：三級 TSV 輸出 MANE RefSeq 編號、PGX\_GVCF 修正）
 
 ## 總覽
 
-二級改了一處：BWA 比對沒有讀到 `.alt` 檔，所以沒做 alt-aware，結果會漏叫變異。三級改了一處：Pangolin 加了跨樣本的分數快取，並順便修掉讓它無法 `-resume` 的寫法。兩項都已在 DGM 正式環境套用並驗證，原始檔都有留備份，可隨時還原。另外三級有一項建議（尚未修改）：TSV 加一欄輸出 VEP 已經有的 MANE RefSeq 編號。
+二級改了一處：BWA 比對沒有讀到 `.alt` 檔，所以沒做 alt-aware，結果會漏叫變異。三級改了一處：Pangolin 加了跨樣本的分數快取，並順便修掉讓它無法 `-resume` 的寫法。這兩項都已在 DGM 正式環境套用並驗證，原始檔都有留備份，可隨時還原。三級 PGx 的 `PGX_GVCF` 另有一項修正（MNP 合併與低品質呼叫），已用 1,926 例驗證，安裝腳本已寫好，尚待安裝到正式環境。另外三級有一項建議（尚未修改）：TSV 加一欄輸出 VEP 已經有的 MANE RefSeq 編號。
 
 | 項目 | 層級 | 為什麼要改 | 改了哪些檔 | 目前狀態 |
 | --- | --- | --- | --- | --- |
 | BWA alt-aware 比對 | 二級 | 沒做 alt-aware，ALT contig 對應區段的 read 全部 MQ0，變異叫不出來（實例：KCNQ2） | 參考目錄 1 個連結；`modules/alignment.nf`、`main.nf`、`main_pon.nf` 各 1 行 | 2026-11-30 已改，23WE0051 重跑驗證通過 |
 | Pangolin 分數快取 | 三級 | 每例 WES 的 Pangolin 要 8 分鐘，GPU 已跑滿；但 98.4% 的變異之前算過 | `PANGOLIN_SCORE` process（`modules/snv_annotation.nf`）、`nextflow_tertiary.config` 1 行、新增 `scripts/pangolin_cache.py` | 2026-11-21 已在 DGM 部署，輸出與舊版完全一致 |
 | `params.containsKey` 修正 | 三級 | 對 `params` 呼叫方法會把整個 params 算進 task hash，PANGOLIN\_SCORE 從來沒被 `-resume` 沿用過 | 同上，併在 Pangolin 修改裡 | 同上 |
+| PGX\_GVCF 修正 | 三級 | 相鄰 SNP 被合併成 MNP，CYP2C19／CYP2B6 判錯或變成 Unknown；LowQual 的呼叫也被當成真的（實例：CYP2C9 假 \*33） | `PGX_GVCF` process（`modules/pgx_annotation.nf`）：改 1 個參數、加 1 段 awk | 2026-12-29 決定採用，1,926 例 WGS 驗證通過，尚待安裝 |
 | TSV 輸出 MANE RefSeq 編號 | 三級 | VEP 已給 NM 編號，但 TSV 沒輸出，平台只好在後處理用 MANE summary 自己再對一次 | `parse_vep_csq.py` 約 3 行（TSV 最後加一欄） | 建議，尚未修改 |
 
 ## 二級：BWA alt-aware 比對
@@ -103,6 +104,84 @@ Pangolin 分數只跟變異本身、參考序列、gene model DB、容器版本�
 - 24WE 批次實測：每例快取命中 99% 以上，只需新算 13–31 個變異；以 `pangolin_cache.py compare` 比對新舊輸出完全一致（differ=0、only\_left=0、only\_right=0）。
 - 停用：config 改成 `pangolin_cache_db = ''`，或命令列加 `--pangolin_cache_db ''`。
 
+## 三級：PGX\_GVCF 的 MNP 合併與低品質呼叫
+
+`PGX_GVCF` 用 GATK HaplotypeCaller 在 PharmCAT 位點強制呼叫，輸出直接交給 PharmCAT。這裡有兩個問題：緊鄰的兩個 SNP 會被合併成 MNP，PharmCAT 對不上位點；GATK 已經標為低品質的呼叫沒有過濾。修正是把 `--max-mnp-distance` 改成 0，並把 FILTER 非 PASS 的非 ref 呼叫改成 0/0。
+
+### 問題與證據
+
+**相鄰 SNP 被合併成 MNP**
+
+- 原本的 `--max-mnp-distance 1` 註解寫「避免相鄰 SNP 合併成 MNP」，但 GATK 的定義是「距離在這個值以內就合併」，所以設 1 仍會合併緊鄰的兩個 SNP，要設 0 才不合併。
+- 1,926 例中有 44 例因此判錯：CYP2C19 有 30 例整個基因變成 Unknown、11 例判成 \*1/\*2（應為 \*2/\*38），CYP2B6 有 3 例。
+- 例如 CYP2C19 的 chr10:94842865 CA>TG 蓋掉了 rs3758581（94842866），CYP2B6 的 chr19:41012339 CG>TC,TG 蓋掉了 41012340。
+
+**低品質呼叫沒有過濾**
+
+- 起因是 26T01086 的 CYP2C9：DRAGEN 判 \*1/\*1，in-house 判 \*1/\*33。原因是 chr10:94942255 G>A 這個呼叫，GQ 只有 3、AD 13,1，GATK 自己已標 `LowQual`，但流程沒有看 FILTER。
+- DRAGEN 的 star allele caller 會把沒通過 filter 的 genotype 當作 ref，所以改成一樣的做法。
+
+### 改了什麼
+
+`modules/pgx_annotation.nf` 只改 `PGX_GVCF`，input／output、container 和其他 process 都不變：
+
+```diff
+         -ip 20 \
+-        --max-mnp-distance 1 \
++        --max-mnp-distance 0 \
+         --output-mode EMIT_ALL_ACTIVE_SITES \
+         --sample-name ${sample_id}
+
+     # QUAL="inf" → "99"（PharmCAT VCF parser 不接受 inf）
++    # FILTER 非 PASS（LowQual）的非 ref 呼叫改成 0/0，與 DRAGEN star allele caller 相同；
++    # 改寫的呼叫列在 .command.err（NGS-UI docs/ops/pgx_gvcf_filter）
+     bcftools view ${sample_id}.raw.vcf.gz \
+         | awk -F'\t' 'BEGIN{OFS="\t"} /^#/{print; next} \$6=="inf"{\$6="99"; print} \$6!="inf"{print}' \
++        | awk 'BEGIN{FS=OFS="\t"} !/^#/ && \$7!="PASS" && \$7!="." {n=index(\$10 ":", ":"); gt=substr(\$10,1,n-1); if (gt ~ /[1-9]/) {print "[PGX_GVCF] FILTER to 0/0:",\$1,\$2,\$4,\$5,\$7,\$10 > "/dev/stderr"; gsub(/[0-9.]+/,"0",gt); \$10=gt substr(\$10,n)}} {print}' \
+         | bgzip -c > ${sample_id}.pharmcat.vcf.gz
+```
+
+- 只改非 ref 呼叫的 GT；AD、DP、GQ 和 FILTER 都保留原值。
+- 每個被改寫的呼叫會列在該 task 的 `.command.err`，方便追查。
+- process 上方那行 `--max-mnp-distance 1` 的註解也一起改掉。
+
+### 為什麼不用 GQ 或 DP 門檻
+
+| 規則 | 改寫的呼叫 | 由不一致變一致 | 由一致變不一致 | 與 DRAGEN 一致率 |
+| --- | --- | --- | --- | --- |
+| 目前正式版（`--max-mnp-distance 1`、不過濾） | 0 | — | — | 95.00% |
+| 只改 `--max-mnp-distance 0` | 0 | 14 | 0 | 95.04% |
+| `--max-mnp-distance 0`＋FILTER 非 PASS 改 0/0（採用） | 168 | 47 | 0 | 95.13% |
+| `--max-mnp-distance 0`＋GQ<20 改 0/0 | 304 | 45 | 2 | 95.12% |
+
+- 「變一致／變不一致」都是和目前正式版比較。原本是 Unknown 的 30 例 CYP2C19 當作沒有結果，沒有算進 14 和 47。
+- GQ<20 會把低深度但正確的同型合子改掉，例如 26T01436 的 VKORC1（1/1、AD 1,20、GQ 18）。
+- DP 門檻也不適合：26T01086 的 CYP4F2 是真的異合子，DP 只有 9。
+- 已知限制：26T00933 的 RYR1（0/1、GQ 6、AD 2,15）GATK 沒有標 FILTER，這個規則抓不到。
+
+一致率剩下約 5% 的差異主要是命名版本不同（NAT2）、CYP2D6 結構判讀和相位，和這個 process 無關。
+
+### 驗證
+
+- 用正式的 `PGX_ANNOTATE` 重跑 26T 共 1,926 例 DRAGEN WGS，只換 `PGX_GVCF`（這次沒有跑 OptiType），再與 DRAGEN 的 `targeted.json` 逐基因比對，結果如上表。
+- 改完後 CYP2C9、CYP2C19、DPYD、UGT1A1 與 DRAGEN 完全一致。每例執行時間只多幾秒。
+- 全量驗證時的過濾寫成獨立的 awk 檔，正式版改寫成較短的一行；兩者的 GT 輸出在測試中逐字相同（mawk、gawk、busybox awk 都測過）。
+
+### 影響範圍
+
+- 安裝後 `PGX_GVCF`、PharmCAT、`PGX_PARSE` 的 cache 會失效一次；StellarPGx、OptiType 不受影響。
+- 已經發布的個案不會自動更新，要重跑三級（含 PGx）才會用新規則。
+- in-house WES 有 BAM 的個案也走這個 process，會一起套用；WES 沒有另外比對過。
+
+### 順帶發現（尚未修改）
+
+同一段的 `QUAL="inf" → "99"` awk，遇到 QUAL 是 inf 的紀錄會輸出兩次：第一條規則把它改成 99 並印出，接著第二條 `\$6!="inf"` 又成立，再印一次。目前沒有看到它影響判型。建議下一版改成只印一次：
+
+```diff
+-        | awk -F'\t' 'BEGIN{OFS="\t"} /^#/{print; next} \$6=="inf"{\$6="99"; print} \$6!="inf"{print}' \
++        | awk -F'\t' 'BEGIN{OFS="\t"} !/^#/ && \$6=="inf"{\$6="99"} {print}' \
+```
+
 ## 三級：其他相關修改與建議
 
 ### `params.containsKey` 讓 PANGOLIN\_SCORE 無法 -resume（已改）
@@ -190,6 +269,7 @@ VEP 已經有每個 MANE transcript 的 RefSeq 編號，但 `parse_vep_csq.py` �
 3. **containsKey**：只有 PANGOLIN\_SCORE 這一處，已隨 Pangolin 修改一起改掉；之後新寫的 process 請避免在 script 區塊對 `params` 呼叫方法。
 4. **VEP memory、GPU 重試**：目前正式 config 都還沒套用，可選，不影響結果。
 5. **REFSEQ\_MANE 欄**：`parse_vep_csq.py` 在 TSV 最後加一欄輸出 CSQ 的 MANE RefSeq 編號；請先告知平台欄位名稱，平台會配合改讀這一欄。
+6. **PGX\_GVCF 修正**：把 `--max-mnp-distance 0` 和 FILTER 過濾那一行併入 `modules/pgx_annotation.nf`，DGM 與 DGX 兩份都要；可一併修掉 QUAL=inf 印兩次的問題。
 
 ### 參考檔案
 
@@ -202,9 +282,12 @@ VEP 已經有每個 MANE transcript 的 RefSeq 編號，但 `parse_vep_csq.py` �
 | 正式環境目前在用的版本 | `snv_annotation.nf`、`pangolin_cache.py` |
 | 快取部署、預建、驗證、停用步驟 | `pangolin_cache_README.md` |
 | 修改前的原始檔 | 二級：`pipeline_code/{modules/alignment.nf,main.nf,main_pon.nf}.bak-202611301400`；三級：`/home/pipeline/tertiary_code/modules/snv_annotation.nf.bak-20261121-124331`、`nextflow_tertiary.config.bak-20261121-124331` |
+| PGX\_GVCF 預覽／安裝腳本與說明 | 平台 repo `docs/ops/pgx_gvcf_filter/`（安裝後備份為 `modules/pgx_annotation.nf.bak-*`） |
+| PGX\_GVCF 的 1,926 例比對紀錄 | 平台 repo `docs/research/pgx/PGX_INHOUSE_VS_DRAGEN.md` |
 
 ### 待確認
 
 - 改之前的 in-house hg38 個案要不要全部重跑二級＋三級？院內 AF 資料庫與 gCNV／CNVkit PON 由誰重建？
 - VEP memory 宣告與 GPU 重試要不要加進正式 config？
 - `REFSEQ_MANE` 欄名是否可以？預計哪一版加入？
+- PGX\_GVCF 修正安裝到 DGM、DGX 的日期（安裝後補上）。QUAL=inf 重複輸出要不要在下一版一起修？
