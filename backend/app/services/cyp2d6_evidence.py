@@ -25,6 +25,13 @@ Model (GRCh38, CYP2D6 on the minus strand of chr22):
   CYP2D7-derived exon 9 reads map to CYP2D7, so the CYP2D6 pileup never shows
   the conversion alleles (v2, from the 1,926-case run: observed 0.00 in every
   *36 case; v1 expected 0.27-0.47 and wrongly penalised the *36 counts).
+* Some positions carry reads that are not explained by any CYP2D6 copy
+  (CYP2D7 reads, a recurring artefact, dilution by other copies).  v3 learns
+  this per position from cases where both callers agree (`learn_site_noise`):
+  the 95th percentile of the distance between the observed ALT fraction and
+  the expected range, halved, becomes that position's extra noise
+  (`site_noise`, at most `noise_cap`), so a recurring 0.2 background no longer
+  counts as evidence against either side.
 * Score = sum of squared z values (copy number, scale prior, sites, each
   site capped).  The lower score fits better; the difference between the two
   diplotypes decides the verdict.
@@ -42,7 +49,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable
 
-VERSION = "cyp2d6-evidence-v2"
+VERSION = "cyp2d6-evidence-v3"
 # obs-v2: deletions are counted (samtools without -f prints deleted bases as
 # N, so obs-v1 recorded 0 ALT reads at every deletion site). --rescore-only
 # still reads v1 obs; a normal run collects them again.
@@ -81,6 +88,10 @@ PARAMS = {
     "strong": 15.0,               # score difference for "支持"
     "misfit_cn_z": 3.0,
     "misfit_site_z": 4.0,
+    "site_noise": {},             # "pos:alt" -> extra sd, from learn_site_noise()
+    "noise_quantile": 0.95,
+    "noise_min_cases": 50,
+    "noise_cap": 0.15,
 }
 
 CONVERSION = {"*36", "*83"}       # exon 9 from CYP2D7
@@ -303,7 +314,8 @@ def score(haps: list[list[Copy]], obs: dict, params: dict | None = None) -> dict
             continue
         near = lo if f < lo else hi
         q = min(max(near, 0.02), 0.98)
-        sd = math.sqrt(q * (1 - q) / n + p["site_tau"][zone(pos)] ** 2)
+        tau = max(p["site_tau"][zone(pos)], (p.get("site_noise") or {}).get(f"{pos}:{alt}", 0.0))
+        sd = math.sqrt(q * (1 - q) / n + tau ** 2)
         z = (f - near) / sd
         site_terms.append((f"{pos}:{alt}", (lo, hi), f, z, n))
     site_total = sum(min(t[3] ** 2, p["site_cap"]) for t in site_terms)
@@ -370,6 +382,61 @@ def compare(dragen: str | None, inhouse: str | None, obs: dict, params: dict | N
     else:
         out["verdict"] = "undecided"
     return out
+
+
+def site_residuals(haps: list[list[Copy]], obs: dict, params: dict | None = None) -> dict[str, float]:
+    """Observed ALT fraction minus the nearest expected bound (0 inside the range)."""
+    p = params or PARAMS
+    copies = [c for h in haps for c in h]
+    out = {}
+    for key, rec in (obs.get("sites") or {}).items():
+        pos, alt = key.split(":")
+        n = int(rec.get("n") or 0)
+        if n < p["site_min_depth"]:
+            continue
+        rng = expected_fraction(copies, int(pos), alt)
+        if rng is None:
+            continue
+        f = int(rec.get("alt") or 0) / n
+        lo, hi = rng
+        out[key] = 0.0 if lo <= f <= hi else f - (lo if f < lo else hi)
+    return out
+
+
+def learn_site_noise(cases: Iterable[tuple[str, dict]], params: dict | None = None) -> dict:
+    """Per-position extra noise from cases where both callers give the same diplotype.
+
+    cases: (diplotype, obs).  Returns {"site_noise": {key: sd}, "sites": {key:
+    {"n", "q", "elevated"}}}; only positions whose noise exceeds the zone default
+    are kept in site_noise.
+    """
+    p = dict(params or PARAMS)
+    p["site_noise"] = {}
+    res = {}
+    used = 0
+    for text, obs in cases:
+        if not obs or not obs.get("cn"):
+            continue
+        try:
+            opts = parse_options(text, p)
+        except ParseError:
+            continue
+        best = min(opts, key=lambda h: score(h, obs, p)["score"])
+        used += 1
+        for key, r in site_residuals(best, obs, p).items():
+            res.setdefault(key, []).append(abs(r))
+    noise, sites = {}, {}
+    for key, vals in sorted(res.items(), key=lambda kv: int(kv[0].split(":")[0])):
+        if len(vals) < p["noise_min_cases"]:
+            continue
+        vals.sort()
+        q = vals[min(len(vals) - 1, int(math.ceil(p["noise_quantile"] * len(vals))) - 1)]
+        tau = min(q / 2, p["noise_cap"])
+        sites[key] = {"n": len(vals), "q": round(q, 4),
+                      "elevated": sum(1 for v in vals if v > 0.1)}
+        if tau > p["site_tau"][zone(int(key.split(":")[0]))]:
+            noise[key] = round(tau, 4)
+    return {"cases": used, "site_noise": noise, "sites": sites}
 
 
 VERDICT_ZH = {

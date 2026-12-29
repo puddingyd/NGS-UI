@@ -142,6 +142,28 @@ def test_collect_with_fake_samtools():
     assert obs["sites"]["42127941:A"] == {"n": 30, "alt": 15}
 
 
+def test_site_noise_learned_from_identical_cases():
+    # a recurring 0.2 background at one position in 10% of agreeing cases
+    key = "42126938:T"
+    cases = []
+    for i in range(100):
+        o = simulate("*1/*2")
+        if i % 10 == 0:
+            o["sites"][key] = {"n": 60, "alt": 12}
+        cases.append(("*1/*2", o))
+    info = E.learn_site_noise(cases)
+    assert info["cases"] == 100
+    assert 0.08 <= info["site_noise"][key] <= 0.11
+    assert info["sites"][key]["elevated"] == 10
+    assert len(info["site_noise"]) == 1           # other positions stay at the default
+    hit = cases[0][1]
+    assert not E.score(E.parse_diplotype("*1/*2"), hit)["fits"]
+    p = dict(E.PARAMS, site_noise=info["site_noise"])
+    assert E.score(E.parse_diplotype("*1/*2"), hit, p)["fits"]
+    # too few cases -> nothing learned
+    assert E.learn_site_noise(cases[:20])["site_noise"] == {}
+
+
 def test_batch_rescore_only(tmp_path):
     per_gene = tmp_path / "per_gene.tsv"
     with open(per_gene, "w", newline="") as fh:
@@ -166,6 +188,8 @@ def test_batch_rescore_only(tmp_path):
     assert rows["S1"]["verdict"].startswith("dragen")
     assert rows["S2"]["verdict"] == "same_fit"
     assert rows["S3"]["group"] == "no_call"
+    noise = json.loads((out / "site_noise.json").read_text())
+    assert noise["cases"] == 1 and noise["site_noise"] == {}
 
 
 def test_third_party_parsers(tmp_path):

@@ -24,7 +24,12 @@ Run on the server (repo directory; does not need a git pull):
 Raw observations are kept in --out/obs/{ID}.json, so a second run (or
 --rescore-only) re-applies the rule without reading BAMs again.
 Output --out (default /datalake_Intermediate/n102968/pgx_batch_26T/cyp2d6_verify):
-verdicts.tsv, summary.tsv, manual_45.tsv, summary.json, errors.tsv.
+verdicts.tsv, summary.tsv, manual_45.tsv, summary.json, errors.tsv, site_noise.tsv/json.
+
+Rule v3: before scoring, the per-position background is learned from the
+"identical" group (both callers agree) of this run and written to
+site_noise.json / site_noise.tsv; --noise FILE uses a saved table instead,
+--no-noise turns it off (v2 behaviour).
 """
 from __future__ import annotations
 
@@ -121,6 +126,8 @@ def main() -> int:
     ap.add_argument("--groups", help="comma list, e.g. pheno_diff,pheno_same")
     ap.add_argument("--limit", type=int)
     ap.add_argument("--rescore-only", action="store_true", help="use saved obs only")
+    ap.add_argument("--noise", help="site_noise.json to use instead of learning it")
+    ap.add_argument("--no-noise", action="store_true", help="do not use per-position background")
     args = ap.parse_args()
 
     rules = load_rules(args.rules)
@@ -190,6 +197,28 @@ def main() -> int:
             if i % 100 == 0 or i == len(todo):
                 print(f"[cyp2d6] 證據 {i}/{len(todo)}（{time.time() - t0:.0f} 秒）", flush=True)
 
+    noise_info = None
+    if args.no_noise or not hasattr(rules, "learn_site_noise"):
+        params["site_noise"] = {}
+    elif args.noise:
+        params["site_noise"] = json.load(open(args.noise)).get("site_noise", {})
+    else:
+        noise_info = rules.learn_site_noise(
+            ((r["dragen"], obs.get(r["sample"]) or {}) for r in rows if r["group"] == "identical"), params)
+        params["site_noise"] = noise_info["site_noise"]
+        (out / "site_noise.json").write_text(json.dumps(
+            {"rules": rules.VERSION, **noise_info}, ensure_ascii=False, indent=1))
+        with open(out / "site_noise.tsv", "w") as fh:
+            fh.write("site\tlabel\tcases\tq95\televated_cases\tnoise_sd\n")
+            for key, d in noise_info["sites"].items():
+                tau = noise_info["site_noise"].get(key)
+                if tau is None and d["elevated"] == 0:
+                    continue
+                fh.write(f"{key}\t{rules.site_label(key)}\t{d['n']}\t{d['q']}\t{d['elevated']}\t"
+                         f"{'' if tau is None else tau}\n")
+        print(f"[cyp2d6] 背景：由 {noise_info['cases']} 例兩邊相同的個案估計，"
+              f"{len(noise_info['site_noise'])} 個位置加上背景")
+
     fields = ["sample", "group", "manual", "verdict", "verdict_zh", "delta", "dragen", "inhouse",
               "dragen_phenotype", "inhouse_phenotype", "dragen_score", "inhouse_score",
               "dragen_fits", "inhouse_fits", "cn_ex1", "cn_body", "cn_ex9", "reasons", "error"]
@@ -232,7 +261,8 @@ def main() -> int:
         fh.write("sample\terror\n")
         for sid, msg in errors:
             fh.write(f"{sid}\t{msg}\n")
-    summary = {"rules": rules.VERSION, "params": params, "column": args.column,
+    summary = {"rules": rules.VERSION, "params": params,
+               "noise_sites": len(params.get("site_noise") or {}), "column": args.column,
                "per_gene": args.per_gene, "n": len(table), "errors": len(errors),
                "groups": {g: dict(count[g]) for g in order if count[g]},
                "manual_vs_rule": {f"{a}->{b}": n for (a, b), n in sorted(manual.items())}}
