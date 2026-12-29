@@ -404,7 +404,7 @@ class GeneAfTable:
 
     def __init__(self, path: Path):
         self.path = Path(path)
-        self._conn = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, check_same_thread=False)
+        self._conn = sqlite3.connect(f"file:{self.path}?mode=ro&immutable=1", uri=True, check_same_thread=False)
         self._cache: dict[str, list[dict]] = {}
 
     def signature(self) -> dict:

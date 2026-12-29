@@ -97,11 +97,11 @@ def test_only_raise_keeps_default_when_gene_alleles_are_rare():
     assert ad["pm2_source"] == "gene" and ad["pm2"] == 0.0001 * 0.1
 
 
-def test_vcep_threshold_comes_first():
+def test_vcep_threshold_comes_first(vcep_on):
     spec = {"svi": "GN1", "version": "1", "vcep": "X VCEP", "criteria": {},
             "thresholds": {"bs1": 0.0003, "pm2": 0.00001}}
     ctx = Context(moi={"XLR"}, refs=refs(gene_af={"GENE1": _plp()}, vcep_specs={"GENE1": spec}))
-    lim = frequency_limits(ctx, _book(), "GENE1", KEY)
+    lim = frequency_limits(ctx, dict(_book(), vcep={"enabled": True}), "GENE1", KEY)
     assert (lim["bs1"], lim["bs1_source"], lim["pm2"], lim["pm2_source"]) == (0.0003, "vcep", 0.00001, "vcep")
 
 
@@ -218,7 +218,7 @@ def test_sqlite_references_reads_gene_af(tmp_path, monkeypatch):
 
 
 # ── v1.16: mixed-inheritance genes take the recessive VCEP thresholds ─────────
-def test_vcep_mixed_inheritance_uses_recessive_thresholds():
+def test_vcep_mixed_inheritance_uses_recessive_thresholds(vcep_on):
     from app.services.acmg_engine.engine import _vcep_threshold
     spec = {"thresholds": {"ba1": 0.005, "ba1_ad": 0.001, "ba1_ar": 0.005, "bs1": 0.0002, "bs1_ad": 0.0002,
                            "bs1_ar": 0.003, "pm2": 2e-05, "pm2_ad": 2e-05, "pm2_ar": 7e-05}}

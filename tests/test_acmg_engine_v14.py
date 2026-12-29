@@ -2,6 +2,7 @@
 from app.services.acmg_engine import Context, evaluate_variant
 from app.services.acmg_engine import cspec
 from app.services.acmg_engine import ref_store
+from app.services.acmg_engine.engine import load_rulebook
 
 from test_acmg_engine import by_code, lof_row, met, missense_row, refs, row
 
@@ -33,7 +34,7 @@ def test_pm2_recessive_threshold():
     assert low and low[0]["strength"] == "supporting"                                 # present but low, not recessive
 
 
-def test_pm2_absent_is_moderate_but_supporting_next_to_pvs1():
+def test_pm2_absent_is_moderate_but_supporting_next_to_pvs1(vcep_on):
     absent = met(evaluate_variant(missense_row(), Context(moi={"AD"})), "PM2")
     assert absent and absent[0]["strength"] == "moderate" and absent[0]["points"] == 2
     lof = evaluate_variant(lof_row(), Context(refs=refs()))
@@ -59,7 +60,7 @@ def _ctx(spec=SPEC, **kwargs):
                              missense_genes={"GENE1": (50, 1)}), **kwargs)
 
 
-def test_vcep_not_applicable_and_strength_cap():
+def test_vcep_not_applicable_and_strength_cap(vcep_on):
     result = evaluate_variant(missense_row(PKNN_EVIDENCE="PP3_Strong"), _ctx())
     pp3 = met(result, "PP3")
     assert pp3 and pp3[0]["strength"] == "supporting" and "規格最高" in pp3[0]["reason"]
@@ -69,7 +70,7 @@ def test_vcep_not_applicable_and_strength_cap():
     assert not met(lof, "PVS1")
 
 
-def test_vcep_pm1_regions_strongest_wins_and_outside_is_not_met():
+def test_vcep_pm1_regions_strongest_wins_and_outside_is_not_met(vcep_on):
     assert met(evaluate_variant(missense_row(), _ctx()), "PM1")[0]["strength"] == "strong"      # p.34
     inside = evaluate_variant(missense_row(HGVS_P="ENSP1:p.Arg50Trp", PROTEIN_POSITION="50/500"), _ctx())
     assert met(inside, "PM1")[0]["strength"] == "moderate"
@@ -79,7 +80,7 @@ def test_vcep_pm1_regions_strongest_wins_and_outside_is_not_met():
     assert not met(evaluate_variant(missense_row(), _ctx(other)), "PM1")
 
 
-def test_vcep_frequency_thresholds_follow_inheritance():
+def test_vcep_frequency_thresholds_follow_inheritance(vcep_on):
     af = missense_row(GNOMAD_E_AF="0.0005")
     assert met(evaluate_variant(af, _ctx(moi={"AD"})), "BS1")            # 0.0005 > 0.0003
     assert not met(evaluate_variant(af, _ctx(moi={"AR"})), "BS1")         # AR threshold 0.003
@@ -91,6 +92,27 @@ def test_vcep_frequency_thresholds_follow_inheritance():
     assert met(evaluate_variant(missense_row(GNOMAD_E_AF="0.000005"), _ctx()), "PM2")
     no_pm2 = dict(SPEC, criteria=dict(SPEC["criteria"], PM2=[]))
     assert "規格不使用 PM2" in by_code(evaluate_variant(row(), _ctx(no_pm2)), "PM2")[0]["reason"]
+
+
+def test_gene_specific_criteria_are_not_used_by_default():
+    """v1.24 (user decision): thresholds, caps, PM1 regions and "not applicable" of the spec are ignored."""
+    assert load_rulebook()["vcep"]["enabled"] is False
+    def view(result):
+        return {k: v for k, v in result.items() if k != "refs"}
+    plain = refs(missense_genes={"GENE1": (50, 1)})
+    for variant in (missense_row(PKNN_EVIDENCE="PP3_Strong"), lof_row(), missense_row(GNOMAD_E_AF="0.0005"),
+                    missense_row(GNOMAD_E_AF="0.003"), missense_row(HGVS_P="ENSP1:p.Arg90Trp")):
+        with_spec = evaluate_variant(variant, _ctx(moi={"AD"}))
+        assert view(with_spec) == view(evaluate_variant(variant, Context(refs=plain, moi={"AD"})))
+        assert not with_spec["vcep"] and not any(f["code"] == "vcep" for f in with_spec["flags"])
+    result = evaluate_variant(missense_row(PKNN_EVIDENCE="PP3_Strong"), _ctx(moi={"AD"}))
+    assert met(result, "PM2")[0]["strength"] == "moderate" and met(result, "PP3")[0]["strength"] == "strong"
+    assert met(evaluate_variant(lof_row(), _ctx(moi={"AD"})), "PVS1")
+
+
+def test_expert_panel_classification_is_still_adopted():
+    result = evaluate_variant(missense_row(CLINGEN_VCEP_CLASS="Pathogenic"), _ctx(moi={"AD"}))
+    assert result["classification"] == "Pathogenic" and result["clinvar_rule"]["source"] == "ClinGen VCEP"
 
 
 # ── collagen Gly-X-Y ──────────────────────────────────────────────────────
@@ -199,7 +221,7 @@ def test_pm1_overrides_apply_only_to_their_version():
     assert cspec._apply_pm1_override("OTOF", "1.0", [])[0] == []
 
 
-def test_vcep_pm1_cysteine_rule():
+def test_vcep_pm1_cysteine_rule(vcep_on):
     spec = dict(SPEC, pm1=[{"strength": "moderate", "residue_change": "Cys"}])
     lost = evaluate_variant(missense_row(HGVS_P="ENSP1:p.Cys614Arg", PROTEIN_POSITION="614/2871"), _ctx(spec))
     assert met(lost, "PM1")[0]["strength"] == "moderate" and "Cys" in met(lost, "PM1")[0]["reason"]

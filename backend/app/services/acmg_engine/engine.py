@@ -357,7 +357,7 @@ def frequency_limits(ctx: Context, rb: dict, gene: str, key: str, spec: dict | N
     only above the default unless ``only_raise`` is false) → inheritance
     default."""
     cfg = rb["frequency"]
-    spec = spec if spec is not None else (ctx.refs.vcep(gene) or {})
+    spec = spec if spec is not None else gene_spec(ctx, rb, gene)
     vlabel = _vcep_label(spec)
     ad_like = _ad_like(ctx, rb)
     recessive = _recessive_only(ctx)
@@ -472,6 +472,18 @@ def imprinted_limit(rb: dict, gene: str) -> dict | None:
         return None
     label = IMPRINT_ORIGIN.get(str(origin).lower(), str(origin))
     return {"value": value, "origin": origin, "text": f"（印記基因，{label}{how}）"}
+
+
+def gene_spec(ctx: Context, rb: dict, gene: str) -> dict:
+    """The gene's ClinGen VCEP specification, ``{}`` when it has none or when the
+    rulebook does not use them (``vcep.enabled`` false, v1.24).
+
+    Off: the general rules decide every criterion of these genes too.  A
+    ClinGen expert-panel *classification* of the variant itself
+    (``CLINGEN_VCEP_CLASS``) is unrelated and still adopted."""
+    if not (rb.get("vcep") or {}).get("enabled", True):
+        return {}
+    return ctx.refs.vcep(gene) or {}
 
 
 def _vcep_label(spec: dict) -> str:
@@ -849,7 +861,7 @@ def _pm1(row: dict, ctx: Context, rb: dict) -> Evidence | None:
     if not (P.consequences(row.get("CONSEQUENCE")) & P.MISSENSE):
         return None
     gene = P.text(row.get("GENE"))
-    spec = ctx.refs.vcep(gene) or {}
+    spec = gene_spec(ctx, rb, gene)
     parsed = P.hgvs_p(row.get("HGVS_P"))
     if parsed is None:
         return None
@@ -1305,7 +1317,7 @@ def evaluate_variant(rows, context: Context | None = None, rulebook: dict | None
     recessive = _recessive_only(ctx)
     exempt = protected or ctx.refs.ba1_exception(key)
     gene = P.text(row.get("GENE"))
-    spec = ctx.refs.vcep(gene) or {}
+    spec = gene_spec(ctx, rb, gene)
     vlabel = _vcep_label(spec)
     if spec:
         flags.append({"code": "vcep", "message": f"套用 {vlabel} 規格（{spec.get('url') or ''}）"})

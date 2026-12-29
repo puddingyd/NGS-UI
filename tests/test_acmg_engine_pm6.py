@@ -148,7 +148,8 @@ def test_pm6_follows_vcep_specification():
 
     def run(allowed, groups):
         spec = {"GENE1": {"criteria": {"PM6": allowed}, "label": "test VCEP"}}
-        return evaluate_variant(variant, Context(moi={"AD"}, refs=refs(denovo=_dn(groups), vcep_specs=spec)), _on())
+        return evaluate_variant(variant, Context(moi={"AD"}, refs=refs(denovo=_dn(groups), vcep_specs=spec)),
+                                dict(_on(), vcep={"enabled": True}))
 
     assert met(run(["supporting", "moderate"], 4), "PM6")[0]["strength"] == "moderate"     # capped
     assert by_code(run(["moderate"], 1), "PM6")[0]["status"] == "not_met"                   # below the floor

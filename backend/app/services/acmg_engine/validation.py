@@ -162,6 +162,8 @@ RULE_VARIANTS.update({
     "pm6_on_ps4x": {"pm6": {"enabled": True, "exclusive_with_ps4": True}},
     # v1.22: PM2 downgraded only next to a Very strong PVS1; this restores v1.21 (any PVS1)
     "pm2_pvs1_any": {"pm2": {"with_pvs1_min_strength": "supporting"}},
+    # v1.24 stopped using the ClinGen gene-specific criteria; this restores them (v1.23)
+    "vcep_on": {"vcep": {"enabled": True}},
 })
 VARIANT_CRITERIA = ("PM1", "PP2", "BS1", "PM2", "PS4", "PM6")
 
@@ -867,6 +869,8 @@ def _replay_frequency(impact, books, rb, rows, row, key, gene, result, ctx, *, c
                 if pm6_base is None:
                     pm6_base = (_has_denovo(row, ctx),)
                 same = not pm6_base[0]
+            if same and (book.get("vcep") or {}).get("enabled", True) != (rb.get("vcep") or {}).get("enabled", True):
+                same = not ctx.refs.vcep(gene)                  # every criterion of a gene with a spec may change
             if same:
                 continue
             old = old or evaluate_variant(rows, ctx, rb)

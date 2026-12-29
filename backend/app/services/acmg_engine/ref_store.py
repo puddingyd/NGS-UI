@@ -397,7 +397,7 @@ class SqliteReferences(References):
         self.refs_db = Path(refs_db) if refs_db else None
         self._conn = None
         if self.refs_db and self.refs_db.is_file():
-            self._conn = sqlite3.connect(f"file:{self.refs_db}?mode=ro", uri=True, check_same_thread=False)
+            self._conn = sqlite3.connect(f"file:{self.refs_db}?mode=ro&immutable=1", uri=True, check_same_thread=False)
         # PS4 B: ClinVar affected cases (clinvar_cases.sqlite next to the refs DB, optional)
         if cases_db is None and self.refs_db is not None:
             from .clinvar_cases import CASES_DB_NAME
@@ -406,7 +406,7 @@ class SqliteReferences(References):
         self._cases = None
         self._cases_pm3 = self._cases_v3 = self._cases_v4 = self._cases_v5 = self._cases_v6 = False
         if self.cases_db and self.cases_db.is_file():
-            self._cases = sqlite3.connect(f"file:{self.cases_db}?mode=ro", uri=True, check_same_thread=False)
+            self._cases = sqlite3.connect(f"file:{self.cases_db}?mode=ro&immutable=1", uri=True, check_same_thread=False)
             columns = {r[1] for r in self._cases.execute("PRAGMA table_info(cases)")}
             self._cases_pm3 = "pm3_submitters" in columns
             self._cases_v3 = {"pm3_trans", "ps3_submitters", "ps3_detail"} <= columns

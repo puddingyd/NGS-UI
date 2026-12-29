@@ -27,7 +27,7 @@ from pathlib import Path
 
 from . import gene_af
 from . import parse as P
-from .engine import Context, _ad_like, _recessive_only, _vcep_allows, frequency_limits
+from .engine import Context, _ad_like, _recessive_only, _vcep_allows, frequency_limits, gene_spec
 
 PATHOGENIC = ("P", "LP")
 BENIGN = ("B", "LB")
@@ -128,9 +128,9 @@ def evaluate(records: dict[str, dict], books: dict[str, dict], refs, moi_fn,
             continue
         kind = gene_af.name_kind(rec.get("name") or "")
         row = {"CONSEQUENCE": KIND_CONSEQUENCE[kind]}
-        spec = refs.vcep(gene) or {}
         decisions, sources = {}, {}
         for name, book in books.items():
+            spec = gene_spec(ctx, book, gene)
             limits = frequency_limits(ctx, book, gene, key, spec, row)
             decisions[name] = pm2_met(rec, limits, spec, book)
             sources[name] = limits["pm2_source"]

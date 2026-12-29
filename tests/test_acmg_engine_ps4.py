@@ -60,7 +60,7 @@ def test_ps4_clinvar_strength_and_stronger_source_wins():
     assert "PS4_Supporting" in only_cv["criteria_text"]
 
 
-def test_ps4_respects_vcep_spec():
+def test_ps4_respects_vcep_spec(vcep_on):
     spec = {"svi": "GN1", "criteria": {"PS4": []}}
     r = evaluate_variant(missense_row(), Context(moi={"AD"}, refs=refs(probands={"chr1-1000-C-T": 4},
                                                                         vcep_specs={"GENE1": spec})))

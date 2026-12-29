@@ -255,7 +255,7 @@ def test_missense_bp4_needs_benign_splicing():
     assert met(result, "PP3")[0]["reason"].startswith("剪接")
 
 
-def test_pp3_counted_once_and_pm1_cap():
+def test_pp3_counted_once_and_pm1_cap(vcep_on):
     variant = row(PKNN_EVIDENCE="PP3_Strong", PANGOLIN_SCORE="0.4")
     ctx = Context(refs=refs(vcep_specs={"GENE1": {"pm1_regions": [[30, 40]]}}))
     result = evaluate_variant(variant, ctx)
@@ -404,7 +404,7 @@ def _hotspot(positions, benign=()):
         {"protein_pos": p, "variant_key": f"chr1-{p}-A-G", "stars": 2} for p in benign]})
 
 
-def test_pm1_from_clinvar_hotspot():
+def test_pm1_from_clinvar_hotspot(vcep_on):
     variant = missense_row()                       # residue 34; own residue never counts
     assert not met(evaluate_variant(variant, Context(refs=_hotspot([30, 34]))), "PM1")
     supporting = met(evaluate_variant(variant, Context(refs=_hotspot([30, 32, 40]))), "PM1")

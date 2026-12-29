@@ -10,7 +10,7 @@ case; the second form backfills cases that are already published::
 
     # published cases (backfill); stale/missing only unless --force
     build_engine_results.py --all --dry-run
-    build_engine_results.py --all
+    build_engine_results.py --all            # 4 cases at a time (--jobs)
     build_engine_results.py --sample 24WE0001-nckuh --force
 
 A result is stale when the review TSV, reference tables, engine code or
@@ -72,42 +72,92 @@ def _release_sample_lock(handle) -> None:
         handle.close()
 
 
-def backfill(sample_ids, *, force: bool, dry_run: bool, refs, recurrence) -> dict:
+def process_case(sid: str, *, force: bool, dry_run: bool, refs, recurrence, probands=None) -> tuple[str, str, str]:
+    """(status, sample, text): built / current / skipped / failed, with the reason or a summary line."""
+    case = runner.case_inputs(sid)
+    if not case["review"].is_file():
+        return "skipped", sid, "沒有 review TSV"
+    if not force and runner.is_current(case["existing"], case["review"], refs):
+        return "current", sid, ""
+    if dry_run:
+        return "built", sid, ""
+    try:
+        lock = _acquire_sample_lock(sid)
+    except RuntimeError as exc:
+        return "skipped", sid, str(exc)
+    try:
+        stats = runner.build_case(review_tsv=case["review"], out=case["out"], sample_id=sid,
+                                  test_type=case["test_type"], refs=refs,
+                                  recurrence=recurrence, mrn=case["mrn"], probands=probands,
+                                  spliceai_fill=case["research_only"],
+                                  spliceai_cache_from=case["existing"])
+    except Exception as exc:  # noqa: BLE001 — report and continue with the next case
+        return "failed", sid, f"{type(exc).__name__}: {exc}"
+    finally:
+        _release_sample_lock(lock)
+    text = f"{stats['variants']} variants, {stats['seconds']}s"
+    t = stats.get("timings") or {}
+    if t:
+        text += f"（讀檔 {t['read']}、SpliceAI {t['spliceai']}、WES 次數 {t['recurrence']}、評分與寫檔 {t['evaluate']}）"
+    if stats.get("spliceai_filled"):
+        text += f", SpliceAI 補 {stats['spliceai_filled']} 列"
+    if stats.get("spliceai_cached"):
+        text += f"（{stats['spliceai_cached']} 個位點用上次存的分數，不重查）"
+    return "built", sid, text
+
+
+_WORKER: dict = {}
+
+
+def _worker_init(refs_dir, recurrence_db) -> None:
+    """Each worker process opens its own tables (SQLite handles cannot be shared)."""
+    _WORKER.update(refs=runner.open_references(refs_dir), recurrence=runner.open_recurrence(recurrence_db),
+                   probands=runner.open_probands())
+
+
+def _worker_case(sid: str, force: bool, dry_run: bool) -> tuple[str, str, str]:
+    try:
+        return process_case(sid, force=force, dry_run=dry_run, **_WORKER)
+    except Exception as exc:  # noqa: BLE001
+        return "failed", sid, f"{type(exc).__name__}: {exc}"
+
+
+def backfill(sample_ids, *, force: bool, dry_run: bool, jobs: int = 1, refs_dir=None, recurrence_db=None) -> dict:
     report = {"built": [], "current": [], "skipped": {}, "failed": {}}
-    for index, sid in enumerate(sample_ids, 1):
-        if index == 1 or index % 25 == 0 or index == len(sample_ids):
-            print(f"[{index}/{len(sample_ids)}] {sid}", file=sys.stderr, flush=True)
-        case = runner.case_inputs(sid)
-        if not case["review"].is_file():
-            report["skipped"][sid] = "沒有 review TSV"
-            continue
-        if not force and runner.is_current(case["existing"], case["review"], refs):
-            report["current"].append(sid)
-            continue
-        if dry_run:
-            report["built"].append(sid)
-            continue
+    total = len(sample_ids)
+
+    def add(index: int, result: tuple[str, str, str]) -> None:
+        status, sid, text = result
+        if status in ("built", "current"):
+            report[status].append(sid)
+        else:
+            report[status][sid] = text
+        if (status == "built" and text) or status == "failed":
+            label = "失敗：" if status == "failed" else ""
+            print(f"[{index}/{total}] {sid}: {label}{text}", file=sys.stderr, flush=True)
+        elif index % 25 == 0 or index == total:
+            print(f"[{index}/{total}]", file=sys.stderr, flush=True)
+
+    if jobs <= 1 or total <= 1:
+        _worker_init(refs_dir, recurrence_db)
         try:
-            lock = _acquire_sample_lock(sid)
-        except RuntimeError as exc:
-            report["skipped"][sid] = str(exc)
-            continue
-        try:
-            stats = runner.build_case(review_tsv=case["review"], out=case["out"], sample_id=sid,
-                                      test_type=case["test_type"], refs=refs,
-                                      recurrence=recurrence, mrn=case["mrn"],
-                                      spliceai_fill=case["research_only"],
-                                      spliceai_cache_from=case["existing"])
-            report["built"].append(sid)
-            filled = stats.get("spliceai_filled")
-            extra = f", SpliceAI 補 {filled} 列" if filled else ""
-            if stats.get("spliceai_cached"):
-                extra += f"（沿用上次查詢 {stats['spliceai_cached']} 個位點）"
-            print(f"  {sid}: {stats['variants']} variants, {stats['seconds']}s{extra}", file=sys.stderr, flush=True)
-        except Exception as exc:  # noqa: BLE001 — report and continue with the next case
-            report["failed"][sid] = f"{type(exc).__name__}: {exc}"
+            for index, sid in enumerate(sample_ids, 1):
+                add(index, _worker_case(sid, force, dry_run))
         finally:
-            _release_sample_lock(lock)
+            if _WORKER.get("recurrence") is not None:
+                _WORKER["recurrence"].close()
+            _WORKER.clear()
+        return report
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+    with ProcessPoolExecutor(max_workers=min(jobs, total), initializer=_worker_init,
+                             initargs=(refs_dir, recurrence_db)) as pool:
+        futures = [pool.submit(_worker_case, sid, force, dry_run) for sid in sample_ids]
+        try:
+            for index, future in enumerate(as_completed(futures), 1):
+                add(index, future.result())
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
     return report
 
 
@@ -124,6 +174,7 @@ def main(argv=None) -> int:
     ap.add_argument("--refs-dir", type=Path, default=None)
     ap.add_argument("--recurrence-db", type=Path, default=None)
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--jobs", type=int, default=4, help="cases computed at the same time (default 4)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--allow-no-omim", action="store_true",
                     help="build even when OMIM inheritance cannot be read (recessive rules skipped)")
@@ -154,7 +205,8 @@ def main(argv=None) -> int:
                                       test_type=test_type, refs=refs, recurrence=recurrence, mrn=args.mrn,
                                       spliceai_fill=args.research_only, spliceai_cache_from=published)
             print(f"[acmg-engine] sample={stats['sample_id']} variants={stats['variants']} "
-                  f"seconds={stats['seconds']} tables={','.join(stats['reference_tables']) or 'none'} "
+                  f"seconds={stats['seconds']} "
+                  f"steps={','.join(f'{k}:{v}' for k, v in stats['timings'].items())} tables={','.join(stats['reference_tables']) or 'none'} "
                   f"omim={stats['omim']} "
                   f"classes={json.dumps(stats['classes'], ensure_ascii=False)}", flush=True)
             return 0
@@ -162,7 +214,8 @@ def main(argv=None) -> int:
             ap.error("give --review, --sample or --all")
         from app.services import sample_layout
         sample_ids = sorted(set(sample_layout.iter_sample_ids())) if args.all else args.sample
-        report = backfill(sample_ids, force=args.force, dry_run=args.dry_run, refs=refs, recurrence=recurrence)
+        report = backfill(sample_ids, force=args.force, dry_run=args.dry_run, jobs=args.jobs,
+                          refs_dir=args.refs_dir, recurrence_db=args.recurrence_db)
     finally:
         if recurrence is not None:
             recurrence.close()

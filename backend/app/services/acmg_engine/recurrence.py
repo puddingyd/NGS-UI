@@ -181,7 +181,11 @@ class WesRecurrence:
 
         ``exclude_patient`` leaves the case's own patient out of both counts,
         so a case is never counted as evidence that its own variant recurs.
+        One variant at a time; use :meth:`lookup_many` for a whole case.
         """
+        if self._counts_ready():
+            total = self.patient_count() - (1 if exclude_patient and self.has_patient(exclude_patient) else 0)
+            return self._lookup_counts([variant_key], exclude_patient).get(variant_key, 0), total
         if exclude_patient:
             hit = self.conn.execute(
                 "SELECT COUNT(DISTINCT s.patient_key) FROM sample_variants v JOIN samples s USING (sample_id) "
@@ -221,9 +225,11 @@ class WesRecurrence:
                 f"SELECT variant_key, patients FROM variant_patients WHERE variant_key IN ({marks})", chunk))
         if exclude_patient and out:
             # IN (subquery) seeks the primary key; a JOIN here scans the whole variant index
+            one = " AND variant_key=?" if len(keys) == 1 else ""
             own = {r[0] for r in self.conn.execute(
                 "SELECT variant_key FROM sample_variants WHERE sample_id IN "
-                "(SELECT sample_id FROM samples WHERE patient_key=?)", (exclude_patient,))}
+                "(SELECT sample_id FROM samples WHERE patient_key=?)" + one,
+                (exclude_patient, *(keys if one else ())))}
             for key in own & out.keys():
                 out[key] -= 1
             out = {k: v for k, v in out.items() if v > 0}

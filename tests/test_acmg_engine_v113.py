@@ -230,7 +230,7 @@ def test_ps3_not_with_pvs1_and_no_bs3():
     assert not by_code(lof, "BS3")
 
 
-def test_ps3_respects_vcep_spec():
+def test_ps3_respects_vcep_spec(vcep_on):
     spec = {"GENE1": {"criteria": {"PS3": []}, "vcep": "Test VCEP", "svi": "GN000"}}
     r = evaluate_variant(missense_row(CLINVAR_VARIATION_ID="123"),
                          Context(refs=refs(functional=_fn(), vcep_specs=spec)))

@@ -183,6 +183,24 @@ class CaseRecurrence(References):
         self._sample_id = sample_id
         self._patient = patient
         self._probands = probands
+        self._recurrence: dict[str, int] | None = None      # prefetched counts
+        self._recurrence_keys: set = set()
+        self._recurrence_total = 0
+
+    def prefetch_recurrence(self, variant_keys) -> None:
+        """Read the WES counts of a whole case in a few queries.
+
+        One query per variant is slow when the table is on NFS: each statement
+        takes a file lock, after which the client re-reads the pages (a WES
+        case with ~2,000 variants took over a minute, v10.156)."""
+        if self._store is None:
+            return
+        keys = set(variant_keys)
+        total = self._store.patient_count()
+        if self._patient and self._store.has_patient(self._patient):
+            total -= 1
+        self._recurrence = self._store.lookup_many(keys, exclude_patient=self._patient or None)
+        self._recurrence_keys, self._recurrence_total = keys, total
 
     @property
     def available(self):  # type: ignore[override]
@@ -237,6 +255,8 @@ class CaseRecurrence(References):
     def wes_recurrence(self, variant_key):
         if self._store is None:
             return None
+        if self._recurrence is not None and variant_key in self._recurrence_keys:
+            return self._recurrence.get(variant_key, 0), self._recurrence_total
         return self._store.lookup(variant_key, exclude_patient=self._patient or None)
 
     def inhouse_probands(self, variant_key):
@@ -790,6 +810,8 @@ def build_case(*, review_tsv: Path, out: Path, sample_id: str, test_type: str,
                                sample_id, case_patient(recurrence, sample_id, mrn), probands)
     with open(review_tsv, encoding="utf-8", errors="replace", newline="") as handle:
         groups = group_variant_rows(csv.DictReader(handle, delimiter="\t"))
+    timings = {"read": time.time() - started}
+    step = time.time()
     spliceai_filled = spliceai_cache = None
     if spliceai_fill:
         # scores looked up for this case before (stored in the previous results file)
@@ -803,6 +825,10 @@ def build_case(*, review_tsv: Path, out: Path, sample_id: str, test_type: str,
         spliceai_reused = reused
     else:
         spliceai_reused = None
+    timings["spliceai"] = time.time() - step
+    step = time.time()
+    case_refs.prefetch_recurrence(P.variant_key(row) for rows in groups.values() for row in rows)
+    timings["recurrence"] = time.time() - step
     classes: dict[str, int] = {}
 
     def _results():
@@ -821,10 +847,13 @@ def build_case(*, review_tsv: Path, out: Path, sample_id: str, test_type: str,
         "probands": probands.signature() if probands is not None else None,
         "spliceai_filled": spliceai_filled,
     }
+    step = time.time()
     count = write_results(out, _results(), manifest, spliceai_cache)
+    timings["evaluate"] = time.time() - step            # evaluation and writing are interleaved
     return {"sample_id": sample_id, "variants": count, "classes": classes, "omim": omim,
             "seconds": round(time.time() - started, 1), "reference_tables": sorted(refs.available),
-            "spliceai_filled": spliceai_filled, "spliceai_cached": spliceai_reused}
+            "spliceai_filled": spliceai_filled, "spliceai_cached": spliceai_reused,
+            "timings": {k: round(v, 1) for k, v in timings.items()}}
 
 
 # ── web side: attach results to UI payloads ────────────────────────────────

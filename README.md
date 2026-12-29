@@ -1,5 +1,7 @@
 # NGS 分析平台 (NGS-UI)
 
+**v10.156** In-house ACMG 不再使用 ClinGen 專家小組為個別基因訂的 criteria（133 個基因改用一般規則；專家小組對變異的分類照舊採用），規則 v1.24；`build_engine_results.py` 改為整案一次查 WES 出現次數並同時算 4 例（`--jobs`）。部署後 `build_engine_results.py --all --force` 重算。
+
 **v10.155** In-house ACMG 與卡片用同一個轉錄本（先選 consequence 最嚴重的基因，同一基因內 MANE 優先）；同一基因其他轉錄本更嚴重時卡片標紅色「替代轉錄本更嚴重」。規則 v1.23，部署後 `build_engine_results.py --all --force` 重算。
 
 **v10.154** LitVar2 不再對到同一基因的其他點位（以 rsID／ClinGen allele 分組、依 HGVS 選 allele、只用 MANE 轉錄本查詢、別名降級），卡片顯示對到的 LitVar2 名稱並在不確定時加註；需先重建 LitVar2 資料庫（schema 3），既有個案用 `scripts/backfill_litvar2.py --all --apply` 重新查詢（預設只預覽）。

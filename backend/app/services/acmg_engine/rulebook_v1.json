@@ -1,5 +1,5 @@
 {
-  "version": "ngsui-acmg-v1.23",
+  "version": "ngsui-acmg-v1.24",
   "description": "NGS-UI ACMG rule engine thresholds (plan docs/research/NGS_Integrated_Prioritization_Plan_v3.md section 5.2). Values marked provisional must be validated (section 5.2.10).",
   "points": {
     "supporting": 1,
@@ -215,6 +215,8 @@
     "note": "Gly of a Gly-X-Y triple-helix run (collagen_gly.json from UniProt) → PM1_Moderate"
   },
   "vcep": {
+    "enabled": false,
+    "enabled_note": "2026-12-29 v1.24 (user decision): the gene-specific criteria of the ClinGen expert panels are not used; they turned many pathogenic variants into VUS (PM2 capped at Supporting, PM1 / PS4 / PM6 / PVS1 not applicable, stricter BS1). General thresholds, strengths and ClinVar / collagen PM1 apply to these genes. A ClinGen expert-panel classification of the variant itself (CLINGEN_VCEP_CLASS) is still adopted. true = v1.23.",
     "note": "ClinGen CSpec specs in vcep_specs.json (scripts/acmg_engine/update_vcep_specs.py): per-gene criteria applicability and strength caps, BA1/BS1/PM2 thresholds, PM1 hotspots. 2026-12-01 v1.16: a spec with separate dominant / recessive thresholds (hearing loss: BS1 0.02 % / 0.3 %, PM2 0.002 % / 0.007 %) gives genes with both dominant and recessive disorders, or unknown inheritance, the recessive values, as the general thresholds do (GJB2, MYO6, MYO7A, TECTA, CDH23 took the strict dominant BS1 / PM2 before)."
   },
   "ps4": {

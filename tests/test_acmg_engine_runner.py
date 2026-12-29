@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from app.services.acmg_engine import StaticReferences, runner
 from app.services.acmg_engine import parse as P
 from app.services.acmg_engine.recurrence import WesRecurrence, update_locked
@@ -97,6 +99,37 @@ def test_recurrence_excludes_own_patient(tmp_path):
     store.close()
 
 
+def test_case_recurrence_is_read_in_bulk(tmp_path, monkeypatch):
+    """One query per variant made a WES case take over a minute with the table on NFS (v10.156)."""
+    store = WesRecurrence(tmp_path / "rec.sqlite")
+    keys = [f"chr1-{i}-A-G" for i in range(1, 1201)]
+    for n in range(4):
+        store.upsert_sample(f"S{n}", f"mrn:{n // 2}", {}, keys[n * 100:n * 100 + 700])   # two samples per patient
+    for patient in ("mrn:0", "mrn:9", ""):
+        single = {k: store.lookup(k, exclude_patient=patient or None) for k in keys}
+        store.conn.execute("UPDATE meta SET value='x' WHERE key='variant_patients'")     # older table: slow query
+        assert single == {k: store.lookup(k, exclude_patient=patient or None) for k in keys}
+        store.conn.execute("UPDATE meta SET value='ready' WHERE key='variant_patients'")
+        case = runner.CaseRecurrence(refs(), store, "S0", patient)
+        case.prefetch_recurrence(keys)
+        with monkeypatch.context() as m:
+            m.setattr(store, "lookup", lambda *a, **k: pytest.fail("queried one variant at a time"))
+            assert {k: case.wes_recurrence(k) for k in keys} == single
+        assert case.wes_recurrence("chr9-9-A-G") == store.lookup("chr9-9-A-G", exclude_patient=patient or None)
+    store.close()
+
+
+def test_build_case_uses_bulk_recurrence(tmp_path, monkeypatch):
+    store = WesRecurrence(tmp_path / "rec.sqlite")
+    store.upsert_sample("S1", "mrn:A", {}, [P.variant_key(LOF)])
+    monkeypatch.setattr(store, "lookup", lambda *a, **k: pytest.fail("queried one variant at a time"))
+    review = write_review(tmp_path / "S1.snv_indel.review.tsv", [LOF, MISSENSE])
+    stats = runner.build_case(review_tsv=review, out=tmp_path / "o.sqlite", sample_id="S1", test_type="WES",
+                              refs=refs(), recurrence=store, moi_fn=None)
+    assert stats["variants"] == 2 and set(stats["timings"]) == {"read", "spliceai", "recurrence", "evaluate"}
+    store.close()
+
+
 def test_attach_stored_and_on_demand(tmp_path, monkeypatch):
     review = write_review(tmp_path / "S1.snv_indel.review.tsv", [LOF])
     out = tmp_path / "S1.snv_acmg_engine.sqlite"
@@ -169,6 +202,22 @@ def test_cli_backfill_only_rebuilds_stale(tmp_path):
     assert (tmp_path / "data" / "jobs" / "tertiary" / ".sample_locks" / "24WE0001-nckuh.lock").is_file()
     forced = json.loads(_cli(tmp_path, "--sample", "24WE0001-nckuh", "--force", "--allow-no-omim").stdout)
     assert forced["built"] == 1
+
+
+def test_cli_parallel_matches_one_at_a_time(tmp_path):
+    root = tmp_path / "root"
+    ids = [f"24WE000{n}-nckuh" for n in range(1, 5)]
+    for n, sid in enumerate(ids):
+        _published_case(root, sid, [LOF, MISSENSE] if n % 2 else [MISSENSE])
+    def stored():
+        return {sid: dict(runner.iter_results(root / sid / "08_postprocessing" / f"{sid}.snv_acmg_engine.sqlite"))
+                for sid in ids}
+    assert json.loads(_cli(tmp_path, "--all", "--allow-no-omim", "--jobs", "1").stdout)["built"] == 4
+    one = stored()
+    run = _cli(tmp_path, "--all", "--force", "--allow-no-omim", "--jobs", "3")
+    assert json.loads(run.stdout)["built"] == 4 and json.loads(run.stdout)["failed"] == {}
+    assert stored() == one and all(one.values())
+    assert run.stderr.count("WES 次數") == 4
 
 
 def test_results_current_only_when_omim_was_read(tmp_path):

@@ -6,6 +6,11 @@
 
 ## 版本紀錄
 
+### v10.156 — 2026-12-29
+
+- In-house ACMG 不再使用 ClinGen 專家小組為個別基因訂的 criteria（共 133 個基因，例如 PM2 只能給 Supporting、某些條目不可用、另訂的 BS1／PM2 頻率門檻與 PM1 區域），這些基因改用和其他基因相同的一般規則。專家小組已經判過的變異，其分類照舊採用並標示「ClinGen 專家小組」。
+- In-house 規則版本升為 v1.24，部署後需重算全部個案（`build_engine_results.py --all --force`）；重算速度加快，並可同時計算多個個案。
+
 ### v10.155 — 2026-12-29
 
 - In-house ACMG 改用卡片上預設顯示的那個轉錄本評估，兩者一定是同一個基因。原本 RNU4ATAC n.13C>T（位在 CLASP1 的內含子裡）卡片顯示 RNU4ATAC，In-house 卻用 CLASP1 評估，因此給了 BP7（深層內含子），遺傳模式也查不到。
