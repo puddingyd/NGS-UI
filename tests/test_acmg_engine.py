@@ -153,6 +153,7 @@ def test_loftee_low_confidence_reasons():
 
 
 def test_lof_only_on_non_reporting_transcript():
+    # same gene: the MANE row is evaluated even though another transcript truncates
     mane = row(CONSEQUENCE="intron_variant", HGVS_P=".")
     other = lof_row(TRANSCRIPT="ENST00000009999.1", TRANSCRIPT_TYPE="BEST_CONSEQUENCE")
     result = evaluate_variant([other, mane], Context(refs=refs()))

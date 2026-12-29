@@ -6,6 +6,12 @@
 
 ## 版本紀錄
 
+### v10.155 — 2026-12-29
+
+- In-house ACMG 改用卡片上預設顯示的那個轉錄本評估，兩者一定是同一個基因。原本 RNU4ATAC n.13C>T（位在 CLASP1 的內含子裡）卡片顯示 RNU4ATAC，In-house 卻用 CLASP1 評估，因此給了 BP7（深層內含子），遺傳模式也查不到。
+- 卡片預設轉錄本的規則：先選 consequence 最嚴重的基因，同一基因內以 MANE Select 優先。同一基因的其他轉錄本 consequence 更嚴重時（例如 MANE 是 missense、其他轉錄本是 stop_gained），卡片仍顯示 MANE，並在第二行標籤加紅色「替代轉錄本更嚴重」（滑鼠移上去會列出是哪個轉錄本），可用 HGVS 旁的 ▾ 切換。
+- In-house 規則版本升為 v1.23，部署後需重算全部個案（`build_engine_results.py --all --force`）。
+
 ### v10.154 — 2026-12-29
 
 - LitVar2 不再對到同一基因的其他點位：以 rsID／ClinGen allele／無 rsID 的紀錄為單位分組，不同 rsID 的紀錄不再合併；同一個 rsID 有多個 allele 時（例如 BRAF V600E／V600G／V600A）依本變異的 HGVS 選對應的 allele。

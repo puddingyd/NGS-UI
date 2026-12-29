@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from ..services import manual_acmg, panel_deadzone
+from ..services.acmg_engine import transcript_choice
 from ..services.snv_rows import is_reportable_raw_row
 
 
@@ -63,48 +64,6 @@ EXCLUDED_GENES = {
     "HLA-DQA1", "HLA-DQB1", "HLA-DRB1",
     "HLA-DPA1", "HLA-DPB1",
 }
-
-_CONSEQUENCE_RANK = {
-    "transcript_ablation": 1,
-    "splice_acceptor_variant": 2,
-    "splice_donor_variant": 3,
-    "stop_gained": 4,
-    "frameshift_variant": 5,
-    "stop_lost": 6,
-    "start_lost": 7,
-    "transcript_amplification": 8,
-    "inframe_insertion": 9,
-    "inframe_deletion": 10,
-    "missense_variant": 11,
-    "protein_altering_variant": 12,
-    "splice_region_variant": 13,
-    "splice_donor_5th_base_variant": 14,
-    "splice_donor_region_variant": 15,
-    "splice_polypyrimidine_tract_variant": 16,
-    "incomplete_terminal_codon_variant": 17,
-    "stop_retained_variant": 18,
-    "synonymous_variant": 19,
-    "coding_sequence_variant": 20,
-    "mature_miRNA_variant": 21,
-    "5_prime_UTR_variant": 22,
-    "3_prime_UTR_variant": 23,
-    "non_coding_transcript_exon_variant": 24,
-    "intron_variant": 25,
-    "NMD_transcript_variant": 26,
-    "non_coding_transcript_variant": 27,
-    "upstream_gene_variant": 28,
-    "downstream_gene_variant": 29,
-    "intergenic_variant": 38,
-}
-
-_TRANSCRIPT_TYPE_RANK = {
-    "MANE_SELECT": 0,
-    "MANE_PLUS_CLINICAL": 1,
-    "CANONICAL": 2,
-    "APPRIS_P1": 3,
-    "BEST_CONSEQUENCE": 4,
-}
-
 
 def _to_num(v: str):
     if v is None or v == "":
@@ -156,15 +115,6 @@ def _first_num(v: str):
 
 def _to_bool(v: str) -> bool:
     return str(v).strip().lower() in ("true", "1", "yes", "y", "t")
-
-
-def _worst_consequence_rank(consequence: str) -> int:
-    ranks = [
-        _CONSEQUENCE_RANK.get(part.strip(), 99)
-        for part in str(consequence or "").split("&")
-        if part.strip()
-    ]
-    return min(ranks) if ranks else 99
 
 
 def _parse_mane_all(raw: str) -> list[dict[str, Any]]:
@@ -1092,19 +1042,6 @@ def _transcript_option_from_variant(v: dict) -> dict:
     }
 
 
-def _transcript_option_sort_key(opt: dict) -> tuple[int, int, int, str]:
-    # A row without a gene symbol (unnamed lncRNA) is never the default:
-    # e.g. TH c.-70G>A is intronic in ENST00000729705 (no gene) and upstream
-    # of TH; showing the gene-less row hid it from gene filters and candidates.
-    gene = str(opt.get("gene_symbol") or "").strip()
-    return (
-        0 if gene and gene not in {".", "-"} else 1,
-        _worst_consequence_rank(opt.get("Consequence") or ""),
-        _TRANSCRIPT_TYPE_RANK.get(str(opt.get("transcript_type") or "").upper(), 9),
-        str(opt.get("key") or ""),
-    )
-
-
 def _apply_transcript_option(v: dict, opt: dict) -> None:
     for src_key, dst_key in (
         ("gene_symbol", "gene_symbol"),
@@ -1145,19 +1082,22 @@ def merge_snv_variant_row(variants: dict[str, dict], v: dict) -> dict:
     seen = {opt.get("key") for opt in options}
     if option["key"] not in seen:
         options.append(option)
-    options.sort(key=_transcript_option_sort_key)
+    # Default transcript (shared with the In-house ACMG rule): the gene with the
+    # most severe consequence, then its MANE transcript.  A row without a gene
+    # symbol (unnamed lncRNA) is never the default: TH c.-70G>A is intronic in
+    # ENST00000729705 (no gene) and upstream of TH.
+    options = transcript_choice.order_options(options)
     existing["transcript_options"] = options
     best = options[0]
-    if _transcript_option_sort_key(option) < _transcript_option_sort_key({
-        "key": existing.get("default_transcript_key") or "",
-        "gene_symbol": existing.get("gene_symbol") or "",
-        "transcript_type": existing.get("transcript_type") or "",
-        "Consequence": existing.get("Consequence") or "",
-    }):
+    if best.get("key") == option["key"]:
         for key, value in v.items():
             if key not in {"transcript_options", "selected_transcript_key", "default_transcript_key"}:
                 existing[key] = value
     _apply_transcript_option(existing, best)
+    # "替代轉錄本更嚴重": the card shows MANE, another transcript of the same gene is worse
+    worse = transcript_choice.more_severe_options(best, options)
+    existing["alt_transcript_more_severe"] = bool(worse)
+    existing["alt_transcript_more_severe_keys"] = [opt.get("key") or "" for opt in worse]
     return existing
 
 

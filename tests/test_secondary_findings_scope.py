@@ -145,7 +145,8 @@ def test_secondary_candidates_use_main_snv_retrieval_tiers_but_default_clinvar_o
         "function getPanelStatus", 1,
     )[0]
     assert '["1A", "1B", "1C"].includes' in eligible
-    assert "return _isClinvarPlp(v);" in selected
+    # v10.148: ClinVar P/LP default-selected unless hidden by the in-house common list
+    assert "return _isClinvarPlp(v) && !_isManualCommonHidden(v, id);" in selected
 
 
 def test_tertiary_log_section_is_about_half_its_former_height():

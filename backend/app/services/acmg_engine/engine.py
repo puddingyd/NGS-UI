@@ -19,6 +19,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import parse as P
+from . import transcript_choice
 from .refs import References
 
 RULEBOOK_PATH = Path(__file__).with_name("rulebook_v1.json")
@@ -104,11 +105,12 @@ def _class_for(points: int) -> str:
 
 # ── row selection ──────────────────────────────────────────────────────────
 def _primary_row(rows: list[dict]) -> dict:
-    """MANE Select > MANE Plus Clinical > canonical > other; then most severe impact."""
-    def rank(row):
-        ttype = P.text(row.get("TRANSCRIPT_TYPE")).upper()
-        return (P.TRANSCRIPT_RANK.get(ttype, 9), P.IMPACT_RANK.get(P.text(row.get("IMPACT")).upper(), 9))
-    return min(rows, key=rank)
+    """The row the SNV card shows by default (transcript_choice): the gene with
+    the most severe consequence, then its MANE Select > MANE Plus Clinical >
+    canonical transcript.  Card and rule must describe the same gene
+    (RNU4ATAC exon inside a CLASP1 intron was shown as RNU4ATAC but evaluated
+    as CLASP1)."""
+    return transcript_choice.order_rows(rows)[0]
 
 
 # ── ClinVar ────────────────────────────────────────────────────────────────

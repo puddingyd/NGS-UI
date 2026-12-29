@@ -6675,6 +6675,24 @@ const GIAB_STRATA_DISPLAY = {
   other_difficult: { display: "Other difficult",tip: "GIAB: other difficult region (MHC/KIR/VDJ, false dup, gaps, ...)" },
 };
 
+// "替代轉錄本更嚴重": the card defaults to the MANE transcript of the gene
+// (the In-house ACMG rule evaluates the same row), but another transcript of
+// that gene has a more severe consequence.  Hidden once the reviewer switches
+// to another transcript with the ▾ picker.
+function renderAltTranscriptBadge(v, id) {
+  const keys = Array.isArray(v?.alt_transcript_more_severe_keys) ? v.alt_transcript_more_severe_keys : [];
+  if (!v?.alt_transcript_more_severe || !keys.length) return "";
+  const shown = String(_selectedTranscriptOption(v, id)?.key || "");
+  const def = String(v.default_transcript_key || "");
+  if (def && shown && shown !== def) return "";
+  const options = Array.isArray(v.transcript_options) ? v.transcript_options : [];
+  const worse = keys.map(k => options.find(opt => String(opt?.key || "") === String(k))).filter(Boolean);
+  const lines = worse.map(opt => "• " + _transcriptOptionLabel(opt));
+  const tip = ["預設顯示 MANE 轉錄本（In-house ACMG 也以此評估）；同一基因的其他轉錄本 consequence 更嚴重：",
+               ...lines, "可用 HGVS 旁的 ▾ 切換查看。"].join("\n");
+  return `<span class="badge badge-alt-transcript" title="${escapeAttr(tip)}">替代轉錄本更嚴重</span>`;
+}
+
 // Top-of-card chip row: TRANSCRIPT_TYPE / CALLERS / panel/ROH/blacklist
 // hits / LOFTEE HC / GIAB strata. Empty-string entries are filtered out so
 // the row hides itself when nothing is worth showing.
@@ -6700,6 +6718,8 @@ function renderVariantBadges(v, id) {
     const label = callers ? `Haploid het · ${callers}` : "Haploid het";
     chips.push(`<span class="badge badge-haploid-het" title="男性 chrX 非 PAR 原始 heterozygous call；可能是比對假象、體細胞嵌合或 47,XXY，請核對 VAF、位置與 IGV">⚠ ${escapeHtml(label)}</span>`);
   }
+  const altBadge = renderAltTranscriptBadge(v, id);
+  if (altBadge) chips.push(altBadge);
   if (v.in_panel)     chips.push(`<span class="badge badge-panel"     title="Gene is in the requested panel">In panel</span>`);
   if (v.in_roh)       chips.push(`<span class="badge badge-roh"       title="Variant falls inside an ROH region">In ROH</span>`);
   if (v.in_blacklist) chips.push(`<span class="badge badge-blacklist" title="Variant or gene flagged on the QC blacklist">⚠ Blacklist</span>`);

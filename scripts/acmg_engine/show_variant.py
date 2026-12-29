@@ -81,7 +81,7 @@ def main(argv=None) -> int:
     if not rows:
         print("這個變異不在 review TSV（主畫面篩選後的清單）裡。", file=sys.stderr)
         return 1
-    row = _primary_row(rows)            # the transcript row the rule evaluates (MANE first)
+    row = _primary_row(rows)            # the row the rule evaluates (same as the card's default)
     print(f"{args.sample} {vid} {P.text(row.get('GENE'))} {P.text(row.get('HGVS_C')).split(':')[-1]} "
           f"{P.text(row.get('CONSEQUENCE'))}（{case['test_type']}）")
     print("  review TSV 頻率欄：" + "，".join(f"{c}={P.text(row.get(c)) or '.'}" for c in FREQ_COLUMNS if c in row))

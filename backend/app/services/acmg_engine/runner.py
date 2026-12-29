@@ -43,7 +43,7 @@ FORMAT_VERSION = 8          # 2: CaseRecurrence delegates the missense window / 
 _PACKAGE_DIR = Path(__file__).resolve().parent
 
 
-_RESULT_CODE_FILES = ("engine.py", "parse.py", "refs.py", "ref_store.py")
+_RESULT_CODE_FILES = ("engine.py", "parse.py", "refs.py", "ref_store.py", "transcript_choice.py")
 
 
 @lru_cache(maxsize=1)
@@ -315,8 +315,9 @@ def evaluate_rows(groups: dict[str, list[dict]], *, test_type: str, refs: Refere
     rb = rulebook or load_rulebook()
     moi_cache: dict[str, set | None] = {}
     for vid, rows in groups.items():
-        # the gene the engine evaluates (MANE row), not whichever transcript row came first:
-        # rows of an overlapping lncRNA / neighbouring gene would give the wrong inheritance
+        # the gene the engine evaluates (the card's default row, transcript_choice), not
+        # whichever transcript row came first: rows of an overlapping lncRNA /
+        # neighbouring gene would give the wrong inheritance
         gene = P.text(_primary_row(rows).get("GENE"))
         if gene not in moi_cache:
             moi_cache[gene] = moi_fn(gene) if moi_fn else None
