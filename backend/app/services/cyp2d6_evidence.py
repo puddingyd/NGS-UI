@@ -43,9 +43,11 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 VERSION = "cyp2d6-evidence-v2"
-# Observations (collect()) are unchanged since v1, so cached obs stay valid.
-OBS_VERSION = "cyp2d6-obs-v1"
-OBS_VERSIONS = {"cyp2d6-evidence-v1", OBS_VERSION}
+# obs-v2: deletions are counted (samtools without -f prints deleted bases as
+# N, so obs-v1 recorded 0 ALT reads at every deletion site). --rescore-only
+# still reads v1 obs; a normal run collects them again.
+OBS_VERSION = "cyp2d6-obs-v2"
+OBS_VERSIONS = {"cyp2d6-evidence-v1", "cyp2d6-obs-v1", OBS_VERSION}
 CHROM = "chr22"
 BASELINE = (41_800_000, 42_100_000)
 GENE = (42_126_400, 42_130_900)
@@ -468,7 +470,11 @@ def site_counts(pos: int, ref: str, alt: str, counts: dict[str, int], indels: di
     if len(ref) == 1 and len(alt) == 1:
         return depth, counts.get(alt.upper(), 0)
     if len(ref) > len(alt) and ref.startswith(alt):
-        tok = f"-{len(ref) - len(alt)}{ref[len(alt):].upper()}"
+        # Without -f, samtools prints the deleted bases as N ("-3NNN"), so a
+        # deletion matches on its length when the bases are unknown.
+        size = len(ref) - len(alt)
+        seq = ref[len(alt):].upper()
+        return depth, indels.get(f"-{size}{seq}", 0) + indels.get(f"-{size}{'N' * size}", 0)
     elif len(alt) > len(ref) and alt.startswith(ref):
         tok = f"+{len(alt) - len(ref)}{alt[len(ref):].upper()}"
     else:

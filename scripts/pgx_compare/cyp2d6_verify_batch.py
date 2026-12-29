@@ -155,7 +155,9 @@ def main() -> int:
         if path.exists():
             try:
                 o = json.loads(path.read_text())
-                if o.get("version") in getattr(rules, "OBS_VERSIONS", {rules.VERSION}):
+                current = getattr(rules, "OBS_VERSION", rules.VERSION)
+                accepted = getattr(rules, "OBS_VERSIONS", {current})
+                if o.get("version") == current or (args.rescore_only and o.get("version") in accepted):
                     return o
             except ValueError:
                 pass

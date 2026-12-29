@@ -110,6 +110,10 @@ def test_pileup_parsing_and_indels():
     assert E.site_counts(1, "TGA", "T", {"T": 10}, {"-2GA": 4}) == (10, 4)
     assert E.site_counts(1, "C", "CA", {"C": 10}, {"+1A": 3}) == (10, 3)
     assert E.site_counts(1, "C", "T", {"C": 6, "T": 4}, {}) == (10, 4)
+    # samtools mpileup without -f prints deleted bases as N
+    counts, indels = E.parse_pileup_column("C-3NNNc-3nnnCC-2NN")
+    assert indels == {"-3NNN": 2, "-2NN": 1}
+    assert E.site_counts(1, "CCTT", "C", counts, indels) == (4, 2)
 
 
 def fake_runner(depth_gene: int = 60, base: int = 30, alt_at: dict | None = None):
