@@ -11,9 +11,9 @@ from app.services import docx_export
     (
         {"LIS_ID": "26TEST01-dragen", "MRN": "00123456",
          "Name": "測試姓名", "Sex": "F", "DOB": "2020-01-02",
-         "SignReceivedAt": "2026-12-29", "Test": "WGS"},
-        ["檢體編號: 26TEST01 病歷號: 00123456 簽收日期: 2026-12-29",
-         "姓名: 測試姓名 性別: F 出生日期: 2020-01-02"],
+         "SignReceivedAt": "2026-12-29 15:40", "Test": "WGS"},
+        ["檢體編號: 26TEST01 病歷號: 00123456 簽收日期: 2026/12/29",
+         "姓名: 測試姓名 性別: F 出生日期: 2020/01/02"],
     ),
     (
         {"LIS_ID": "26TEST02-nckuh", "MRN": "00123457", "DOB": None},
@@ -42,6 +42,20 @@ def test_diagnosis_docx_starts_with_shared_patient_header(monkeypatch, meta, exp
     assert paragraphs[6].text == ""
     assert paragraphs[7].text.startswith("一、檢驗項目:")
     assert any(p.text == "五、檢測結果注釋" for p in paragraphs)
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("2026-11-23 15:40", "2026/11/23"),
+    ("2026-11-23", "2026/11/23"),
+    ("2026-11-23T23:40:00+08:00", "2026/11/23"),
+    ("2020/05/15", "2020/05/15"),
+    ("2020/5/2 09:30:00", "2020/05/02"),
+    ("2026/02/30", ""),
+    ("—", ""),
+    ("", ""),
+])
+def test_display_report_date(value, expected):
+    assert docx_export._display_report_date(value) == expected
 
 
 def _gjb2_variant(

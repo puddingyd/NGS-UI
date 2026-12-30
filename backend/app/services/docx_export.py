@@ -17,6 +17,7 @@ import html
 import json
 import re
 import unicodedata
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Iterable
@@ -2003,6 +2004,18 @@ def _meta_value(meta: dict, key: str) -> str:
     return "" if value in (None, "") else str(value)
 
 
+def _display_report_date(value: str) -> str:
+    """Display the recorded calendar date only, without converting time zones."""
+    match = re.match(r"^(\d{4})([-/])(\d{1,2})\2(\d{1,2})(?=$|[T\s])", value.strip())
+    if not match:
+        return ""
+    year, _, month, day = match.groups()
+    try:
+        return date(int(year), int(month), int(day)).isoformat().replace("-", "/")
+    except ValueError:
+        return ""
+
+
 def _display_lis_id(value: str) -> str:
     text = str(value or "").strip()
     for suffix in ("-dragen", "-nckuh", "-inhouse"):
@@ -2028,12 +2041,12 @@ def _section_patient_header(doc, meta: dict) -> None:
         (
             ("檢體編號", _display_lis_id(_meta_value(meta, "LIS_ID"))),
             ("病歷號", _meta_value(meta, "MRN")),
-            ("簽收日期", _meta_value(meta, "SignReceivedAt")),
+            ("簽收日期", _display_report_date(_meta_value(meta, "SignReceivedAt"))),
         ),
         (
             ("姓名", _meta_value(meta, "Name")),
             ("性別", _meta_value(meta, "Sex")),
-            ("出生日期", _meta_value(meta, "DOB")),
+            ("出生日期", _display_report_date(_meta_value(meta, "DOB"))),
         ),
     ]
     _add_paragraph(doc, "受檢者資料", bold=True)

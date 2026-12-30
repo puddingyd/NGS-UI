@@ -1511,12 +1511,17 @@ def test_health_acmg_section_titles_use_current_wording():
 def test_health_header_and_acmg_caution_follow_current_template():
     doc = Document()
 
-    docx_export._section_patient_header(doc, {"LIS_ID": "SF1-dragen"})
+    docx_export._section_patient_header(doc, {"LIS_ID": "SF1-dragen",
+                                            "SignReceivedAt": "2026-11-23 15:40",
+                                            "DOB": "2020/05/15"})
 
     text = "\n".join(paragraph.text for paragraph in doc.paragraphs)
     assert "<<基因醫學部基因檢測檢驗分析研究報告>>" not in text
     assert "<<基因醫學部基因檢測分析研究報告>>" in text
     assert "國立成功大學醫學院附設醫院" in text
+    assert "簽收日期: 2026/11/23" in text
+    assert "出生日期: 2020/05/15" in text
+    assert "15:40" not in text
     assert "研究報告）" not in text
     assert "次發現基因清單第 3.3 版（2025 年發表）" in docx_export._HEALTH_ACMG_CAUTION
     assert "次發現基因清單 ACMG SF 3.3" not in docx_export._HEALTH_ACMG_CAUTION
