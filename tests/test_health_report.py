@@ -1511,7 +1511,7 @@ def test_health_acmg_section_titles_use_current_wording():
 def test_health_header_and_acmg_caution_follow_current_template():
     doc = Document()
 
-    docx_export._section_health_patient_header(doc, {"LIS_ID": "SF1-dragen"})
+    docx_export._section_patient_header(doc, {"LIS_ID": "SF1-dragen"})
 
     text = "\n".join(paragraph.text for paragraph in doc.paragraphs)
     assert "<<基因醫學部基因檢測檢驗分析研究報告>>" not in text

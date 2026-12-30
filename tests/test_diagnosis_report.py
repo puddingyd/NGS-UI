@@ -1,6 +1,47 @@
+import io
+
+import pytest
 from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 
 from app.services import docx_export
+
+
+@pytest.mark.parametrize("meta, expected_rows", [
+    (
+        {"LIS_ID": "26TEST01-dragen", "MRN": "00123456",
+         "Name": "測試姓名", "Sex": "F", "DOB": "2020-01-02",
+         "SignReceivedAt": "2026-12-29", "Test": "WGS"},
+        ["檢體編號: 26TEST01 病歷號: 00123456 簽收日期: 2026-12-29",
+         "姓名: 測試姓名 性別: F 出生日期: 2020-01-02"],
+    ),
+    (
+        {"LIS_ID": "26TEST02-nckuh", "MRN": "00123457", "DOB": None},
+        ["檢體編號: 26TEST02 病歷號: 00123457 簽收日期: —",
+         "姓名: — 性別: — 出生日期: —"],
+    ),
+])
+def test_diagnosis_docx_starts_with_shared_patient_header(monkeypatch, meta, expected_rows):
+    monkeypatch.setattr(docx_export.sample_loader, "load_sample",
+                        lambda *_args, **_kwargs: {"meta": meta, "variants": {}})
+    monkeypatch.setattr(docx_export.report_store, "load", lambda _sid: {})
+    doc = Document(io.BytesIO(docx_export.build_diagnosis_docx("TEST")))
+    paragraphs = doc.paragraphs
+
+    assert [p.text for p in paragraphs[:4]] == [
+        "國立成功大學醫學院附設醫院",
+        "<<基因醫學部基因檢測分析研究報告>>",
+        "",
+        "受檢者資料",
+    ]
+    assert [" ".join(p.text.split()) for p in paragraphs[4:6]] == expected_rows
+    for p in paragraphs[:2]:
+        assert p.alignment == WD_ALIGN_PARAGRAPH.CENTER
+        assert all(run.bold for run in p.runs)
+    assert all(run.bold for run in paragraphs[3].runs)
+    assert paragraphs[6].text == ""
+    assert paragraphs[7].text.startswith("一、檢驗項目:")
+    assert any(p.text == "五、檢測結果注釋" for p in paragraphs)
 
 
 def _gjb2_variant(
