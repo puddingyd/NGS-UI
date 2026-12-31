@@ -9,9 +9,12 @@ import sys
 import threading
 import time
 import traceback
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ..services import hla, job_host
+
+TAIPEI = timezone(timedelta(hours=8))   # hosts run in UTC
 
 
 class Cancelled(Exception):
@@ -45,7 +48,7 @@ class Worker:
 
     def step(self, name: str) -> None:
         self.check_cancel()
-        print(f"[hla] {hla.STEPS[name]} [{time.strftime('%Y-%m-%d %H:%M:%S')}]", flush=True)
+        print(f"[hla] {hla.STEPS[name]} [{datetime.now(TAIPEI):%Y-%m-%d %H:%M:%S}]", flush=True)
         self.save(step=name, status="running")
 
     def run(self, argv: list[str]) -> None:

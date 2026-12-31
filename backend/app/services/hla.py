@@ -286,8 +286,10 @@ samtools view -@ {n} -u -M -L {_q(bed)} {_q(bam)} \\
     out = work / "optitype"
     shutil.rmtree(out, ignore_errors=True)
     fished = work / "hla_class1.fastq"
+    # razers3 writes its settings below $HOME, which does not exist with --no-home.
     run(container(optitype_image(), binds, f"""
 cd {_q(work)}
+export HOME={_q(work)} TMPDIR={_q(work)}
 REF=$(dirname "$(readlink -f "$(command -v OptiTypePipeline.py)")")/data/hla_reference_dna.fasta
 [ -f "$REF" ] || REF=$(find /opt /usr -name hla_reference_dna.fasta 2>/dev/null | head -1 || true)
 [ -n "$REF" ] || {{ echo "OptiType reference not found in the image" >&2; exit 1; }}
