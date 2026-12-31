@@ -28,7 +28,8 @@ from pathlib import Path
 
 from .. import storage
 from . import parse as P
-from .engine import Context, _primary_row, evaluate_variant, load_rulebook
+from .engine import (STRENGTH_LABEL, Context, _primary_row, _ps4_clinvar_cap, _ps4_clinvar_text, _variation_id,
+                     clinvar_ps4_strength, evaluate_variant, load_rulebook)
 from .ref_store import SqliteReferences, load_ba1_exceptions
 from .refs import References
 
@@ -381,6 +382,40 @@ def evidence_view(result: dict, status: str) -> dict:
     }
 
 
+def _add_ps4_clinvar_note(view: dict, rows, refs) -> None:
+    """PS4 stopped before ClinVar was looked at (PM2 not met, recessive gene, unknown
+    inheritance): append what PS4 would have used from ClinVar, for reference only.
+
+    Added when the modal is opened, so stored results and the rule stay unchanged.
+    Status, points and classification are not touched."""
+    blocked = [ev for ev in view.get("evidence") or []
+               if ev.get("code") == "PS4" and ev.get("status") != "met" and "ClinVar" not in (ev.get("reason") or "")]
+    if not blocked:
+        return
+    try:
+        rows = list((rows() if callable(rows) else rows) or [])
+        cfg = load_rulebook().get("ps4")
+        if not rows or not cfg:
+            return
+        found = refs.clinvar_affected(_variation_id(_primary_row(rows)))
+        if not found:
+            return
+        text, counted = _ps4_clinvar_text(found, cfg)
+        if not counted:
+            return
+        text = text.removesuffix(_ps4_clinvar_cap(cfg))
+        strength = clinvar_ps4_strength(counted, cfg)
+    except Exception as exc:  # noqa: BLE001 - a note must not hide the stored reasons
+        print(f"[acmg-engine] PS4 ClinVar note failed: {type(exc).__name__}: {exc}", flush=True)
+        return
+    for ev in blocked:
+        reason = ev.get("reason") or ""
+        note = f"僅供參考、未計分：{text}"
+        if strength and reason.startswith("PM2 不成立"):
+            note += f"（若 PM2 成立，可給 {STRENGTH_LABEL[strength]}）"
+        ev["reason"] = f"{reason}；{note}" if reason else note
+
+
 def evidence_detail(sample_id: str, variant_id: str, *, rows_loader=None) -> dict | None:
     """Stored reasons for one variant (``current`` / ``stale``); variants outside the
     review list are evaluated on demand from ``rows_loader(variant_id)``."""
@@ -390,7 +425,10 @@ def evidence_detail(sample_id: str, variant_id: str, *, rows_loader=None) -> dic
     refs = shared_references()
     if stored:
         status = "current" if is_current(path, case["review"], refs) else "stale"
-        return evidence_view(stored, status)
+        view = evidence_view(stored, status)
+        if rows_loader:
+            _add_ps4_clinvar_note(view, lambda: rows_loader(variant_id), refs)
+        return view
     rows = rows_loader(variant_id) if rows_loader else None
     if not rows:
         return None
@@ -401,7 +439,9 @@ def evidence_detail(sample_id: str, variant_id: str, *, rows_loader=None) -> dic
     case_refs = CaseRecurrence(refs, recurrence, sample_id,
                                case_patient(recurrence, sample_id, case["mrn"]), shared_probands())
     for _, result in evaluate_rows(groups, test_type=case["test_type"], refs=case_refs):
-        return evidence_view(result, "on_demand")
+        view = evidence_view(result, "on_demand")
+        _add_ps4_clinvar_note(view, groups[variant_id], refs)
+        return view
     return None
 
 

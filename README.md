@@ -1,5 +1,7 @@
 # NGS 分析平台 (NGS-UI)
 
+**v10.157** Manual ACMG 視窗的 PS4 因 PM2 不成立等原因未評時，仍列出 ClinVar 可採計的提交（僅供參考、未計分）；不需重算，更新服務即可。
+
 **v10.156** In-house ACMG 不再使用 ClinGen 專家小組為個別基因訂的 criteria（133 個基因改用一般規則；專家小組對變異的分類照舊採用），規則 v1.24；`build_engine_results.py` 改為整案一次查 WES 出現次數並同時算 4 例（`--jobs`）。部署後 `build_engine_results.py --all --force` 重算。
 
 **v10.155** In-house ACMG 與卡片用同一個轉錄本（先選 consequence 最嚴重的基因，同一基因內 MANE 優先）；同一基因其他轉錄本更嚴重時卡片標紅色「替代轉錄本更嚴重」。規則 v1.23，部署後 `build_engine_results.py --all --force` 重算。
