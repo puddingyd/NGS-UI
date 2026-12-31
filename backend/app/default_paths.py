@@ -49,11 +49,11 @@ CONTAINER_FALLBACK_DIRS = (
     "/home/datalake_Intermediate/pipeline/nextflow_containers",
     "/home/pipeline/nextflow_containers",
 )
-# Images NGS-UI itself runs (Somatic, AutoMap, AnnotSV, PharmCAT, bcftools),
+# Images NGS-UI itself runs (Somatic, AutoMap, AnnotSV, PharmCAT, bcftools, HLA),
 # copied into ref_dir/ngs_ui/containers by `ngs_ui_reference.py import-containers`.
 CONTAINER_IMAGES = ("annotsv_3.5.10.sif", "automap_1.3.sif", "bcftools_1.23.1.sif",
-                    "gatk_4.6.2.0.sif", "pharmcat_3.2.0.sif", "samtools_1.23.1.sif",
-                    "vep_115.sif")
+                    "gatk_4.6.2.0.sif", "optitype_1.3.5.sif", "pharmcat_3.2.0.sif",
+                    "samtools_1.23.1.sif", "t1k_1.0.10.sif", "vep_115.sif")
 ENV_FOR_FIELD = {"ref_dir": "NGS_UI_REF_DIR", "nf_work_root": "NGS_UI_TERTIARY_NF_WORK_ROOT"}
 
 _REPO = Path(__file__).resolve().parents[2]

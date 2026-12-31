@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="./pheno_predict.css" />
   <link rel="stylesheet" href="./hpo_graph.css" />
   <link rel="stylesheet" href="./prs.css" />
+  <link rel="stylesheet" href="./hla.css" />
   <link rel="stylesheet" href="./files.css" />
   <link rel="stylesheet" href="./host_settings.css" />
 </head>
@@ -64,6 +65,7 @@
         <button type="button" class="sidebar-link sub diagnostic-analysis-sidebar-link" data-target="card-mito">Mitochondria</button>
         <button type="button" class="sidebar-link sub diagnostic-analysis-sidebar-link" data-target="card-str">STR</button>
         <button type="button" class="sidebar-link sub diagnostic-analysis-sidebar-link" data-target="card-roh">ROH</button>
+        <button type="button" class="sidebar-link sub" data-target="card-hla">HLA</button>
         <details class="sidebar-group sidebar-subgroup" open>
           <summary>Secondary findings</summary>
           <button type="button" class="sidebar-link sub secondary-sub" data-target="cat-acmg-sf-c">ACMG SF</button>
@@ -511,6 +513,12 @@
       <div id="card-roh" class="analysis-card">
         <div class="analysis-card-header">ROH <span id="roh-source-badge" class="roh-source-badge"></span></div>
         <div id="roh-content" class="roh-content">
+          <div class="analysis-card-empty">（無資料）</div>
+        </div>
+      </div>
+      <div id="card-hla" class="analysis-card">
+        <div class="analysis-card-header">HLA <span id="hla-badge" class="roh-source-badge"></span></div>
+        <div id="hla-content" class="roh-content">
           <div class="analysis-card-empty">（無資料）</div>
         </div>
       </div>

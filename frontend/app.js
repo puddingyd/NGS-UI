@@ -4,6 +4,7 @@
 // ------------------------------------------------------------------
 
 import { resetPrsSample, prsClinicalInformationPending } from './prs.js';
+import { resetHlaSample } from './hla.js';
 import { setupFileInventory, resetFileInventory } from './files.js';
 import { setupAnalysisQueue } from './analysis_queue.js';
 import { setupHostSettings } from './host_settings.js';
@@ -275,6 +276,7 @@ function hideSampleLoading() {
 
 function resetSampleScopedUiState() {
   resetPrsSample(state.data?.sample_id || state.currentLIS);
+  resetHlaSample(state.data?.sample_id || state.currentLIS);
   document.getElementById("filter-somatic").checked = true;
   document.getElementById("filter-somatic-label").classList.add("hidden");
   document.getElementById("somatic-modal").classList.add("hidden");

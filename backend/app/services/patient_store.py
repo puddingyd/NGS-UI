@@ -92,6 +92,9 @@ def _delete(lis_id: str, *, delete_pipeline_output: bool = False) -> dict:
     from . import somatic
     if lis_id in somatic.active_ids():
         raise RuntimeError("此個案的 Somatic 分析仍在執行中")
+    from . import hla
+    if hla.is_active(lis_id):
+        raise RuntimeError("此個案的 HLA 分析仍在執行中")
     from . import pgx_reannotation
     if lis_id in pgx_reannotation.active_ids():
         raise RuntimeError("此個案的 PGx 更新仍在執行中，請先恢復原結果")

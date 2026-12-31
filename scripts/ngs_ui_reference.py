@@ -109,6 +109,7 @@ RESOURCES = (
     ("CDS candidate BED", "cds_combined.bed"),
     ("Exomiser", "exomiser-cli-14.1.0"),
     ("LIRICAL", "lirical-cli-2.2.1"),
+    ("HLA database (T1K)", "hla/hla_dna_seq.fa"),
     ("PRS CHD bundle", "prs/tw_chd_v1/bundle.json"),
     ("PRS multi-disease", "prs/multi_v1"),
 )
@@ -117,7 +118,7 @@ OVERRIDE_VARS = ("NGS_UI_BIOTOOLS_DIR", "NGS_UI_REF_DIR", "NGS_UI_GENEBE_DB", "N
                  "NGS_UI_GPN_MSA_DB", "NGS_UI_GPN_STAR_DIR", "NGS_UI_GIAB_STRAT_DIR", "NGS_UI_LITVAR2_DIR",
                  "NGS_UI_LITVAR2_DB", "NGS_UI_CLINVAR_LATEST_DIR", "NGS_UI_INHOUSE_AF_DB",
                  "NGS_UI_ACMG_REFS_DIR", "NGS_UI_MANE_SUMMARY", "NGS_UI_CDS_CANDIDATE_BED",
-                 "NGS_UI_PRS_BUNDLE", "CLINVAR_MITO_VCF", "GENEBE_SIF", "EXOMISER_HOME", "LIRICAL_HOME")
+                 "NGS_UI_PRS_BUNDLE", "NGS_UI_HLA_DB_DIR", "CLINVAR_MITO_VCF", "GENEBE_SIF", "EXOMISER_HOME", "LIRICAL_HOME")
 PRS_SOURCE = "/home/n102968/2026_INTERVENE_PRS"   # research project the resources came from
 PRS_LOCK = "pipeline/PGS004879_integrated_v2/method2_model_lock.json"
 PRS_LOCK_SHA256 = "a3b2bb7a52762d3232cd7e72040b26470c882e5afce66d8e574edc9faeda1083"
@@ -125,7 +126,7 @@ PRS_LOCK_SHA256 = "a3b2bb7a52762d3232cd7e72040b26470c882e5afce66d8e574edc9faeda1
 PRS_ITEMS = ("pipeline/PGS004879_integrated_v2", "sensitivity/canonical_v0", "resources/config",
              "resources/containers", "resources/dbsnp157", "resources/reference_panels",
              "resources/scorefiles")
-JOB_PATTERNS = ("dragen_run", "postprocess_batch", "somatic_run", "prs_run", "pgx_reannotate",
+JOB_PATTERNS = ("dragen_run", "postprocess_batch", "somatic_run", "hla_run", "prs_run", "pgx_reannotate",
                 "build_engine_results", "hpo_update", "litvar2_update", "clinvar_latest",
                 "exomiser-cli", "lirical-cli")
 
