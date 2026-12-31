@@ -399,6 +399,66 @@ def test_evidence_detail_for_acmg_modal(tmp_path, monkeypatch):
     assert sample_loader.acmg_engine_detail("24WE0002-nckuh", "chr1-1000-C-T") is None   # never raises
 
 
+def test_ps4_shows_clinvar_text_when_pm2_not_met(tmp_path, monkeypatch):
+    """v10.161: PS4 stopped at PM2 still lists what ClinVar submitters reported (display only)."""
+    from app import config
+    root = tmp_path / "root"
+    monkeypatch.setattr(config, "PIPELINE_OUT_ROOT", root)
+    monkeypatch.setattr(config, "LEGACY_TERTIARY_OUTPUT_ROOT", tmp_path / "legacy_ui")
+    monkeypatch.setattr(config, "LEGACY_PIPELINE_OUT_ROOT", tmp_path / "legacy_pipe")
+    sid = "24WE0002-nckuh"
+    common = dict(MISSENSE, GNOMAD_G_AF="0.0005", CLINVAR_VARIATION_ID="123")
+    post = _published_case(root, sid, [common])
+    cases = {"123": {"submitters": 2, "individuals": 5, "detail": [
+        {"kind": "affected", "n": 5, "scv": "SCV1", "pmids": ["11111111"]},
+        {"kind": "affected", "n": 0, "scv": "SCV2", "pmids": []},
+        {"kind": "unknown", "scv": "SCV3", "pmids": ["22222222"]},
+        {"kind": "unknown", "scv": "SCV4", "pmids": []}]}}         # no paper: not counted by the rule
+    shared = StaticReferences(clinvar_cases=cases, version={"refs_db": {"test": 1}})
+    monkeypatch.setattr(runner, "shared_references", lambda: shared)
+    monkeypatch.setattr(runner, "shared_recurrence", lambda: None)
+    monkeypatch.setattr(runner, "shared_probands", lambda: None)
+    moi = {"AD"}
+    monkeypatch.setattr(runner, "omim_moi", lambda gene: moi)
+    out = post / f"{sid}.snv_acmg_engine.sqlite"
+    vid = "chr1-2000-G-A"
+
+    def build():
+        runner.build_case(review_tsv=post / f"{sid}.snv_indel.review.tsv", out=out, sample_id=sid,
+                          test_type="WES", refs=shared, recurrence=None, moi_fn=lambda gene: moi)
+
+    def ps4(loader=lambda v: [common]):
+        view = runner.evidence_detail(sid, vid, rows_loader=loader)
+        return view, [e for e in view["evidence"] if e["code"] == "PS4"][0]
+
+    build()
+    plain_view, plain = ps4(None)
+    assert plain["reason"] == "PM2 不成立（族群資料庫中不夠罕見）"           # the stored reason is unchanged
+    view, ev = ps4()
+    assert ev["status"] == "not_met" and not ev["points"]
+    assert ev["reason"].startswith("PM2 不成立（族群資料庫中不夠罕見）；僅供參考、未計分：ClinVar 3 個提交者：2 個在受影響個案中報告")
+    assert "11111111" in ev["reason"] and ev["reason"].endswith("（若 PM2 成立，可給 Moderate）")
+    assert "依提交者數" not in ev["reason"]
+    assert (view["classification"], view["points"], view["status"]) == (
+        plain_view["classification"], plain_view["points"], "current")
+
+    def boom(_vid):
+        raise OSError("index")
+    assert ps4(boom)[1]["reason"] == plain["reason"]                        # lookup failure keeps the reasons
+    cases.clear()                                                           # nothing reported: nothing added
+    assert ps4()[1]["reason"] == plain["reason"]
+
+    # recessive gene: listed too, without the "if PM2" strength; also when evaluated on demand
+    cases["123"] = {"submitters": 1, "individuals": 1}
+    moi = {"AR"}
+    build()
+    assert "PM3" in ps4()[1]["reason"] and "ClinVar 1 個提交者" in ps4()[1]["reason"]
+    assert "若 PM2 成立" not in ps4()[1]["reason"]
+    out.unlink()
+    view, ev = ps4()
+    assert view["status"] == "on_demand" and "僅供參考、未計分：ClinVar 1 個提交者" in ev["reason"]
+
+
 def test_spliceai_fill_reuses_cache_from_previous_results(tmp_path, monkeypatch):
     """Recomputing a Research-only case does not query the SpliceAI files again (v10.114)."""
     from app.services import spliceai_lookup as SL

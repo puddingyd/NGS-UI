@@ -1,5 +1,7 @@
 # NGS 分析平台 (NGS-UI)
 
+**v10.161** Manual ACMG 視窗的 PS4 因 PM2 不成立等原因未評時，仍列出 ClinVar 可採計的提交（僅供參考、未計分）；不需重算，更新服務即可。
+
 **v10.160** 個案頁面新增 HLA 卡片（ROH 與 Secondary findings 之間）：「補跑 HLA」在背景直接讀既有 BAM，以 OptiType 分 A／B／C、T1K 分 DRB1／DQA1／DQB1／DPA1／DPB1（到第二欄位）；跑過 PGx 的個案先顯示 HLA-A／B。只供參考，不改 PGx、不進報告。部署後需在 DGM 安裝一次 T1K：`python3 scripts/hla/install_t1k.py --install`。安裝、試跑與限制見 `docs/ops/HLA_TYPING.md`。
 
 **v10.159** 主畫面 HPO／panel 修改後「開始分析 → 覆蓋 default」同步兩份 phenotype TXT（檢體分析資料夾與病人 MRN 主檔）；「輸入臨床表徵」頁重新載入或收到更新通知會呈現同一份最新資料，包含 HPO、panel、權重與預覽，保護未儲存的編輯。其他分析組合不覆蓋病人主檔。
