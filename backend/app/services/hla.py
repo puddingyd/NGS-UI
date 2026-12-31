@@ -567,8 +567,6 @@ def status(sid: str) -> dict:
     result = load_result(sid)
     pgx = pgx_alleles(sid)
     job = latest_job(sid)
-    if result and job.get("status") == "completed":
-        job = {}
     if job:
         job = {k: job.get(k) for k in ("run_id", "status", "step", "error", "created", "updated",
                                        "requested_by", "host", "started")}

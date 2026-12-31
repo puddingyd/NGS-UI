@@ -134,7 +134,7 @@ function jobView(job) {
 }
 
 function logView(job) {
-  if (!job || job.status === 'completed') return null;
+  if (!job) return null;
   const text = el('pre', 'hla-log', '載入中…'), details = el('details', 'hla-log-details', el('summary', '', 'Log'), text);
   const token = generation;
   details.addEventListener('toggle', async () => {

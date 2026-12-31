@@ -1,5 +1,7 @@
 # NGS 分析平台 (NGS-UI)
 
+**v10.162** HLA 分型完成後卡片仍可展開 Log。
+
 **v10.161** Manual ACMG 視窗的 PS4 因 PM2 不成立等原因未評時，仍列出 ClinVar 可採計的提交（僅供參考、未計分）；不需重算，更新服務即可。
 
 **v10.160** 個案頁面新增 HLA 卡片（ROH 與 Secondary findings 之間）：「補跑 HLA」在背景直接讀既有 BAM，以 OptiType 分 A／B／C、T1K 分 DRB1／DQA1／DQB1／DPA1／DPB1（到第二欄位）；跑過 PGx 的個案先顯示 HLA-A／B。只供參考，不改 PGx、不進報告。部署後需在 DGM 安裝一次 T1K：`python3 scripts/hla/install_t1k.py --install`。安裝、試跑與限制見 `docs/ops/HLA_TYPING.md`。

@@ -161,7 +161,7 @@ def test_run_end_to_end(case):
     log = (hla.job_dir(job["run_id"]) / "log.txt").read_text()
     assert job["status"] == "completed", log
     status = hla.status(SID)
-    assert status["job"] is None and status["stale"] == "" and status["pgx_differences"] == []
+    assert status["job"]["run_id"] == job["run_id"] and status["stale"] == "" and status["pgx_differences"] == []
     assert genes(status)["HLA-DRB1"]["alleles"][0]["allele"] == "DRB1*04:05"
     result = status["result"]
     assert result["tools"]["imgt"] == "3.65.0" and result["requested_by"] == "tester"

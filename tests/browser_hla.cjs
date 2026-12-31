@@ -19,7 +19,7 @@ const partial=[{gene:'HLA-A',alleles:['A*02:01','A*11:01']},{gene:'HLA-B',allele
 const job={run_id:'a'.repeat(32),status:'running',step:'optitype',step_label:'OptiType：HLA-A、B、C',requested_by:'tester',host:'dgm',created:1798700000,cancel_requested:false};
 const cases={
   EMPTY:{...base},PARTIAL:{...base,partial},
-  DONE:{...base,result,pgx_differences:[{gene:'HLA-B',hla:['B*40:01','B*58:01'],pgx:['B*40:01','B*58:02']}]},
+  DONE:{...base,result,job:{...job,status:'completed',step:'completed'},pgx_differences:[{gene:'HLA-B',hla:['B*40:01','B*58:01'],pgx:['B*40:01','B*58:02']}]},
   STALE:{...base,result,stale:'BAM 已更新，建議重新執行 HLA'},
   NOBAM:{...base,can_run:false,reason:'找不到這個個案的 BAM（或沒有 index），無法補跑 HLA。'},
   FAILED:{...base,partial,job:{...job,status:'failed',error:'<b>BAM 不是 GRCh38</b>'}},
@@ -80,6 +80,7 @@ const server=http.createServer((req,res)=>{
     assert.deepEqual(rows[0].slice(0,5),['HLA-A','A*02:01','A*11:01','OptiType','T1K 結果相同']);
     assert.equal(rows[6][1],'無法判定');assert.match(rows[7][2],/可能是同型合子/);assert.match(rows[4][5],/DQA1\*03:09、DQA1\*03:17 無法區分/);
     assert.match(await text(),/HLA-B 與 PGx 的結果不同/);assert.match(await text(),/沒有偵測到 DRB3、DRB5/);
+    await page.click('.hla-log-details summary');await page.waitForFunction(()=>/line <x>/.test(document.querySelector('.hla-log').textContent));await shot('done-log');
     await open('STALE','已完成');assert.match(await text(),/BAM 已更新/);
 
     // Run → running → stop request → finished; the page polls by itself.
