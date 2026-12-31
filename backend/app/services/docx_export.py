@@ -17,6 +17,7 @@ import html
 import json
 import re
 import unicodedata
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Iterable
@@ -2003,6 +2004,18 @@ def _meta_value(meta: dict, key: str) -> str:
     return "" if value in (None, "") else str(value)
 
 
+def _display_report_date(value: str) -> str:
+    """Display the recorded calendar date only, without converting time zones."""
+    match = re.match(r"^(\d{4})([-/])(\d{1,2})\2(\d{1,2})(?=$|[T\s])", value.strip())
+    if not match:
+        return ""
+    year, _, month, day = match.groups()
+    try:
+        return date(int(year), int(month), int(day)).isoformat().replace("-", "/")
+    except ValueError:
+        return ""
+
+
 def _display_lis_id(value: str) -> str:
     text = str(value or "").strip()
     for suffix in ("-dragen", "-nckuh", "-inhouse"):
@@ -2011,7 +2024,7 @@ def _display_lis_id(value: str) -> str:
     return text
 
 
-def _health_meta_row(row: list[tuple[str, str]]) -> str:
+def _patient_meta_row(row: list[tuple[str, str]]) -> str:
     widths = (32, 25, 25)
     cells = []
     for (label, value), width in zip(row, widths):
@@ -2019,8 +2032,8 @@ def _health_meta_row(row: list[tuple[str, str]]) -> str:
     return " ".join(cells).rstrip()
 
 
-def _section_health_patient_header(doc, meta: dict) -> None:
-    """Basic case metadata above the health-report sections."""
+def _section_patient_header(doc, meta: dict) -> None:
+    """Shared hospital title and basic case metadata for both report types."""
     _add_paragraph(doc, "國立成功大學醫學院附設醫院", bold=True, align="center")
     _add_paragraph(doc, "<<基因醫學部基因檢測分析研究報告>>", bold=True, align="center")
     _blank(doc)
@@ -2028,17 +2041,17 @@ def _section_health_patient_header(doc, meta: dict) -> None:
         (
             ("檢體編號", _display_lis_id(_meta_value(meta, "LIS_ID"))),
             ("病歷號", _meta_value(meta, "MRN")),
-            ("簽收日期", _meta_value(meta, "SignReceivedAt")),
+            ("簽收日期", _display_report_date(_meta_value(meta, "SignReceivedAt"))),
         ),
         (
             ("姓名", _meta_value(meta, "Name")),
             ("性別", _meta_value(meta, "Sex")),
-            ("出生日期", _meta_value(meta, "DOB")),
+            ("出生日期", _display_report_date(_meta_value(meta, "DOB"))),
         ),
     ]
     _add_paragraph(doc, "受檢者資料", bold=True)
     for row in rows:
-        _add_paragraph(doc, _health_meta_row(list(row)))
+        _add_paragraph(doc, _patient_meta_row(list(row)))
     _blank(doc)
 
 _ACMG_SF_GROUPS = [
@@ -4109,7 +4122,7 @@ def build_health_docx(sample_id: str, *, sections: Iterable[str] | None = None) 
     meta = sample.get("meta") or {}
     test_type = meta.get("Test", "") or "WES"
 
-    _section_health_patient_header(doc, meta)
+    _section_patient_header(doc, meta)
     _section_test_info(doc, test_type, health=True)
     _add_paragraph(doc, f"二、檢驗套組: {_health_test_bundle_name(requested_set)}")
     _blank(doc)
@@ -4232,6 +4245,7 @@ def build_diagnosis_docx(sample_id: str, *, gene_list_mode: str = "grouped") -> 
     _apply_normal_font(doc)
     _apply_page_margins(doc)
 
+    _section_patient_header(doc, meta)
     _section_test_info(doc, test_type)
     _section_panel_set(doc)
     _section_results(doc, sample, report, test_type)

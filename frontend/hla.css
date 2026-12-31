@@ -1,0 +1,27 @@
+/* HLA card; table, badge and note styles are shared with the ROH card. */
+.hla-badge-partial { background: #fef3c7; color: #92400e; }
+.hla-table-wrap { max-height: none; }
+.roh-table.hla-table th, .roh-table.hla-table td { padding: 7px 10px; text-align: left; }
+.roh-table.hla-table tbody th { position: static; background: #fff; font-weight: 600; }
+.roh-table.hla-table td:last-child { min-width: 180px; white-space: normal; color: #4b5563; }
+.roh-table.hla-table tr:last-child > * { border-bottom: 0; }
+.roh-table.hla-table .hla-row-warn > * { background: #fffbeb; }
+.hla-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; }
+.hla-reason, .hla-job-meta { color: #4b5563; font-size: 12px; }
+.hla-job {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+  padding: 9px 12px; border: 1px solid #c7d2fe; border-radius: 6px; background: #eef2ff; font-size: 13px;
+}
+.hla-job .btn { margin-left: auto; }
+.hla-spinner {
+  width: 12px; height: 12px; border: 2px solid #c7d2fe; border-top-color: #4338ca;
+  border-radius: 50%; animation: hla-spin 1s linear infinite;
+}
+@keyframes hla-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .hla-spinner { animation: none; } }
+.hla-log-details { margin-top: 10px; font-size: 12px; }
+.hla-log-details summary { cursor: pointer; color: #4b5563; }
+.hla-log {
+  max-height: 220px; overflow: auto; margin: 6px 0 0; padding: 8px 10px; border-radius: 6px;
+  background: #111827; color: #e5e7eb; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere;
+}

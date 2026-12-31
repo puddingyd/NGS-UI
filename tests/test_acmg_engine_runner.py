@@ -400,7 +400,7 @@ def test_evidence_detail_for_acmg_modal(tmp_path, monkeypatch):
 
 
 def test_ps4_shows_clinvar_text_when_pm2_not_met(tmp_path, monkeypatch):
-    """v10.157: PS4 stopped at PM2 still lists what ClinVar submitters reported (display only)."""
+    """v10.161: PS4 stopped at PM2 still lists what ClinVar submitters reported (display only)."""
     from app import config
     root = tmp_path / "root"
     monkeypatch.setattr(config, "PIPELINE_OUT_ROOT", root)

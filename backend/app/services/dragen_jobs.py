@@ -850,6 +850,7 @@ def delete_pipeline_output(sample_id: str) -> dict:
 def _delete_pipeline_output(sample_id: str) -> dict:
     """Delete UI/pipeline output and all NGS-UI job logs unless one is active."""
     _validate_sample_id(sample_id)
+    from . import hla
     from . import somatic
     from . import prs_jobs
     if sample_id in prs_jobs.active_ids():
@@ -879,6 +880,8 @@ def _delete_pipeline_output(sample_id: str) -> dict:
         raise RuntimeError("此個案的 PRS 分析仍在執行中")
     if {ui_sample_id, source_sample_id} & somatic.active_ids():
         raise RuntimeError("此個案的 Somatic 分析仍在執行中")
+    if hla.is_active(ui_sample_id) or hla.is_active(source_sample_id):
+        raise RuntimeError("此個案的 HLA 分析仍在執行中")
     pipeline_sample_id = source_sample_id
     # Resolve the state path before deleting the unified sample tree.  Once the
     # layout marker is gone, state_dir() can no longer identify 08_postprocessing.
@@ -906,6 +909,7 @@ def _delete_pipeline_output(sample_id: str) -> dict:
             raise RuntimeError(f"pipeline output is still in use: {sample_id}")
     from . import prs_paths
     prs_workspace = prs_paths.workspace_for_deletion(ui_sample_id)
+    hla.forget(ui_sample_id)
     deleted: list[str] = []
     if prs_workspace is not None:
         shutil.rmtree(prs_workspace)

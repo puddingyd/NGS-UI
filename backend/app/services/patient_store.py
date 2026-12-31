@@ -92,6 +92,9 @@ def _delete(lis_id: str, *, delete_pipeline_output: bool = False) -> dict:
     from . import somatic
     if lis_id in somatic.active_ids():
         raise RuntimeError("此個案的 Somatic 分析仍在執行中")
+    from . import hla
+    if hla.is_active(lis_id):
+        raise RuntimeError("此個案的 HLA 分析仍在執行中")
     from . import pgx_reannotation
     if lis_id in pgx_reannotation.active_ids():
         raise RuntimeError("此個案的 PGx 更新仍在執行中，請先恢復原結果")
@@ -329,12 +332,12 @@ def register(
         hpo=len(hpo or []),
         panels=len(panels or []),
     )
+    phenotype_io.write_atomic(
+        hpo, panels,
+        analyses_store.version_dir(lis_id, "default")
+        / f"{lis_id}_{mrn}_phenotype.txt",
+    )
     if hpo or panels:
-        phenotype_io.write(
-            hpo, panels,
-            analyses_store.version_dir(lis_id, "default")
-            / f"{lis_id}_{mrn}_phenotype.txt",
-        )
         # pheno_score.tsv is the source of truth for in-panel state.
         # SNV loads and gene search apply it dynamically, so registration
         # does not rewrite the large raw TSV.

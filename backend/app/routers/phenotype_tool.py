@@ -13,9 +13,10 @@ remain readable without being rewritten or deleted.
 """
 from __future__ import annotations
 
+import json
 import re
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 
 from ..services import (
     clinical_presentation_store,
@@ -24,6 +25,7 @@ from ..services import (
     patient_list_store,
     patient_phenotype_store,
     phenotype_scorer,
+    sample_layout,
 )
 
 router = APIRouter(prefix="/api/phenotype-tool", tags=["phenotype-tool"])
@@ -239,13 +241,38 @@ def load_clinical_presentation(
     return data
 
 
+def _mrn_for_code(code: str) -> str:
+    """Resolve the patient key without scanning all registered samples."""
+    base = patient_list_store.strip_ui_alias_suffix(code.removeprefix("8BB1"))
+    # Exact registered specimen first; otherwise require an unambiguous MRN
+    # across the caller-specific aliases and the hospital roster.
+    def registered_mrn(sid: str) -> str:
+        try:
+            meta = json.loads(sample_layout.state_file(sid, "sample_metadata.json").read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            return ""
+        return str(meta.get("mrn") or "").strip() if isinstance(meta, dict) else ""
+
+    exact = registered_mrn(code)
+    if exact:
+        return exact
+    candidates = {registered_mrn(sid) for sid in (base, f"{base}-dragen", f"{base}-nckuh", f"{base}-inhouse") if sid and sid != code}
+    candidates.add(str((patient_list_store.lookup(base) or {}).get("mrn") or "").strip())
+    candidates.discard("")
+    if len(candidates) > 1:
+        raise HTTPException(409, "檢體編號對應多個病歷號，請輸入病歷號確認")
+    return next(iter(candidates), "")
+
+
 @router.get("/load")
 def load_phenotype_file(
+    response: Response,
     mrn:  str | None = Query(None),
     code: str | None = Query(None),
 ):
     """Return an existing phenotype.txt for editing.
 
+    A code-only lookup resolves registered metadata / roster to the MRN.
     Lookup order: exact {mrn}_phenotype.txt → legacy LIS/MRN forms →
     recover a missing MRN file from registered samples' saved default analysis.
     404 when nothing matches.
@@ -254,7 +281,10 @@ def load_phenotype_file(
     mrn  = _check_token("MRN",    mrn  or "", required=False)
     if not code and not mrn:
         raise HTTPException(400, "請提供 LIS_ID 或 MRN")
+    response.headers["Cache-Control"] = "no-store"
     try:
+        if code and not mrn:
+            mrn = _mrn_for_code(code)
         data = patient_phenotype_store.load(mrn=mrn, code=code)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc

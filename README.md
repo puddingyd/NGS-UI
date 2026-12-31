@@ -1,6 +1,14 @@
 # NGS 分析平台 (NGS-UI)
 
-**v10.157** Manual ACMG 視窗的 PS4 因 PM2 不成立等原因未評時，仍列出 ClinVar 可採計的提交（僅供參考、未計分）；不需重算，更新服務即可。
+**v10.161** Manual ACMG 視窗的 PS4 因 PM2 不成立等原因未評時，仍列出 ClinVar 可採計的提交（僅供參考、未計分）；不需重算，更新服務即可。
+
+**v10.160** 個案頁面新增 HLA 卡片（ROH 與 Secondary findings 之間）：「補跑 HLA」在背景直接讀既有 BAM，以 OptiType 分 A／B／C、T1K 分 DRB1／DQA1／DQB1／DPA1／DPB1（到第二欄位）；跑過 PGx 的個案先顯示 HLA-A／B。只供參考，不改 PGx、不進報告。部署後需在 DGM 安裝一次 T1K：`python3 scripts/hla/install_t1k.py --install`。安裝、試跑與限制見 `docs/ops/HLA_TYPING.md`。
+
+**v10.159** 主畫面 HPO／panel 修改後「開始分析 → 覆蓋 default」同步兩份 phenotype TXT（檢體分析資料夾與病人 MRN 主檔）；「輸入臨床表徵」頁重新載入或收到更新通知會呈現同一份最新資料，包含 HPO、panel、權重與預覽，保護未儲存的編輯。其他分析組合不覆蓋病人主檔。
+
+**v10.158** 診斷及健檢報告 DOCX 的簽收日期、出生日期統一為 YYYY/MM/DD，不顯示時間；原始資料不變，更新後端後重新匯出即可。
+
+**v10.157** 診斷報告 DOCX 與健檢報告共用院名、研究報告標題及受檢者資料（檢體編號、病歷號、簽收日期、姓名、性別、出生日期）；更新後端後重新匯出即可。
 
 **v10.156** In-house ACMG 不再使用 ClinGen 專家小組為個別基因訂的 criteria（133 個基因改用一般規則；專家小組對變異的分類照舊採用），規則 v1.24；`build_engine_results.py` 改為整案一次查 WES 出現次數並同時算 4 例（`--jobs`）。部署後 `build_engine_results.py --all --force` 重算。
 
@@ -474,6 +482,7 @@ PYTHONPATH=backend NGS_UI_HOME=/path/to/NGS_UI python3 -m app.workers.run   # �
 | `NGS_UI_HOST_SETTINGS` | `$NGS_UI_DATA_ROOT/host_settings.json` | 設定頁存的各主機路徑（各主機共用，儲存後立即生效） |
 | `NGS_UI_USER_CUSTOM_PANELS_DIR` | `$NGS_UI_HOME/custom_panels` | UI 新增的 custom panel |
 | `NGS_UI_GPN_STAR_DIR` | `$NGS_UI_BIOTOOLS_DIR/gpn_star` | 固定 hg38 GPN-Star V/M Parquet bundle＋manifest；只有 Research-only case 以 Polars 補 final review SNV 分數，失敗只 warning／記狀態 |
+| `NGS_UI_HLA_DB_DIR`、`NGS_UI_OPTITYPE_SIF`、`NGS_UI_T1K_SIF` | `$NGS_UI_BIOTOOLS_DIR/hla`；`optitype_1.3.5.sif`、`t1k_1.0.10.sif` | HLA 補跑；另有 `NGS_UI_HLA_THREADS`（8）、`NGS_UI_HLA_MAX_JOBS`（每台 1） |
 | `NGS_UI_GPN_MSA_DB` | `$NGS_UI_BIOTOOLS_DIR/gpn_msa/scores.tsv.bgz` | 所有三級 case 與 Somatic 都使用；保留 `.tbi`／tabix |
 | `NGS_UI_GENEBE_DB` | `$NGS_UI_BIOTOOLS_DIR/genebe/genebe_hg38.tsv.gz` | GeneBe 主 DB；永遠優先於 API cache/live API |
 | `NGS_UI_GENEBE_API_CACHE` | 主 DB 同目錄 `genebe_api_cache.sqlite` | live API 成功結果與 30-day no-result cache |
