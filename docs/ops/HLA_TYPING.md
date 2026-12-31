@@ -67,6 +67,14 @@ OptiType 使用原本 pipeline 的 `optitype_1.3.5.sif`，不需要另外安裝�
 
 `--sample` 會另外列出 PGx 已發布的 HLA-A、HLA-B 供比較。跑完的 BAM 不會重跑（`--force` 才會）。HG001 的已知分型取自 HLA\*LA 專案公開的 NA12878 結果，不含 DPA1、DPB1。HG002 沒有內建答案，只看重複檢體是否一致。
 
+試跑紀錄：
+
+| 日期 | 檢體 | 結果 |
+|---|---|---|
+| 2026-12-31 | 院內 WES 1 例（DGM，8 執行緒） | 完成，共 14 分 19 秒：取 reads 10 秒、OptiType 12 分 54 秒、T1K 1 分 15 秒。182,512 對 reads，OptiType 採用 6,189。A、B、C 兩個工具相同，class II 品質 21–60。沒有標準答案可以比對 |
+
+Log 裡可以忽略的訊息：`The index file is older than the data file`（索引的修改時間早於 BAM，samtools 照常讀取）、pandas 的 `FutureWarning`、Pyomo 的 `WARNING`（OptiType 容器內的舊寫法）。`mkdir: cannot create directory '/home/…'` 只出現在 v10.160 最初的版本，已修正，也不影響結果。
+
 ## 檔案與設定
 
 | 內容 | 位置 | 環境變數 |
