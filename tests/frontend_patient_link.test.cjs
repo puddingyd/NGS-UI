@@ -28,6 +28,9 @@ function form({ mrn = '00123456', code = '8BB126WE0092', clinical = '', hpo = []
     _collectCustomPanels: () => [],
     _collectHpoAndPanelLines: () => hpo,
     updatePreview: () => {},
+    rememberPhenotypeView: () => {},
+    phenotypeViewIdentity: () => "same-patient",
+    phenotypeViewFingerprint: () => "same-selection",
     showStatus: (message, type) => statuses.push({ message, type }),
     fetch: async (url, options) => {
       calls.push({ url, payload: JSON.parse(options.body) });

@@ -329,12 +329,12 @@ def register(
         hpo=len(hpo or []),
         panels=len(panels or []),
     )
+    phenotype_io.write_atomic(
+        hpo, panels,
+        analyses_store.version_dir(lis_id, "default")
+        / f"{lis_id}_{mrn}_phenotype.txt",
+    )
     if hpo or panels:
-        phenotype_io.write(
-            hpo, panels,
-            analyses_store.version_dir(lis_id, "default")
-            / f"{lis_id}_{mrn}_phenotype.txt",
-        )
         # pheno_score.tsv is the source of truth for in-panel state.
         # SNV loads and gene search apply it dynamically, so registration
         # does not rewrite the large raw TSV.

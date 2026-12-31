@@ -25,6 +25,10 @@ let currentGeneListContext = null;
 let currentGeneListView = "genes";
 let loadedClinicalPresentationSidecar = false;
 let loadedPhenotypeSidecar = false;
+let loadedPhenotypeView = null;
+let refreshingPhenotype = false;
+let phenotypeLoadGeneration = 0;
+let fixedPanelsReady = Promise.resolve();
 let clinicalPresentationLastSaved = "";
 let clinicalPresentationLastSavedPath = "";
 let clinicalAutosaveTimer = null;
@@ -57,7 +61,7 @@ async function loadHPOData() {
   initPanelRows();
   initPanelTabs();
   loadPanelList();
-  loadFixedPanels();
+  fixedPanelsReady = loadFixedPanels();
 }
 
 async function loadPanelList() {
@@ -1045,18 +1049,100 @@ document.getElementById("gc-record-modal")?.addEventListener("click", (event) =>
 // Load existing phenotype from the server (by LIS_ID then MRN)
 // ============================================================
 
+// Draw every part of the HPO/panel form from the server's parsed snapshot.
+// The preview is rebuilt from the same selections, not from a stale local copy.
+function applyLoadedPhenotype(body) {
+  clearAllRows();
+  clearAllPanelRows();
+  clearSelectedFixedPanels();
+  let termCount = 0, panelCount = 0, fixedCount = 0;
+  for (const h of body.hpo || []) {
+    const row = createRow();
+    const num = Number(row.id.replace("row-", ""));
+    const known = hpoById[h.phenotype];
+    selectTerm(num, h.phenotype, h.label || known?.name || h.phenotype, known?.g || 0);
+    row.querySelector(".weight-input").value = h.weight ?? 1;
+    termCount++;
+  }
+  for (const p of body.panels || []) {
+    if (fixedPanelKeys.has(p.name)) {
+      selectedFixedPanels.set(p.name, p.weight ?? 1);
+      fixedCount++;
+    } else {
+      const row = createPanelRow();
+      const num = Number(row.id.replace("panel-row-", ""));
+      selectPanel(num, p.name);
+      row.querySelector(".weight-input").value = p.weight ?? 1;
+      panelCount++;
+    }
+  }
+  syncFixedPanelUiFromState();
+  while (document.querySelectorAll(".phenotype-row:not(.panel-row)").length < 5) createRow();
+  while (document.querySelectorAll(".panel-row").length < 1) createPanelRow();
+  updatePreview();
+  return { termCount, panelCount, fixedCount };
+}
+
+function phenotypeViewFingerprint() {
+  // Include uncommitted search text, weight fields and custom-panel drafts.
+  const fields = Array.from(document.querySelectorAll(
+    "#phenotype-rows input, .panel-row input, .custom-panel-row input, .custom-panel-row textarea"
+  ), el => el.value);
+  return JSON.stringify([_collectHpoAndPanelLines(), fields]);
+}
+
+function phenotypeViewIdentity() {
+  return JSON.stringify([document.getElementById("patient-code").value.trim(),
+    document.getElementById("patient-mrn").value.trim()]);
+}
+
+function rememberPhenotypeView(content) {
+  loadedPhenotypeView = {
+    identity: phenotypeViewIdentity(), fingerprint: phenotypeViewFingerprint(), content,
+  };
+}
+
+async function refreshLoadedPhenotype() {
+  const previous = loadedPhenotypeView;
+  if (!previous || refreshingPhenotype || previous.identity !== phenotypeViewIdentity() ||
+      document.querySelector(".js-btn-save-phenotype:disabled")) return;
+  const [code, mrn] = JSON.parse(previous.identity);
+  refreshingPhenotype = true;
+  try {
+    const params = new URLSearchParams();
+    if (code) params.set("code", code);
+    if (mrn) params.set("mrn", mrn);
+    const resp = await fetch(`/api/phenotype-tool/load?${params}`, { cache: "no-store" });
+    if (!resp.ok) return;
+    const body = await resp.json();
+    if (loadedPhenotypeView !== previous || phenotypeViewIdentity() !== previous.identity ||
+        document.querySelector(".js-btn-save-phenotype:disabled") || body.content === previous.content) return;
+    if (phenotypeViewFingerprint() !== previous.fingerprint || _collectCustomPanels().length) {
+      showStatus("伺服器 phenotype 已更新；目前有未儲存的編輯，請確認後按「載入既有資料」同步。", "error");
+      return;
+    }
+    applyLoadedPhenotype(body);
+    loadedPhenotypeSidecar = true;
+    rememberPhenotypeView(body.content || "");
+    showStatus("已同步最新的 HPO／panel 及預覽。", "success");
+  } catch { /* Keep the visible form intact if a background refresh fails. */ }
+  finally { refreshingPhenotype = false; }
+}
+
 async function loadPatient() {
   const code = document.getElementById("patient-code").value.trim();
   const mrn  = document.getElementById("patient-mrn").value.trim();
   if (!code && !mrn) { showStatus("請先填 LIS_ID 或 MRN。", "error"); return; }
+  const generation = ++phenotypeLoadGeneration;
+  const identity = phenotypeViewIdentity();
+  const current = () => generation === phenotypeLoadGeneration && identity === phenotypeViewIdentity();
+  loadedPhenotypeView = null;
   showStatus("查詢中…", "");
-  let loadedClinical = false;
-  let loadedPhenotype = false;
   let statusParts = [];
   try {
     const params = new URLSearchParams();
     if (code) params.set("code", code);
-    if (mrn)  params.set("mrn", mrn);
+    if (mrn) params.set("mrn", mrn);
     loadedClinicalPresentationSidecar = false;
     loadedPhenotypeSidecar = false;
     clinicalPresentationLastSaved = "";
@@ -1065,78 +1151,52 @@ async function loadPatient() {
     clearTimeout(clinicalAutosaveTimer);
     document.getElementById("clinical-presentation-text").value = "";
     resetPhenotypeSelections();
+    document.getElementById("custom-panel-rows").replaceChildren();
     updatePreview();
-    const clinicalResp = await fetch(`/api/phenotype-tool/clinical-presentation/load?${params}`);
-    if (clinicalResp.ok) {
-      const clinicalBody = await clinicalResp.json();
+
+    // The phenotype endpoint resolves a registered LIS to its patient key.
+    // Reuse that MRN for clinical text rather than loading another legacy LIS file.
+    const resp = await fetch(`/api/phenotype-tool/load?${params}`, { cache: "no-store" });
+    if (!current()) return;
+    if (!resp.ok && resp.status !== 404) {
+      const error = await resp.json().catch(() => ({}));
+      if (current()) showStatus(error.detail || "phenotype.txt 讀取失敗。", "error");
+      return;
+    }
+    const body = resp.ok ? await resp.json() : null;
+    if (!current()) return;
+    const resolvedMrn = mrn || body?.mrn || "";
+    if (resolvedMrn) params.set("mrn", resolvedMrn);
+    let clinicalBody = null, clinicalError = false;
+    try {
+      const clinicalResp = await fetch(`/api/phenotype-tool/clinical-presentation/load?${params}`, { cache: "no-store" });
+      if (clinicalResp.ok) clinicalBody = await clinicalResp.json();
+      else clinicalError = clinicalResp.status !== 404;
+    } catch { clinicalError = true; }
+    await fixedPanelsReady;
+    if (!current()) return;
+
+    if (body) {
+      const counts = applyLoadedPhenotype(body);
+      loadedPhenotypeSidecar = true;
+      statusParts.push(`${counts.termCount} 個 HPO term、${counts.fixedCount} 個 fixed panel、${counts.panelCount} 個自由 panel（${body.filename}）`);
+    }
+    if (clinicalBody) {
       document.getElementById("clinical-presentation-text").value = clinicalBody.content || "";
-      loadedClinical = true;
       loadedClinicalPresentationSidecar = true;
       clinicalPresentationLastSaved = clinicalBody.content || "";
       clinicalPresentationLastSavedPath = clinicalBody.path || "";
       statusParts.push(`Clinical presentation（${clinicalBody.filename}）`);
       showInlineClinicalStatus(`已載入 Clinical presentation：\n${clinicalBody.path || clinicalBody.filename}`, "success");
-      if (clinicalBody.code && !code) document.getElementById("patient-code").value = clinicalBody.code;
-      if (clinicalBody.mrn  && !mrn)  document.getElementById("patient-mrn").value  = clinicalBody.mrn;
-    } else if (clinicalResp.status !== 404) {
-      showStatus("Clinical presentation 讀取失敗。", "error");
-      showInlineClinicalStatus("Clinical presentation 讀取失敗。", "error");
-      return;
     } else {
-      showInlineClinicalStatus("", "");
+      showInlineClinicalStatus(clinicalError ? "Clinical presentation 讀取失敗。" : "", clinicalError ? "error" : "");
     }
-
-    const resp = await fetch(`/api/phenotype-tool/load?${params}`);
-    if (resp.ok) {
-      const body = await resp.json();
-      const content = body.content || "";
-      const lines = content.trim().split("\n");
-      clearAllRows();
-      clearAllPanelRows();
-      clearSelectedFixedPanels();
-      let termCount = 0, panelCount = 0, fixedCount = 0;
-      for (let i = 1; i < lines.length; i++) {
-        const parts = lines[i].split("\t");
-        if (parts.length < 1 || !parts[0]) continue;
-        const col1 = parts[0].trim();
-        const col2 = (parts[1] || "").trim();
-        const weight = (parts[2] || "1").trim();
-        if (col1.startsWith("HP:")) {
-          const row = createRow();
-          const num = parseInt(row.id.replace("row-", ""), 10);
-          const known = hpoById[col1];
-          const label = col2 || (known ? known.name : col1);
-          const genes = known ? (known.g || 0) : 0;
-          selectTerm(num, col1, label, genes);
-          row.querySelector(".weight-input").value = weight;
-          termCount++;
-        } else if (fixedPanelKeys.has(col1)) {
-          // Pre-imported WES-I / WES-II / WGS panel → toggle the chip on.
-          const w = parseFloat(weight); selectedFixedPanels.set(col1, Number.isFinite(w) ? w : 1);
-          fixedCount++;
-        } else {
-          const row = createPanelRow();
-          const num = parseInt(row.id.replace("panel-row-", ""), 10);
-          selectPanel(num, col1);
-          row.querySelector(".weight-input").value = weight;
-          panelCount++;
-        }
-      }
-      syncFixedPanelUiFromState();
-      // Pad back to the default empty-row count for convenience.
-      while (document.querySelectorAll(".phenotype-row:not(.panel-row)").length < 5) createRow();
-      while (document.querySelectorAll(".panel-row").length < 1) createPanelRow();
-      if (body.code && !code) document.getElementById("patient-code").value = body.code;
-      if (body.mrn  && !mrn)  document.getElementById("patient-mrn").value  = body.mrn;
-      updatePatientRecordActions();
-      loadedPhenotype = true;
-      loadedPhenotypeSidecar = true;
-      statusParts.push(`${termCount} 個 HPO term、${fixedCount} 個 fixed panel、${panelCount} 個自由 panel（${body.filename}）`);
-    } else if (resp.status !== 404) {
-      showStatus("phenotype.txt 讀取失敗。", "error");
-      return;
-    }
-    if (!loadedClinical && !loadedPhenotype) {
+    if (!code && (body?.code || clinicalBody?.code)) document.getElementById("patient-code").value = body?.code || clinicalBody.code;
+    if (!mrn && (resolvedMrn || clinicalBody?.mrn)) document.getElementById("patient-mrn").value = resolvedMrn || clinicalBody.mrn;
+    rememberPhenotypeView(body?.content ?? null);
+    if (clinicalError) {
+      showStatus(`${statusParts.length ? `已載入：${statusParts.join("；")}；` : ""}Clinical presentation 讀取失敗。`, "error");
+    } else if (!statusParts.length) {
       showStatus("找不到既有檔案，可以直接開始輸入。", "");
     } else {
       showStatus(`已載入：${statusParts.join("；")}`, "success");
@@ -1144,7 +1204,7 @@ async function loadPatient() {
     updatePatientRecordActions();
     updatePreview();
   } catch (e) {
-    showStatus("讀取失敗：" + (e.message || e), "error");
+    if (current()) showStatus("讀取失敗：" + (e.message || e), "error");
   }
 }
 
@@ -1208,7 +1268,7 @@ function _collectHpoAndPanelLines() {
   // Selected WES-I / WES-II / WGS chips — same wire format as a
   // free-text panel row, the key matches the file in GENE_PANELS_DIR.
   for (const [key, weight] of selectedFixedPanels.entries()) {
-    lines.push(`${key}\t\t${weight || 1}`);
+    lines.push(`${key}\t\t${weight ?? 1}`);
   }
   document.querySelectorAll(".panel-row").forEach((row) => {
     const panelName = row.dataset.panelName;
@@ -1275,6 +1335,8 @@ async function generateFile() {
   if (incomplete) { showStatus("有自訂 panel 列只填了名稱或基因其中一項，請補齊或移除該列。", "error"); return; }
 
   const baseLines = _collectHpoAndPanelLines();
+  const submittedIdentity = phenotypeViewIdentity();
+  const submittedFingerprint = phenotypeViewFingerprint();
   if (baseLines.length === 0 && customPanels.length === 0 && selectedFixedPanels.size === 0 && !clinicalPresentation.trim() && !loadedClinicalPresentationSidecar && !loadedPhenotypeSidecar && !(mrn && code)) {
     showStatus("尚未選擇任何 HPO term、panel、自訂 panel，或輸入 Clinical presentation。", "error"); return;
   }
@@ -1326,6 +1388,8 @@ async function generateFile() {
       body = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(body.detail || `${resp.status} ${resp.statusText}`);
       loadedPhenotypeSidecar = true;
+      if (!customPanels.length && phenotypeViewIdentity() === submittedIdentity &&
+          phenotypeViewFingerprint() === submittedFingerprint) rememberPhenotypeView(generatedContent);
     } else {
       generatedContent = "";
     }
@@ -1394,4 +1458,11 @@ window.PatientDocuments?.init({
 document.querySelector("main")?.addEventListener("input", (event) => {
   if (event.target.closest("#custom-panel-rows")) updatePreview();
 });
+window.addEventListener("focus", refreshLoadedPhenotype);
+// A same-origin notification contains no patient identifiers; each open form
+// checks only its already-loaded patient and never replaces unsaved edits.
+if (typeof BroadcastChannel === "function") {
+  const phenotypeChannel = new BroadcastChannel("ngs-ui-phenotype-updated");
+  phenotypeChannel.onmessage = refreshLoadedPhenotype;
+}
 loadHPOData();

@@ -317,3 +317,73 @@ def test_lookup_scans_everything_until_the_full_scan_has_run(recovery_tree):
     assert patient_phenotype_store.load(mrn="MRN1")["panels"][0]["name"] == "PanelA"
     # A per-MRN scan does not stand in for the startup index.
     assert patient_phenotype_store._MRN_SAMPLES is None
+
+
+@pytest.mark.parametrize("v3", [False, True])
+def test_overwriting_default_syncs_both_txts_and_public_load(recovery_tree, monkeypatch, tmp_path, v3):
+    from fastapi import Response
+    from app.routers import phenotype, phenotype_tool
+    from app.services import analyses_store, phenotype_scorer
+
+    sample = recovery_tree("S1", v3=v3, hpo=[{"phenotype": "HP:0001250", "label": "Old"}])
+    root = patient_phenotype_store.PHENOTYPE_DIR
+    patient_phenotype_store.save(mrn="MRN1", hpo=[{"phenotype": "HP:0001250", "label": "Old"}])
+    default = sample / "analyses" / "default"
+    audit = default / "S1_MRN1_phenotype.txt"
+    audit.write_text((root / "MRN1_phenotype.txt").read_text())
+    # Also have an old LIS file, which must not be returned by either lookup.
+    (root / "S1_phenotype.txt").write_text(audit.read_text())
+    (default / "analysis_files").mkdir()
+    (default / "analysis_files" / "old.txt").write_text("stale")
+    monkeypatch.setattr(patient_list_store, "PATIENT_LIST_DIR", tmp_path / "roster")
+    monkeypatch.setattr(sample_loader, "update_case_table_row", lambda _: None)
+    monkeypatch.setattr(phenotype_scorer, "compute_pheno_score", lambda *_: {"GENE": 100.0})
+
+    hpo = [{"phenotype": "HP:0001263", "label": "Delay", "weight": 3}]
+    panels = [{"name": "Neuro", "weight": 2}]
+    updated = phenotype.update_phenotype("S1", {
+        "version": "default", "hpo": hpo, "panels": panels, "clear_sidecars": True,
+    })
+    assert updated["patient_phenotype_synced"] is True
+    assert analyses_store.read_version("S1", "default")["hpo"] == hpo
+    assert analyses_store.active_version("S1") == "default"
+    assert not (default / "analysis_files").exists()
+    canonical = root / "MRN1_phenotype.txt"
+    assert canonical.read_bytes() == audit.read_bytes()
+    for mrn, code in [("MRN1", None), (None, "S1")]:
+        response = Response()
+        loaded = phenotype_tool.load_phenotype_file(response, mrn=mrn, code=code)
+        assert response.headers["Cache-Control"] == "no-store"
+        assert loaded["filename"] == canonical.name
+        assert loaded["hpo"] == hpo
+        assert loaded["panels"] == panels
+        assert "Old" not in loaded["content"]
+
+    snapshot = canonical.read_bytes()
+    result = phenotype.update_phenotype("S1", {"version": "trial", "hpo": [], "panels": ["Other"]})
+    assert result["patient_phenotype_synced"] is False
+    assert canonical.read_bytes() == audit.read_bytes() == snapshot
+    assert analyses_store.active_version("S1") == "trial"
+
+    phenotype.update_phenotype("S1", {"version": "default", "hpo": [], "panels": [], "clear_sidecars": True})
+    assert canonical.read_bytes() == audit.read_bytes() == b"phenotype\thpo_name\tweight\n"
+    loaded = phenotype_tool.load_phenotype_file(Response(), mrn="MRN1", code=None)
+    assert loaded["hpo"] == loaded["panels"] == []
+
+
+def test_code_only_lookup_resolves_caller_alias_before_stale_lis_file(recovery_tree, monkeypatch, tmp_path):
+    from fastapi import HTTPException, Response
+    from app.routers import phenotype_tool
+
+    monkeypatch.setattr(patient_list_store, "PATIENT_LIST_DIR", tmp_path / "roster")
+    recovery_tree("S1-nckuh", "MRN1", panels=["PanelA"])
+    patient_phenotype_store.save(mrn="MRN1", panels=["Latest"])
+    patient_phenotype_store.save(code="S1", panels=["Stale"])
+    loaded = phenotype_tool.load_phenotype_file(Response(), mrn=None, code="S1")
+    assert loaded["mrn"] == "MRN1"
+    assert loaded["panels"][0]["name"] == "Latest"
+
+    recovery_tree("S1-dragen", "MRN2", panels=["OtherPatient"])
+    with pytest.raises(HTTPException) as err:
+        phenotype_tool.load_phenotype_file(Response(), mrn=None, code="S1")
+    assert err.value.status_code == 409

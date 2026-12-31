@@ -17,7 +17,9 @@ by patient_phenotype_store.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from uuid import uuid4
 
 
 HEADER_TOKENS = {"phenotype", "hpo_name", "weight"}
@@ -93,6 +95,18 @@ def write(hpo: list[dict], panels: list[dict], path: Path) -> Path:
         lines.append(f"{name}\t\t{_fmt_weight(w)}")
     body = "\n".join(lines) + "\n"
     path.write_text(body, encoding="utf-8")
+    return path
+
+
+def write_atomic(hpo: list, panels: list, path: Path) -> Path:
+    """Replace an analysis TXT without exposing a partially written file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        write(hpo, panels, tmp)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
     return path
 
 

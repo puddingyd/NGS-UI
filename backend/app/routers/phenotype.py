@@ -18,6 +18,7 @@ from ..services import (
     category_store,
     hpo_ontology,
     patient_phenotype_store,
+    phenotype_io,
     phenotype_scorer,
     sample_layout,
     sample_loader,
@@ -63,7 +64,7 @@ def update_phenotype(sample_id: str, payload: dict):
         raise HTTPException(404, f"sample not found: {sample_id}")
 
     hpo_in = payload.get("hpo") or []
-    panels_in = payload.get("panels") or []
+    panels_in = phenotype_scorer.normalize_panel_entries(payload.get("panels") or [])
     # Caller can target a specific version; otherwise we land on the
     # currently-active version, creating 'default' on the fly for
     # un-migrated samples that have nothing yet.
@@ -71,7 +72,10 @@ def update_phenotype(sample_id: str, payload: dict):
 
     from ..services import analyses_store
     if target_version:
-        analyses_store.validate_name(target_version)
+        try:
+            analyses_store.validate_name(target_version)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(400, str(exc)) from exc
     else:
         target_version = analyses_store.active_version(sample_id) or "default"
 
@@ -87,8 +91,14 @@ def update_phenotype(sample_id: str, payload: dict):
     mrn = str(meta.get("mrn") or "").strip()
     try:
         patient_phenotype_store.check_token("MRN", mrn, required=True)
+        code = patient_phenotype_store.check_token(
+            "LIS_ID", str(meta.get("lis_id") or sample_id), required=True,
+        )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+    if payload.get("clear_sidecars"):
+        analyses_store.clear_sidecars(sample_id, target_version)
 
     # 1. Persist hpo/panels into analyses/{version}/analysis.json.
     analyses_store.write_version(
@@ -105,6 +115,7 @@ def update_phenotype(sample_id: str, payload: dict):
     meta.pop("selected_panels", None)
     meta["active_analysis"] = target_version
     meta["phenotype_updated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    meta["updated_at"] = meta["phenotype_updated_at"]
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # 2. Only the default analysis is the patient's reusable phenotype.
@@ -115,9 +126,16 @@ def update_phenotype(sample_id: str, payload: dict):
     patient_snapshot = None
     if target_version == "default":
         try:
+            # Registration creates this separate sample-owned audit copy.
+            # Keep it consistent with the editable default, even when empty.
+            phenotype_io.write_atomic(
+                hpo_in, panels_in,
+                analyses_store.version_dir(sample_id, target_version)
+                / f"{code}_{mrn}_phenotype.txt",
+            )
             patient_snapshot = patient_phenotype_store.save(
                 mrn=mrn,
-                code=str(meta.get("lis_id") or sample_id),
+                code=code,
                 hpo=hpo_in,
                 panels=panels_in,
             )
@@ -134,7 +152,7 @@ def update_phenotype(sample_id: str, payload: dict):
     scores = phenotype_scorer.compute_pheno_score(hpo_in, panels_in)
     in_panel_genes = {g for g, s in scores.items() if s > 0}
 
-    # 5. Stats for UI
+    # 4. Stats for UI
     top10 = sorted(scores.items(), key=lambda kv: -kv[1])[:10]
     sample_loader.update_case_table_row(sample_id)
     return {

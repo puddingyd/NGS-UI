@@ -12,6 +12,8 @@
 
 ## 0. 一句話總覽
 
+**覆寫 default 同步 phenotype TXT 與表徵頁（v10.159，2026-12-31）**：主畫面 `startAnalysis()` 改為一次 `POST /api/samples/{id}/phenotype`（帶 `version`、`clear_sidecars`），由 `routers/phenotype.py` 清除舊工具輸出（覆寫時）、更新 `analysis.json`／pheno_score 與 active metadata；只有 default 同時原子覆寫 `analyses/default/{LIS}_{MRN}_phenotype.txt`（`phenotype_io.write_atomic()`）和 `patient_phenotype/{MRN}_phenotype.txt`，清空時兩份均留表頭，非 default 不動病人主檔。初次登錄亦一律建立 audit TXT。`/phenotype-tool/load` 不快取，僅填 LIS 時優先由已登錄 metadata／roster 解析 MRN，避免讀舊 LIS TXT；`frontend/phenotype/app.js` 用回應的 HPO／panel 結構重建 HPO、fixed/free panel、權重及預覽，等待 fixed panel index；收到主畫面同源 BroadcastChannel 通知或回到已開啟的表徵頁時重查畫面目前已載入的病人，不傳病人資訊，只在未編輯時自動更新，未儲存的編輯會提示重新載入，不動 Clinical presentation。無須批次重算既有個案；有舊的不一致檔案可再次覆寫 default 修正。測試 `tests/test_patient_phenotype_store.py`、`tests/frontend_phenotype_sync.test.cjs`。
+
 **報告日期格式統一（v10.158，2026-12-30）**：`services/docx_export.py` 共用表頭 `_section_patient_header()` 的簽收日期、出生日期皆經 `_display_report_date()`，接受西元年使用 `-`／`/` 的日期（含空格或 ISO T 後接時間），只取原日期、不轉時區，統一顯示 YYYY/MM/DD；空白或無法辨識的日期顯示 —。只影響診斷與健檢 DOCX 顯示，不修改原始資料，重新匯出即可。測試 `tests/test_diagnosis_report.py`、`tests/test_health_report.py`。
 
 **診斷報告加入受檢者資料（v10.157，2026-12-30）**：`services/docx_export.py` 的 `build_diagnosis_docx()` 與 `build_health_docx()` 共用 `_section_patient_header()`，在「一、檢驗項目」前顯示兩行置中粗體院名及研究報告標題、粗體「受檢者資料」及兩行三欄資料（檢體編號、病歷號、簽收日期／姓名、性別、出生日期）。沿用健檢報告的 metadata 來源、檢體編號去除 caller 後綴、缺值顯示 — 與既有排版；其他報告內容不變。更新後端後重新匯出即可，不需重跑分析。測試 `tests/test_diagnosis_report.py`、`tests/test_health_report.py`。

@@ -5544,7 +5544,7 @@ function _setJobStatus(text, busy = false) {
 //
 // `opts.version` selects which analysis version to write into; `opts.mode`
 // is "overwrite" (clear sidecars first) or "new" (create fresh version).
-// Defaults: overwrite the currently-active version, no clear (legacy).
+// Defaults: overwrite the currently-active version and clear its old outputs.
 async function startAnalysis(opts = {}) {
   if (!state.currentLIS) return;
   const row = (state.index || []).find(r => r.LIS_ID === state.currentLIS);
@@ -5557,29 +5557,28 @@ async function startAnalysis(opts = {}) {
   _setJobStatus("送出工作中…", true);
   hint.textContent = "計算中…";
 
-  // Make sure the chosen version exists and is the active one before we
-  // write to it. Overwriting an existing version wipes its sidecars so
-  // a partial re-run can't blend old + new outputs.
-  try {
-    await apiPost(`/samples/${encodeURIComponent(sid)}/analyses`, {
-      name:           version,
-      hpo:            phenoEdit.hpo,
-      panels:         phenoEdit.panels,
-      set_active:     true,
-      clear_sidecars: mode === "overwrite",
-    });
-  } catch (e) {
-    hint.textContent = "失敗：" + e.message;
-    _setJobStatus("失敗", false);
-    return;
-  }
-
+  // One request writes the chosen version, clears stale outputs if needed,
+  // and (only for default) synchronizes both phenotype TXT files.
+  const lis = state.currentLIS;
   try {
     const result = await apiPost(`/samples/${encodeURIComponent(sid)}/phenotype`, {
       hpo:    phenoEdit.hpo,
       panels: phenoEdit.panels,
       version,
+      clear_sidecars: mode === "overwrite",
     });
+    if (result.patient_phenotype_synced && typeof BroadcastChannel === "function") {
+      try {
+        const channel = new BroadcastChannel("ngs-ui-phenotype-updated");
+        channel.postMessage("updated");
+        channel.close();
+      } catch { /* An open tool also refreshes when it receives focus. */ }
+    }
+    if (state.currentLIS !== lis) return;
+    // Refresh first: renderPhenotype clears the old stats/status text.
+    await loadSample(lis);
+    if (state.currentLIS !== lis) return;
+    renderAll();
     document.getElementById("phenotype-stats").textContent =
       `${result.n_hpo} HPO + ${result.n_panels} panels → ${result.n_in_panel_genes} genes in panel · top ${(result.top_score ?? 0).toFixed(0)}`;
     const top10El = document.getElementById("phenotype-top10");
@@ -5591,10 +5590,6 @@ async function startAnalysis(opts = {}) {
     hint.textContent = result.patient_phenotype_synced
       ? `已重算並同步病人 phenotype (${new Date().toLocaleTimeString()})`
       : `已重算；此組合不影響病人 default phenotype (${new Date().toLocaleTimeString()})`;
-    // Refresh so cards see the freshly written pheno_score.tsv right
-    // away, before the slower Exomiser job finishes.
-    await loadSample(state.currentLIS);
-    renderAll();
   } catch (e) {
     hint.textContent = "失敗：" + e.message;
     _setJobStatus("失敗", false);
